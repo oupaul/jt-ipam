@@ -51,6 +51,9 @@ EV_MONITORED = "monitored"   # 第三方監控說的：LibreNMS、虛擬化平�
 EV_LEARNED = "learned"       # 被動學到：FDB、ARP
 EV_INFERRED = "inferred"     # 我們自己推的（名稱比對）
 
+#: VPN 邊的狀態：同一對裝置有好幾筆設定時取最好的那筆（有一條在線就是在線）
+_VPN_STATUS_RANK = {"active": 0, "offline": 1, "planned": 2, "decommissioned": 3}
+
 #: L3 邊的 via → 證據層級。一條邊可能有多個 via，取最有把握的那個。
 _VIA_EVIDENCE = {
     "ip": EV_ASSERTED,
@@ -177,12 +180,13 @@ async def build_topology(
     include_l3: bool = True,
     include_fdb: bool = True,
     include_vms: bool = False,
+    include_tunnels: bool = False,
     online_only: bool = False,
     max_devices: int | None = None,
     scope_limited: bool = False,
 ) -> dict[str, Any]:
     """`scope_limited`：只被授權部分物件的帳號（沒有萬用讀取）。2026-10-09 以前這種帳號整張圖都看不到
-    （403）；現在只畫看得到的裝置與子網路、兩端都看得到的連線。VPN 通道與虛擬機是全域基礎設施資料
+    （403）；現在只畫看得到的裝置與子網路、兩端都看得到的連線。VPN 通道、虛擬機與 Cloudflare Tunnel 是全域基礎設施資料
     （REST 上也只給有全域讀取的人），這種帳號一律不畫，回應的 `hidden_layers` 寫明少了哪些。"""
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
@@ -193,7 +197,9 @@ async def build_topology(
             hidden_layers.append("vpn")
         if include_vms:
             hidden_layers.append("vms")
-        include_vpn = include_vms = False
+        if include_tunnels:
+            hidden_layers.append("tunnels")
+        include_vpn = include_vms = include_tunnels = False
 
     # RBAC：可見的 device / subnet id（None = 全部可見，admin/wildcard）
     vis_dev: set[uuid.UUID] | None = None
@@ -252,6 +258,14 @@ async def build_topology(
                 allowed_device_ids.add(str(did))
 
     # ── nodes：所有 device（選用依 location / subnet 過濾） ──
+    # 裝置群組（堆疊／HA）：子網路篩選選進一台成員，同組其他成員一起帶進來 —— 共用 IP 只連到代表裝置，
+    # 不這樣做另一台堆疊成員就不會出現在圖上
+    if allowed_device_ids:
+        gids = {g for (g,) in (await session.execute(select(Device.group_id).where(
+            in_values(Device.id, {uuid.UUID(x) for x in allowed_device_ids}), Device.group_id.is_not(None)))).all()}
+        if gids:
+            allowed_device_ids |= {str(i) for (i,) in (await session.execute(
+                select(Device.id).where(in_values(Device.group_id, gids)))).all()}
     dstmt = select(Device)
     if location_id is not None:
         dstmt = dstmt.where(Device.location_id == location_id)
@@ -285,9 +299,15 @@ async def build_topology(
             pip_map[iid] = str(ipval).split("/")[0]
             if mac:
                 mac_map[iid] = str(mac)
+    # 裝置群組：節點帶群組資訊，前端把同組成員框在一起
+    from app.models.device_group import DeviceGroup
+    gids = {d.group_id for d in devices if d.group_id}
+    groups = {g.id: g for g in (await session.execute(
+        select(DeviceGroup).where(in_values(DeviceGroup.id, gids)))).scalars().all()} if gids else {}
     device_objs: dict[str, Device] = {}
     for d in devices:  # type: ignore[assignment]
         device_objs[str(d.id)] = d  # type: ignore[assignment]
+        grp = groups.get(d.group_id) if d.group_id else None
         nodes[str(d.id)] = {
             "data": {
                 "id": str(d.id),
@@ -300,6 +320,11 @@ async def build_topology(
                 "mac": mac_map.get(d.primary_ip_id) if d.primary_ip_id else None,
                 "rack_id": str(d.rack_id) if d.rack_id else None,
                 "location_id": str(d.location_id) if d.location_id else None,
+                "group_id": str(grp.id) if grp else None,
+                "group_name": grp.name if grp else None,
+                "group_kind": grp.kind if grp else None,
+                "group_role": d.group_role if grp else None,
+                "group_order": d.group_order if grp else None,
             }
         }
 
@@ -384,8 +409,11 @@ async def build_topology(
                 }}
                 visible_device_ids.add(str(d.id))
 
-        seen_vpn_pairs: set[frozenset[str]] = set()
-        for t in tunnels:
+        # 同一對 device 只畫一條邊：對接的兩端各有一筆設定（A→B、B→A），兩地之間也常有主線＋備援好幾條。
+        # 以前留第一筆、其餘丟掉，主線離線時整條看成離線（客戶 12-21）；現在併成一條，列出每一筆
+        pair_edges: dict[frozenset[str], dict[str, Any]] = {}
+        pair_sides: dict[frozenset[str], dict[str, int]] = {}
+        for t in sorted(tunnels, key=lambda x: x.name or ""):
             a_id = str(t.a_device_id) if t.a_device_id else None
             b_id = str(t.b_device_id) if t.b_device_id else None
             a_vis = bool(a_id) and a_id in visible_device_ids
@@ -393,28 +421,39 @@ async def build_topology(
 
             # 1) 兩端都是已知 device 且都可見 → device↔device 邊
             if a_vis and b_vis:
-                # 對接的兩端各有一條 tunnel（A→B、B→A），同一對 device 只畫一條邊
                 pair = frozenset((a_id, b_id))
-                if pair in seen_vpn_pairs:
-                    continue
-                seen_vpn_pairs.add(pair)  # type: ignore[arg-type]
-                # 對接邊上標出「中間經過的 WAN 端點」：a_endpoint ↔ b_endpoint
-                # （WireGuard/IPsec/OpenVPN 的對外公網 IP / FQDN）
-                wan = " ↔ ".join(x for x in (t.a_endpoint, t.b_endpoint) if x)
-                edges.append({"data": {
-                    "id": f"vpn:{t.id}", "source": a_id, "target": b_id,
-                    "label": f"{t.type} · {wan}" if wan else t.type,
-                    "kind": "vpn", "type": t.type, "status": t.status,
-                    "evidence": EV_ASSERTED if "/" not in (t.name or "") else EV_MONITORED,
-                    "a_endpoint": t.a_endpoint, "b_endpoint": t.b_endpoint,
-                }})
+                ev = EV_ASSERTED if "/" not in (t.name or "") else EV_MONITORED
+                e = pair_edges.get(pair)  # type: ignore[call-overload]
+                if e is None:
+                    e = {"id": f"vpn:{t.id}", "source": a_id, "target": b_id,
+                         "kind": "vpn", "type": t.type, "status": t.status, "evidence": ev,
+                         "a_endpoint": None, "b_endpoint": None, "tunnels": []}
+                    pair_edges[pair] = e  # type: ignore[index]
+                    edges.append({"data": e})
+                # 端點照邊的方向放：這筆設定的本端是邊的 target 時，兩個位址對調
+                mine, theirs = ((t.a_endpoint, t.b_endpoint) if a_id == e["source"]
+                                else (t.b_endpoint, t.a_endpoint))
+                e["a_endpoint"] = e["a_endpoint"] or mine
+                e["b_endpoint"] = e["b_endpoint"] or theirs
+                if _VPN_STATUS_RANK.get(t.status, 9) < _VPN_STATUS_RANK.get(e["status"], 9):
+                    e["status"] = t.status
+                if ev == EV_MONITORED:
+                    e["evidence"] = ev
+                e["tunnels"].append({"id": str(t.id), "name": t.name, "remote_name": t.remote_name,
+                                     "type": t.type, "status": t.status})
+                # 實際的通道數：兩端各自的設定筆數取大的（一條通道兩端各一筆；撥入端一筆可接多條時取另一端）
+                sides = pair_sides.setdefault(pair, {})  # type: ignore[arg-type]
+                sides[a_id] = sides.get(a_id, 0) + 1  # type: ignore[index]
+                e["tunnel_count"] = max(sides.values())
                 continue
 
             # 2) 只有一端可見（對端是外部站點，或對端 device 被過濾掉）→ 畫成遠端站點節點
             local = a_id if a_vis else (b_id if b_vis else None)
             if local is None:
                 continue
-            remote_label = t.b_endpoint or (t.name.split("/")[-1])
+            # 遠端名稱 → 對端位址 → 整個通道名稱（含本端名稱，兩台路由器的設定檔 1 不會撞成「同名」；
+            # 以前只取最後一段，DrayTek 撥入設定檔沒有對端位址時就只剩「1」「2」，客戶 12-16）
+            remote_label = t.remote_name or t.b_endpoint or t.name
             site_id = f"vpnsite:{t.id}"
             nodes[site_id] = {"data": {
                 "id": site_id,
@@ -430,6 +469,10 @@ async def build_topology(
                 "label": t.type, "kind": "vpn", "type": t.type, "status": t.status,
                 "evidence": EV_ASSERTED if "/" not in (t.name or "") else EV_MONITORED,
             }})
+        # 對接邊的文字標「中間經過的 WAN 端點」（AI 工具與匯出讀這欄）
+        for e in pair_edges.values():
+            wan = " ↔ ".join(x for x in (e["a_endpoint"], e["b_endpoint"]) if x)
+            e["label"] = f"{e['type']} · {wan}" if wan else e["type"]
 
     # ── L3 子網路自動拓樸：多訊號推導 device↔subnet 鄰接（精確，不亂猜） ──
     #   (ip)   IPAddress.device_id 明確連結，且 IP 落在子網路
@@ -718,7 +761,20 @@ async def build_topology(
                     spots = [x for x in spots if x not in facing]
                 small = [(sw, pt) for sw, pt in spots
                          if len(by_port[(sw, pt)]) <= UPLINK_MAC_THRESHOLD]
+                bond: list[tuple[str, str]] = []
                 if small:
+                    # 網卡綁定（bond / LACP）跨兩台交換器：兩張卡共用一個 MAC，兩台各在一個埠學到它
+                    # （實機 11-07：檔案伺服器、日誌伺服器只畫出一邊）。每台取最乾淨的埠；
+                    # 那些埠背後的 MAC 集合完全一樣（直連就是只有它自己）才算 —— 朝外的路不會跟存取埠一模一樣
+                    per_sw: dict[str, tuple[str, str]] = {}
+                    for x in sorted(small, key=lambda x: (len(by_port[x]), x[1])):
+                        per_sw.setdefault(x[0], x)
+                    picked = list(per_sw.values())
+                    if len(picked) >= 2 and all(by_port[x] == by_port[picked[0]] for x in picked):
+                        bond = sorted(picked)
+                if bond:
+                    sw_id, port = bond[0]
+                elif small:
                     # 有「乾淨」的埠就用它（同時看到多個時取 MAC 最少的那個）
                     sw_id, port = min(small, key=lambda x: (len(by_port[x]), x[1]))
                 elif len(spots) == 1 and ruled_out_uplink:
@@ -738,24 +794,28 @@ async def build_topology(
                     if len(inner) != 1:
                         continue                               # 分不出內外 → 不猜
                     sw_id, port = inner[0]
-                if sw_id not in visible_device_ids or (peer, sw_id) in l2_seen:
-                    continue                                   # 交換器不在圖上就不畫線
-                macs_here = by_port[(sw_id, port)]
-                direct = len(macs_here) == 1
-                l2_seen.add((peer, sw_id))
-                if peer in switch_ids and direct:
-                    adjacency.add((min(sw_id, peer), max(sw_id, peer)))
-                edges.append({"data": {
-                    "id": f"l2:{peer}:{sw_id}:{port}",
-                    "source": peer, "target": sw_id,
-                    "label": port, "kind": "l2", "via": "fdb", "evidence": EV_LEARNED,
-                    "port": port, "direct": direct,
-                    "port_mac_count": len(macs_here),
-                    "vlan": vlan_of.get((sw_id, port, mac)),
-                    # 哪張網卡：前端用來分辨「兩張卡各接一台」（雙接）
-                    "mac": ":".join(mac[i:i + 2] for i in range(0, len(mac), 2)) if len(mac) == 12 else mac,
-                    "nic": mac_nic.get(mac),
-                }})
+                ends = bond or [(sw_id, port)]
+                for sw_id, port in ends:
+                    if sw_id not in visible_device_ids or (peer, sw_id) in l2_seen:
+                        continue                               # 交換器不在圖上就不畫線
+                    macs_here = by_port[(sw_id, port)]
+                    direct = len(macs_here) == 1
+                    l2_seen.add((peer, sw_id))
+                    if peer in switch_ids and direct:
+                        adjacency.add((min(sw_id, peer), max(sw_id, peer)))
+                    edges.append({"data": {
+                        "id": f"l2:{peer}:{sw_id}:{port}",
+                        "source": peer, "target": sw_id,
+                        "label": port, "kind": "l2", "via": "fdb", "evidence": EV_LEARNED,
+                        "port": port, "direct": direct,
+                        "port_mac_count": len(macs_here),
+                        "vlan": vlan_of.get((sw_id, port, mac)),
+                        # 哪張網卡：前端用來分辨「兩張卡各接一台」（雙接）
+                        "mac": ":".join(mac[i:i + 2] for i in range(0, len(mac), 2)) if len(mac) == 12 else mac,
+                        "nic": mac_nic.get(mac),
+                        # 同一張（綁定的）網卡插在兩台交換器：前端照雙接畫（只有綁定的才帶）
+                        **({"bond": True} if bond else {}),
+                    }})
 
             # ② 骨幹：兩台交換器直連的判準（Breitbart 等人的 FDB 拓樸推導條件）
             #
@@ -900,6 +960,12 @@ async def build_topology(
                     "status": vm.status,
                 }})
 
+    # ── Cloudflare Tunnel：不經過防火牆的對外發布 ──
+    if include_tunnels:
+        from app.services.topology_cloudflare import add_tunnels
+        await add_tunnels(session, nodes, edges, visible_device_ids=visible_device_ids, subnet_filter=subnet_filter,
+                          filtered=subnet_filter is not None or location_id is not None)
+
     # ── 節點細節加值：rack/location 名稱、管理 IP、LibreNMS 撈回的 os/hardware/版本/狀態 ──
     if device_objs:
         dev_uuids = [d.id for d in device_objs.values()]
@@ -976,4 +1042,5 @@ async def build_topology(
         edges = [e for e in edges if e["data"].get("source") in nodes and e["data"].get("target") in nodes]
         return {"nodes": list(nodes.values()), "edges": edges, "scope": "limited",
                 "hidden_layers": hidden_layers}
-    return {"nodes": list(nodes.values()), "edges": edges}
+    from app.services.topology_cloudflare import any_tunnel
+    return {"nodes": list(nodes.values()), "edges": edges, "has_tunnels": await any_tunnel(session)}

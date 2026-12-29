@@ -29,6 +29,7 @@ from app.models.address import IPAddress
 from app.models.scan_agent import ScanAgent
 from app.models.subnet import Subnet
 from app.schemas.base import Paginated, StrictModel
+from app.services import agent_trust
 
 router = APIRouter(prefix="/scan-agents", tags=["scan-agents"])
 
@@ -46,13 +47,24 @@ async def download_installer() -> Any:
     return PlainTextResponse(p.read_text(), media_type="text/x-shellscript")
 
 
+def _exact(name: str, media_type: str) -> Any:
+    """原封不動送出檔案的位元組：代理驗的是這份的簽章與 sha256（read_text 會改掉換行）。"""
+    from fastapi.responses import Response
+    p = _AGENT_DIR / name
+    if not p.exists():
+        raise HTTPException(404, detail="not found")
+    return Response(p.read_bytes(), media_type=media_type)
+
+
 @router.get("/agent.py", include_in_schema=False)
 async def download_agent() -> Any:
-    from fastapi.responses import PlainTextResponse
-    p = _AGENT_DIR / "jt_ipam_agent.py"
-    if not p.exists():
-        raise HTTPException(404, detail="agent not found")
-    return PlainTextResponse(p.read_text(), media_type="text/x-python")
+    return _exact("jt_ipam_agent.py", "text/x-python")
+
+
+@router.get("/agent.py.sig", include_in_schema=False)
+async def download_agent_signature() -> Any:
+    """agent.py 的簽章（base64 RSA / SHA-256）。代理自我更新只裝驗得過的版本。"""
+    return _exact("jt_ipam_agent.py.sig", "text/plain")
 
 
 @router.get("/probes")
@@ -98,6 +110,7 @@ class ScanAgentRead(StrictModel):
     auto_create_ips: bool = False
     has_key: bool = False
     agent_version: str | None = None
+    tls_mode: str | None = None               # 代理怎麼驗證伺服器：pinned / ca / insecure；None＝舊版代理
     server_agent_version: str | None = None   # server 端 agent.py 版本；UI 比對標「可更新」
     last_source_ip: str | None = None
     enabled_probes: list[str] = Field(default_factory=lambda: ["icmp"])
@@ -415,6 +428,8 @@ class AgentSubnetsOut(StrictModel):
 
 class AgentSubnetsPatch(StrictModel):
     subnet_ids: list[uuid.UUID]
+    # 要指派的子網路目前由別台代理掃描時，要明確帶 true 才搬過來（客戶 2026-11-05：以前默默搶走）
+    move_from_other_agents: bool = False
 
 
 @router.get("/{agent_id}/subnets", response_model=AgentSubnetsOut,
@@ -455,6 +470,17 @@ async def set_agent_subnets(
     current = set((await session.execute(
         select(Subnet.id).where(Subnet.scan_agent_id == agent_id)
     )).scalars().all())
+    # 別台代理手上的子網路：以前直接覆寫 scan_agent_id，客戶高雄的網段就這樣被搬到本機代理，
+    # 本機到不了那個網段 → 整段判離線好幾週（2026-11-05）。沒有明確確認就擋下，講出是哪幾個、原本哪台。
+    taken = (await session.execute(
+        select(Subnet.cidr, ScanAgent.name).join(ScanAgent, ScanAgent.id == Subnet.scan_agent_id)
+        .where(in_values(Subnet.id, want), Subnet.scan_agent_id != agent_id)
+        .order_by(Subnet.cidr))).all() if want else []
+    moved = [{"subnet": str(c), "from_agent": n} for c, n in taken]
+    if moved and not payload.move_from_other_agents:
+        raise HTTPException(409, detail=ui_detail(
+            "scan_agent_subnets_taken", "Some subnets are scanned by another agent; confirm to move them",
+            count=len(moved), subnets=", ".join(f"{m['subnet']} ({m['from_agent']})" for m in moved[:20])))
     to_clear = current - want
     if to_clear:
         await session.execute(
@@ -471,7 +497,7 @@ async def set_agent_subnets(
         actor_ip=request.client.host if request.client else None,
         actor_user_agent=request.headers.get("user-agent"),
         object_type="scan_agent", object_id=str(agent_id), action="update",
-        diff={"target": "agent_subnets", "count": len(want)},
+        diff={"target": "agent_subnets", "count": len(want), **({"moved": moved} if moved else {})},
         request_id=getattr(request.state, "request_id", None),
     )
     await session.commit()
@@ -567,6 +593,7 @@ async def agent_poll(
     x_agent_probes: Annotated[str | None, Header()] = None,
     x_agent_tools: Annotated[str | None, Header()] = None,
     x_agent_relay: Annotated[str | None, Header()] = None,
+    x_agent_tls: Annotated[str | None, Header()] = None,
 ) -> AgentPollOut:
     """Agent 主動拉取「要掃哪些網段、各網段跑哪些探測、各探測間隔、逐 IP 略過」。"""
     agent = await _agent_from_key(session, x_agent_key)
@@ -577,6 +604,9 @@ async def agent_poll(
                             else (request.client.host if request.client else None))
     if x_agent_version:
         agent.agent_version = x_agent_version[:32]
+    agent.tls_mode = await agent_trust.record_tls_mode(
+        session, request, object_type="scan_agent", object_id=agent.id, name=agent.name,
+        old=agent.tls_mode, header=x_agent_tls)
     # 代理用 X-Agent-Probes 回報它「裝得起」哪些（逗號分隔）→ UI 反灰用
     if x_agent_probes is not None:
         agent.available_probes = scan_probes.normalize_probes(
@@ -590,7 +620,7 @@ async def agent_poll(
 
     cap = set(agent.enabled_probes or ["icmp"])   # 代理能力天花板
     rows = (await session.execute(
-        select(Subnet.id, Subnet.cidr, Subnet.scan_method, Subnet.scan_scope).where(
+        select(Subnet.id, Subnet.cidr, Subnet.scan_method, Subnet.scan_scope, Subnet.scan_intensity).where(
             Subnet.scan_agent_id == agent.id,
             Subnet.scan_enabled.is_(True),
             Subnet.archived_at.is_(None),
@@ -602,10 +632,13 @@ async def agent_poll(
     plan_by_id = await _scan_plans(session, rows)
     subnets_out: list[dict[str, Any]] = []
     sub_ids: list[Any] = []
-    for sid, cidr, methods, _scope in rows:
+    for sid, cidr, methods, _scope, intensity in rows:
         sub_ids.append(sid)
         probes = [p for p in scan_probes.normalize_probes(list(methods or [])) if p in cap]
         entry: dict[str, Any] = {"subnet_id": str(sid), "cidr": str(cidr), "probes": probes}
+        # 對端點防護友善（1.23.0 起的代理才認得；一般強度不帶，跟舊伺服器送的一模一樣）
+        if intensity == "gentle":
+            entry["intensity"] = "gentle"
         if plan_by_id.get(sid) is not None:
             entry["plan"] = plan_by_id[sid]
         subnets_out.append(entry)
@@ -878,7 +911,7 @@ async def agent_report(
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": report_lock_key(agent.id)})
     now = datetime.now(UTC)
     # 只在「指派給此 agent 的子網路」範圍內配對 —— 解決重疊網段（A/B 客戶都用
-    # 192.168.1.0/24）誤配到別人子網路的問題。同時帶出 CIDR，供自動新增比對。
+    # 192.168.123.0/24）誤配到別人子網路的問題。同時帶出 CIDR，供自動新增比對。
     agent_subnets = (await session.execute(
         select(Subnet.id, Subnet.cidr, Subnet.scan_enabled)
         .where(Subnet.scan_agent_id == agent.id)

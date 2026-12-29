@@ -28,7 +28,7 @@ import {
 import { apiErrMsg } from "@/api/client";
 import { srvText } from "@/utils/wsError";
 import { fmtDateTime } from "@/utils/datetime";
-import { sortEntries } from "@/utils/sftpSort";
+import { sortEntries, type SortKey, type SortOrder } from "@/utils/sftpSort";
 import { useFileListPagination } from "@/composables/useFileListPagination";
 import {
   checkUploadLimits, FileOpError, RdFileSession, type ConflictAnswer, type ConflictInfo, type FileJobView,
@@ -40,7 +40,7 @@ import type { CloseInfo, PasswordReason, Phase } from "@/rdweb/session";
 import type { MessageBox } from "@/rdweb/messages";
 import {
   CancelIcon, ChevronRightIcon, DeleteIcon, DownloadIcon, EditIcon, FilesIcon, FilterIcon, NewFolderIcon, RefreshIcon,
-  UpLevelIcon, UploadIcon,
+  UpLevelIcon, UploadIcon, CheckIcon, LoginIcon, MoveIcon, SaveIcon,
 } from "@/icons";
 
 const props = withDefaults(defineProps<{
@@ -139,6 +139,14 @@ interface Row {
   mtime: number | null;
 }
 
+// 排序照 SFTP 檔案瀏覽器：自己排（受控），資料夾不論升冪降冪都在前面；表格的 sorter 只負責標題上的箭頭
+const sortKey = ref<SortKey>("name");
+const sortOrder = ref<SortOrder>("ascend");
+function onSorterChange(s: { columnKey?: string | number; order?: SortOrder } | null) {
+  if (!s || !s.order) { sortOrder.value = false; return; }
+  sortKey.value = String(s.columnKey ?? "name") as SortKey;
+  sortOrder.value = s.order;
+}
 const rows = computed<Row[]>(() => {
   const q = filterText.value.trim().toLowerCase();
   const list = entries.value
@@ -148,7 +156,7 @@ const rows = computed<Row[]>(() => {
       is_dir: isDirType(e.type), is_link: e.type === FileType.DirLink || e.type === FileType.FileLink,
       drive: e.type === FileType.DirDrive, size: isDirType(e.type) ? null : e.size, mtime: e.mtime || null,
     }));
-  return sortEntries(list, { key: "name", order: "ascend", dirsFirst: true });
+  return sortEntries(list, { key: sortKey.value, order: sortOrder.value, dirsFirst: true });
 });
 // 與 SFTP 同一套：每頁 1000 筆，超過時左下角有「還有 N 筆在下一頁」
 const { pagination, remaining: moreEntries, nextCount, next: nextPage, reset: resetPage } =
@@ -641,10 +649,13 @@ const cols = computed<DataTableColumns<Row>>(() => [
         r.is_dir ? [h(NIcon, { size: 16 }, { default: () => h(FilesIcon) })] : []),
       h("span", null, `${r.name}${r.is_link ? " ↗" : ""}`),
     ]),
+    sorter: true, sortOrder: sortKey.value === "name" ? sortOrder.value : false,
   },
-  { title: t("sftp.col_size"), key: "size", width: 110, render: (r) => (r.size == null ? "—" : fmtBytes(r.size)) },
+  { title: t("sftp.col_size"), key: "size", width: 110, render: (r) => (r.size == null ? "—" : fmtBytes(r.size)),
+    sorter: true, sortOrder: sortKey.value === "size" ? sortOrder.value : false },
   { title: t("sftp.col_mtime"), key: "mtime", width: 170,
-    render: (r) => (r.mtime ? fmtDateTime(new Date(r.mtime * 1000).toISOString()) : "—") },
+    render: (r) => (r.mtime ? fmtDateTime(new Date(r.mtime * 1000).toISOString()) : "—"),
+    sorter: true, sortOrder: sortKey.value === "mtime" ? sortOrder.value : false },
   {
     title: t("common.actions"), key: "actions", width: 250,
     render: (r) => (r.drive ? null : h(NSpace, { size: 4, wrap: false }, () => [
@@ -809,7 +820,7 @@ onBeforeUnmount(() => {
           <div class="rdf-note" style="margin-top:6px">{{ t("rdweb.rate_limit_hint") }}</div>
           <n-space justify="space-between" align="center" style="margin-top:10px">
             <n-checkbox v-model:checked="remember" size="small">{{ t("rdweb.remember_password") }}</n-checkbox>
-            <n-button size="small" type="primary" data-testid="rdfile-retry-submit" @click="submitPassword">
+            <n-button size="small" type="primary" data-testid="rdfile-retry-submit" @click="submitPassword"><template #icon><n-icon><LoginIcon /></n-icon></template>
               {{ t("rdweb.login") }}
             </n-button>
           </n-space>
@@ -819,13 +830,13 @@ onBeforeUnmount(() => {
           <n-input v-model:value="retry.code" size="small" :maxlength="12"
                    :input-props="{ autocomplete: 'one-time-code', inputmode: 'numeric' }" @keyup.enter="submit2fa" />
           <n-space justify="end" style="margin-top:10px">
-            <n-button size="small" type="primary" @click="submit2fa">{{ t("rdweb.login") }}</n-button>
+            <n-button size="small" type="primary" @click="submit2fa"><template #icon><n-icon><LoginIcon /></n-icon></template>{{ t("rdweb.login") }}</n-button>
           </n-space>
         </n-card>
         <div v-else class="rdf-wait">
           <n-spin :size="22" />
           <div>{{ ui === "waiting_approval" ? t("rdweb.waiting_approval") : ui === "connected" ? t("rdfile.listing") : stageText }}</div>
-          <n-button v-if="ui === 'waiting_approval'" size="small" ghost @click="disconnect">{{ t("common.cancel") }}</n-button>
+          <n-button v-if="ui === 'waiting_approval'" size="small" ghost @click="disconnect"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
         </div>
       </div>
 
@@ -841,7 +852,7 @@ onBeforeUnmount(() => {
           <div class="rdf-offline-box">
             <n-icon :size="24"><CancelIcon /></n-icon>
             <span class="rdf-offline-title">{{ t("sftp.offline_title") }}</span>
-            <n-button size="small" type="primary" @click="backToForm">{{ t("vnc.reconnect") }}</n-button>
+            <n-button size="small" type="primary" @click="backToForm"><template #icon><n-icon><RefreshIcon /></n-icon></template>{{ t("vnc.reconnect") }}</n-button>
           </div>
         </div>
         <n-space align="center" class="rdf-pathbar">
@@ -885,6 +896,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="rdf-table" :class="{ 'rdf-full': fullHeight }">
           <n-data-table :columns="cols" :data="rows" :loading="busy" size="small" :row-key="(r: Row) => r.key"
+                        @update:sorter="onSorterChange"
                         :pagination="pagination" :bordered="false" flex-height style="height:100%" virtual-scroll />
         </div>
         <div v-if="moreEntries > 0" class="file-more" data-testid="rdfile-more">
@@ -900,7 +912,7 @@ onBeforeUnmount(() => {
         <div class="rdf-queue-head">
           <span class="rdf-queue-title">{{ t("rdfile.queue") }}</span>
           <span class="rdf-note">{{ t("rdfile.queue_note") }}</span>
-          <n-button size="tiny" quaternary @click="clearFinished">{{ t("rdfile.queue_clear") }}</n-button>
+          <n-button size="tiny" quaternary @click="clearFinished"><template #icon><n-icon><DeleteIcon /></n-icon></template>{{ t("rdfile.queue_clear") }}</n-button>
         </div>
         <div v-for="j in jobs" :key="j.key" class="rdf-job" data-testid="rdfile-job">
           <n-icon :size="16" class="rdf-job-icon"><component :is="j.kind === 'download' ? DownloadIcon : UploadIcon" /></n-icon>
@@ -933,8 +945,8 @@ onBeforeUnmount(() => {
                data-testid="rdfile-name-input" @keyup.enter="submitNameDlg" />
       <template #footer>
         <n-space justify="end">
-          <n-button @click="nameDlg = null">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" :loading="busy" data-testid="rdfile-name-submit" @click="submitNameDlg">
+          <n-button @click="nameDlg = null"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" :loading="busy" data-testid="rdfile-name-submit" @click="submitNameDlg"><template #icon><n-icon><CheckIcon /></n-icon></template>
             {{ t("common.confirm") }}
           </n-button>
         </n-space>
@@ -947,8 +959,8 @@ onBeforeUnmount(() => {
       <n-alert type="warning" :bordered="false">{{ t("rdfile.delete_dir_body", { name: confirmDir?.name ?? "" }) }}</n-alert>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="confirmDir = null">{{ t("common.cancel") }}</n-button>
-          <n-button type="error" :loading="busy" data-testid="rdfile-delete-dir-confirm" @click="confirmDirDelete">
+          <n-button @click="confirmDir = null"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="error" :loading="busy" data-testid="rdfile-delete-dir-confirm" @click="confirmDirDelete"><template #icon><n-icon><DeleteIcon /></n-icon></template>
             {{ t("rdfile.delete_dir_confirm") }}
           </n-button>
         </n-space>
@@ -980,8 +992,8 @@ onBeforeUnmount(() => {
       </n-checkbox>
       <template #footer>
         <n-space justify="end">
-          <n-button data-testid="rdfile-conflict-skip" @click="answerConflict('skip')">{{ t("sftp.conflict_skip") }}</n-button>
-          <n-button type="warning" data-testid="rdfile-conflict-overwrite" @click="answerConflict('overwrite')">
+          <n-button data-testid="rdfile-conflict-skip" @click="answerConflict('skip')"><template #icon><n-icon><MoveIcon /></n-icon></template>{{ t("sftp.conflict_skip") }}</n-button>
+          <n-button type="warning" data-testid="rdfile-conflict-overwrite" @click="answerConflict('overwrite')"><template #icon><n-icon><SaveIcon /></n-icon></template>
             {{ t("sftp.conflict_overwrite") }}
           </n-button>
         </n-space>

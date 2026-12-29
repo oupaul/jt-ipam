@@ -79,6 +79,26 @@ async def create_address_checked(
     obj.custom_fields = cf or None
     if "customer_id" in requested:
         obj.customer_id = payload.customer_id
+    # 新增視窗上的其餘設定（以前新增時沒存，選了等於沒選；2026-11-21）
+    for flag in ("ssh_enabled", "sftp_enabled", "rdp_enabled", "vnc_enabled", "novnc_enabled", "bmc_enabled",
+                 "rustdesk_enabled", "is_dhcp_server"):
+        setattr(obj, flag, bool(getattr(payload, flag)))
+    if payload.excluded_probes or payload.exclude_from_ping:
+        from app.core.scan_probes import normalize_probes as _norm_probes
+        probes = set(payload.excluded_probes or [])
+        if payload.exclude_from_ping:
+            probes.add("icmp")
+        obj.excluded_probes = _norm_probes(list(probes))
+        obj.exclude_from_ping = "icmp" in obj.excluded_probes
+    if payload.jump_host_id or payload.console_agent_id:
+        from app.services.console_route import EgressError, normalize_egress
+        egress = {"jump_host_id": payload.jump_host_id, "console_agent_id": payload.console_agent_id}
+        try:
+            await normalize_egress(session, egress, scan_agent_id=subnet.scan_agent_id)
+        except EgressError as exc:
+            raise HTTPException(status_code=422, detail=ui_detail(exc.code, str(exc), **exc.params)) from exc
+        obj.jump_host_id = egress.get("jump_host_id")
+        obj.console_agent_id = egress.get("console_agent_id")
 
     await log_change(session, ip=obj, event_type="created",
                      source="manual", actor_user_id=str(user.id), note=change_note)
@@ -147,6 +167,9 @@ async def update_address_checked(
         require_visible,
     )
     require_admin_for_infra(user, changes, obj)
+    # 裝置群組的共用 IP（方案 B）：指派／退出群組只有管理員；共用 IP 不能被指給群組以外的設備
+    if "device_group_id" in changes or ("device_id" in changes and obj.device_group_id):
+        await _apply_device_group(session, user, obj, changes)
     if "customer_id" in changes and changes["customer_id"] != obj.customer_id:
         await require_move(session, user, object_type="ip", object_id=obj.id,
                            dest_type="customer", dest_id=changes["customer_id"])
@@ -222,3 +245,29 @@ async def update_address_checked(
             session, ip=obj, source="manual", actor_user_id=str(user.id),
         )
     return before, changes
+
+
+async def _apply_device_group(session: AsyncSession, user: Any, obj: Any, changes: dict[str, Any]) -> None:
+    from app.models.device_group import DeviceGroup
+    from app.services.device_groups import GroupError, check_ip_device
+    if "device_group_id" in changes:
+        if not getattr(user, "is_admin", False):
+            raise HTTPException(status_code=403, detail=ui_detail(
+                "device_group_admin_only", "Only administrators can share an IP with a device group"))
+        gid = changes.pop("device_group_id")
+        if gid is None:
+            obj.device_group_id = None                  # 退出群組：設備欄留在原本的代表裝置上
+        else:
+            g = await session.get(DeviceGroup, gid)
+            if g is None:
+                raise HTTPException(status_code=404, detail=ui_detail("device_group_not_found", "Device group not found"))
+            obj.device_group_id = g.id
+            if g.representative_id is not None and g.representative_id != obj.device_id:
+                changes["device_id"] = g.representative_id
+                return
+    if "device_id" in changes and obj.device_group_id:
+        try:
+            await check_ip_device(session, obj, changes["device_id"])
+        except GroupError as exc:
+            raise HTTPException(status_code=exc.status, detail=ui_detail(exc.code, str(exc), **exc.params)) from exc
+        changes.pop("device_id")                        # 成員：IP 仍屬群組，設備欄維持代表裝置

@@ -24,18 +24,19 @@ READMES = [ROOT / "README.md", ROOT / "README_zh-TW.md", ROOT / "README_ja.md"]
 #: 整合選單的鍵 → 文件上一定要出現的產品名稱（新增整合時，test_integration_presence 的 MENU_KEYS 會多一個鍵，
 #: 這裡沒有對照就會失敗 → 逼著把名稱寫進來，接著下面的測試就會檢查文件有沒有寫）
 PRODUCT_NAMES: dict[str, list[str]] = {
-    "dns": ["PowerDNS", "BIND", "Unbound", "Windows DNS", "Univention", "Technitium"],
+    "dns": ["PowerDNS", "BIND", "Unbound", "Windows DNS", "Univention", "Technitium", "Cloudflare"],
     "adguard": ["AdGuard"], "librenms": ["LibreNMS"], "opnsense": ["OPNsense"], "pfsense": ["pfSense"],
-    "fortigate": ["FortiGate"], "paloalto": ["Palo Alto"], "checkpoint": ["Check Point"], "mikrotik": ["MikroTik"],
+    "fortigate": ["FortiGate"], "paloalto": ["Palo Alto"], "sophos": ["Sophos"], "vyos": ["VyOS"], "openwrt": ["OpenWrt"], "draytek": ["DrayTek"], "checkpoint": ["Check Point"], "mikrotik": ["MikroTik"],
     "snmp": ["SNMP"],
     "windows_dhcp": ["Windows DHCP"], "kea_dhcp": ["Kea"], "isc_dhcp": ["ISC DHCP"], "isoinsight": ["ISOinsight"],
     "technitium": ["Technitium"], "rustdesk": ["RustDesk"], "proxmox": ["Proxmox VE"], "esxi": ["ESXi"], "hyperv": ["Hyper-V"], "openstack": ["OpenStack", "CubeCOS"],
-    "wazuh": ["Wazuh"], "zabbix": ["Zabbix"], "ocs": ["OCS Inventory"], "graylog": ["Graylog"],
+    "wazuh": ["Wazuh"], "zabbix": ["Zabbix"], "checkmk": ["Checkmk"], "k8s": ["Kubernetes"], "ocs": ["OCS Inventory"], "graylog": ["Graylog"],
 }
 
 #: 主要功能：(中文, 英文, 日文) 名稱，首頁與三份 README 都要寫到
 MAJOR_FEATURES: list[tuple[str, str, str]] = [
     ("IP 變更評估", "IP change assessment", "IP 変更の影響評価"),
+    ("Sunshine 遠端桌面", "Sunshine remote desktop", "Sunshine リモートデスクトップ"),   # 2026-12-25 使用者發現首頁漏了
 ]
 
 

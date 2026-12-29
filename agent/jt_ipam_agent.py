@@ -12,7 +12,8 @@ Capability self-report: each poll also carries header  X-Agent-Probes  listing t
 probe keys this host can actually perform (depends on tools/permissions available).
 
 Auto-update: each poll returns the server's agent.py sha256. If it differs from this
-running copy, the agent downloads the new agent.py, overwrites itself and re-executes.
+running copy, the agent downloads the new agent.py and agent.py.sig, and only installs it (then
+re-executes) when the signature verifies against the jt-ipam signing key built into this file.
 
 排程（重點）：輕量探測（icmp/tcp/arp/rdns）跟著 fast loop（interval_seconds）每輪跑；
 重量探測（os/ports，可能上 nmap）只在距離上次執行超過 intervals[probe] 秒時才跑。
@@ -22,7 +23,12 @@ Environment variables:
   JT_IPAM_URL        e.g. https://ipam.example.com    (required)
   JT_IPAM_AGENT_KEY  enrollment key from the agent page (required)
   JT_IPAM_INTERVAL   fallback fast-loop seconds if server omits interval_seconds, default 300
-  JT_IPAM_INSECURE   =1 to skip TLS verification (self-signed server)
+  JT_IPAM_PIN        sha256//<base64> of the jt-ipam server's public key (the install command shown in
+                     jt-ipam sets it): talk only to that server, also with a self-signed certificate
+  JT_IPAM_INSECURE   =1 to skip TLS verification entirely (not recommended; use JT_IPAM_PIN)
+  JT_IPAM_AUTO_PIN   =0 to keep the settings above as they are. By default an agent that does not verify
+                     jt-ipam switches to verifying it by itself and follows a certificate change signed by
+                     this jt-ipam (what it learned is kept in jt-ipam-trust next to this program)
   JT_IPAM_MAX_HOSTS  max hosts scanned per subnet per cycle, default 4096; larger subnets are
                      scanned in rotating chunks (a /16 takes 16 cycles to cover once). From 1.18.0 the
                      server sends a plan for large subnets: known addresses every cycle, the rest
@@ -47,8 +53,8 @@ Environment variables:
   JT_IPAM_RELAY_PORTS   only relay to these ports (narrows the list set in the web UI)
   JT_IPAM_RELAY_MAX     at most this many concurrent sessions (narrows the web UI setting)
   JT_IPAM_RELAY_CIDRS   comma separated: only relay into these networks, whatever the server says
-                        (a compromised server still cannot reach past them; for a real guarantee
-                        also set JT_IPAM_AUTO_UPDATE=0)
+                        (a compromised server still cannot reach past them, and cannot push a
+                        new agent either: updates must carry the jt-ipam signature)
 """
 from __future__ import annotations
 
@@ -56,6 +62,8 @@ import base64
 import bisect
 import concurrent.futures
 import hashlib
+import http.client
+import hmac
 import ipaddress
 import json
 import os
@@ -75,7 +83,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-AGENT_VERSION = "1.20.0"
+AGENT_VERSION = "1.24.0"
 SERVER = os.environ.get("JT_IPAM_URL", "").rstrip("/")
 KEY = os.environ.get("JT_IPAM_AGENT_KEY", "")
 INTERVAL = int(os.environ.get("JT_IPAM_INTERVAL", "300"))
@@ -104,16 +112,269 @@ _last_run: dict[tuple, float] = {}
 _CURRENT_FAST: list[int] = [0]
 
 
+# ── 伺服器身分（2026-11-04）──────────────────────────────────────────────────
+# 安裝指令帶 jt-ipam 憑證公鑰的指紋（JT_IPAM_PIN=sha256//<base64>，跟 curl --pinnedpubkey 同格式）：代理只跟
+# 出示這把公鑰的伺服器講話，握手完、送出金鑰之前就比對。沒有指紋時用系統 CA 驗證；JT_IPAM_INSECURE 才完全不驗。
+# 以前的安裝指令一律 INSECURE：能攔截網路的人可以假冒 jt-ipam，拿走金鑰、推一支以 root 執行的「新版代理」。
+# 這一段在掃描代理與 RustDesk 代理裡一字不差（tests/test_python_agent_trust.py 比對）。
+PIN = os.environ.get("JT_IPAM_PIN", "").strip()
+# 自我更新只裝用 jt-ipam 簽章金鑰簽過的版本（RSA-3072、PKCS#1 v1.5、SHA-256；私鑰不在程式庫裡）
+AGENT_SIGNING_N = int.from_bytes(base64.b64decode(
+    "58yoM59293eHgMFKcrE6nWfpIWVQqHr7SJIhyXmCjaAQVoqwCY2VNqinJIMGGDE2wAiKKjxm8xSi+0Cx89/fF/hNAs59s+T9m8q4pV7f39QW/AeREcMj+1qk3Y+f4XbarAh2kd82f9eNx4mQ7P+1AIpyFTfPRsX/lzcNVZ8L9PcwgOA08qydmiuJ0yLNR987OMaWuc2wRIXjcYmwjYLXrpqxDC+jCccY2Ni25nCrJzJIoqGbhWJP5Ddu3lq/gD37DiNoqmleNYiDeEAM1/w7LtplmMF0Pn4QsMvcRzgORMwYoBFrT09ouC3iKiIcZNlDnlg9dBvpE1QmyY2EwLVxS7Y+FmMPyfgTvKQyT2s63+3KrXhR3nOESdfolZdbjW09dEybI6TPSRjAlQKl7cuIKyJeySlxeFu4ARscP6HcmoBNVpqLZP2epoDz0mORCeGG9U2K4yDDHZwrmI+U+/BvO7LX+hO8YXbYeONCuztgg1MiwFyWdPk+xg0/jC651a2N"), "big")
+AGENT_SIGNING_E = 65537
+_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def _tls_mode() -> str:
+    """回報給伺服器（X-Agent-Tls）：pinned / ca / insecure。http 根本沒加密，算 insecure。"""
+    if not SERVER.startswith("https"):
+        return "insecure"
+    return "pinned" if PIN else ("insecure" if INSECURE else "ca")
+
+
 def _ctx() -> ssl.SSLContext | None:
     if not SERVER.startswith("https"):
         return None
     ctx = ssl.create_default_context()
     # 代理連回伺服器一律 TLS 1.2 以上（CodeQL #43）。Python 3.10 起預設就是，明寫出來不靠預設值
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    if INSECURE:
+    if PIN or INSECURE:
+        # 釘選時身分由 _check_pin 比對公鑰（自簽憑證、用 IP 連都可以）；只有 INSECURE 是真的不驗
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     return ctx
+
+
+def _der_tlv(der: bytes, i: int) -> tuple[int, int, int]:
+    """DER 的一個 TLV → (tag, 內容起點, 結尾)。"""
+    tag, n = der[i], der[i + 1]
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(der[i:i + k], "big")
+        i += k
+    return tag, i, i + n
+
+
+def _spki_pin(der: bytes) -> str:
+    """憑證 DER → sha256//<base64>（SubjectPublicKeyInfo 的 SHA-256）。標準函式庫取不出公鑰，自己走 X.509 結構。"""
+    _, i, _ = _der_tlv(der, 0)                 # Certificate
+    _, i, _ = _der_tlv(der, i)                 # TBSCertificate 的內容
+    tag, _, end = _der_tlv(der, i)
+    if tag == 0xA0:                            # [0] version（v1 憑證沒有這欄）
+        i = end
+    for _ in range(5):                         # serialNumber, signature, issuer, validity, subject
+        i = _der_tlv(der, i)[2]
+    end = _der_tlv(der, i)[2]                  # subjectPublicKeyInfo 整段
+    return "sha256//" + base64.b64encode(hashlib.sha256(der[i:end]).digest()).decode()
+
+
+def _check_pin(sock: ssl.SSLSocket, pin: str | None = None) -> None:
+    want = PIN if pin is None else pin                 # pin：還沒採用、先試連一次的候選公鑰
+    if not want:
+        return
+    try:
+        got = _spki_pin(sock.getpeercert(binary_form=True) or b"")
+    except (IndexError, ValueError):
+        got = ""
+    if not hmac.compare_digest(got.encode(), want.encode()):
+        sock.close()
+        raise ssl.SSLError("server certificate does not match JT_IPAM_PIN "
+                           "(not the jt-ipam server this agent was installed for)")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    pin: str | None = None
+
+    def connect(self) -> None:
+        super().connect()
+        _check_pin(self.sock, self.pin)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # type: ignore[no-untyped-def]
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):  # type: ignore[no-untyped-def]
+    """連回伺服器的 HTTP(S) 都走這裡：釘選時在送出請求（與金鑰）之前比對公鑰。"""
+    if PIN and SERVER.startswith("https"):
+        return urllib.request.build_opener(_PinnedHTTPSHandler(context=_ctx())).open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout, context=_ctx())  # noqa: S310
+
+
+def _verify_signature(data: bytes, sig_b64: str) -> bool:
+    """自我更新的簽章：jt-ipam 的程式簽章金鑰（內建在這支程式裡）。"""
+    return _rsa_verify(AGENT_SIGNING_N, AGENT_SIGNING_E, data, sig_b64)
+
+
+# ── 不必重裝就改成驗證 jt-ipam（2026-11-07）──────────────────────────────────────
+# 1.0.20 以前裝的代理不驗證伺服器。與其要客戶逐台重跑安裝指令，代理自己來（JT_IPAM_AUTO_PIN，預設開）：
+# 抓 jt-ipam 的信任資料（目前憑證的公鑰，用這台 jt-ipam 自己的身分金鑰簽章；抓的時候不帶代理金鑰），
+# 先試一般 CA 驗證、不行就釘選公鑰，**用新設定真的連得上才換**。同時記下身分金鑰：之後 jt-ipam 換憑證，
+# 新的公鑰要有那把身分金鑰的簽章、而且用它真的連得上，才跟著換。
+# 學到的存在程式旁邊的 jt-ipam-trust（RustDesk 代理只有程式目錄可寫），優先於環境變數；安裝程式會清掉。
+AUTO_PIN = os.environ.get("JT_IPAM_AUTO_PIN", "true").strip().lower() not in ("0", "false", "no", "off")
+TRUST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jt-ipam-trust")
+TRUST_IDENTITY: tuple[int, int] | None = None          # 身分公鑰 (n, e)
+_PIN_FORMAT = re.compile(r"sha256//[A-Za-z0-9+/]{43}=")
+_TRUST_NEXT = {"maintain": 0.0, "recover": 0.0}
+
+
+def _rsa_verify(n: int, e: int, data: bytes, sig_b64: str) -> bool:
+    """RSA PKCS#1 v1.5 / SHA-256 驗章，純 Python：不靠 openssl，也就不會因為主機沒裝而跳過。"""
+    try:
+        sig = base64.b64decode(sig_b64.strip(), validate=True)
+    except (ValueError, TypeError):
+        return False
+    k = (n.bit_length() + 7) // 8
+    s = int.from_bytes(sig, "big")
+    if len(sig) != k or s >= n:
+        return False
+    t = _SHA256_DIGEST_INFO + hashlib.sha256(data).digest()
+    if k < len(t) + 11:
+        return False
+    want = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+    return hmac.compare_digest(pow(s, e, n).to_bytes(k, "big"), want)
+
+
+def _trust_load() -> None:
+    global PIN, INSECURE, TRUST_IDENTITY
+    try:
+        with open(TRUST_FILE, encoding="utf-8") as f:
+            kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    except OSError:
+        return
+    mode, pin = kv.get("TRUST_MODE"), kv.get("TRUST_PIN", "")
+    if mode == "pinned" and _PIN_FORMAT.fullmatch(pin):
+        PIN, INSECURE = pin, False
+    elif mode == "ca":
+        PIN, INSECURE = "", False
+    else:
+        return
+    try:
+        TRUST_IDENTITY = (int.from_bytes(base64.b64decode(kv["TRUST_N"], validate=True), "big"),
+                          int.from_bytes(base64.b64decode(kv["TRUST_E"], validate=True), "big"))
+    except (KeyError, ValueError):
+        TRUST_IDENTITY = None
+
+
+def _trust_save(mode: str, pin: str, n_b64: str, e_b64: str) -> bool:
+    tmp = TRUST_FILE + ".new"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"TRUST_MODE={mode}\nTRUST_PIN={pin}\nTRUST_N={n_b64}\nTRUST_E={e_b64}\n")
+        os.replace(tmp, TRUST_FILE)
+    except OSError as exc:
+        print(f"[trust] cannot save {TRUST_FILE}: {exc}", file=sys.stderr, flush=True)
+        return False
+    _trust_load()
+    return True
+
+
+def _trust_get(how: str, pin: str = "") -> bytes | None:
+    """jt-ipam 的信任資料；how = insecure / ca / pin。不帶代理金鑰（還不確定對面是誰）。"""
+    req = urllib.request.Request(f"{SERVER}/api/v1/agent-trust", method="GET")  # noqa: S310
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if how != "ca":
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        if how == "pin":
+            conn = type("_TrustPinned", (_PinnedHTTPSConnection,), {"pin": pin})
+            handler = _PinnedHTTPSHandler(context=ctx)
+            handler.https_open = lambda r: handler.do_open(conn, r, context=ctx)  # type: ignore[method-assign]
+            resp = urllib.request.build_opener(handler).open(req, timeout=20)
+        else:
+            resp = urllib.request.urlopen(req, timeout=20, context=ctx)  # noqa: S310
+        with resp:
+            return resp.read(65536)
+    except (OSError, ValueError):
+        return None
+
+
+def _trust_parse(raw: bytes | None) -> dict[str, str] | None:
+    """一行一個 key=value，最後是 sig=（簽的是它之前的所有位元組）；格式不對 → None。"""
+    try:
+        text = (raw or b"").decode("ascii")
+        i = text.index("\nsig=")
+        f = dict(line.split("=", 1) for line in text[:i].split("\n") if "=" in line)
+        f["_body"], f["_sig"] = text[:i + 1], text[i + 5:].strip()
+        f["_n"] = str(int.from_bytes(base64.b64decode(f["identity_n"], validate=True), "big"))
+        f["_e"] = str(int.from_bytes(base64.b64decode(f["identity_e"], validate=True), "big"))
+        if f.get("jt-ipam-agent-trust") != "1" or not _PIN_FORMAT.fullmatch(f.get("spki_pin", "")):
+            return None
+        return f
+    except (ValueError, KeyError, UnicodeDecodeError):
+        return None
+
+
+def _trust_maintain() -> None:
+    """記下 jt-ipam 的身分（一次）；不驗證的代理也趁這時改成驗證。失敗一小時後再試，絕不丟例外。"""
+    if not SERVER.startswith("https://") or not AUTO_PIN or TRUST_IDENTITY is not None:
+        return
+    now = time.monotonic()
+    if now < _TRUST_NEXT["maintain"]:
+        return
+    _TRUST_NEXT["maintain"] = now + 3600
+    try:
+        mode = _tls_mode()
+        f = _trust_parse(_trust_get("pin", PIN) if mode == "pinned" else _trust_get(mode))
+        if f is None or not _rsa_verify(int(f["_n"]), int(f["_e"]), f["_body"].encode(), f["_sig"]):
+            return
+        n_b64, e_b64, pin = f["identity_n"], f["identity_e"], f["spki_pin"]
+        if mode == "pinned":
+            if pin == PIN:
+                _trust_save("pinned", pin, n_b64, e_b64)
+        elif mode == "ca":
+            _trust_save("ca", "", n_b64, e_b64)
+        elif f.get("auto_pin") != "1":
+            pass                                         # jt-ipam 關掉了自動改成驗證
+        elif _trust_get("ca") is not None:
+            if _trust_save("ca", "", n_b64, e_b64):
+                print("[trust] now verifying jt-ipam's certificate (certificate authorities)", flush=True)
+        elif _trust_get("pin", pin) is not None:
+            if _trust_save("pinned", pin, n_b64, e_b64):
+                print(f"[trust] now only talking to the jt-ipam server with public key {pin}", flush=True)
+    except Exception as exc:  # noqa: BLE001 — 這只是加強，不能讓代理停下來
+        print(f"[trust] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+
+
+def _trust_cert_error(exc: BaseException) -> bool:
+    reason = getattr(exc, "reason", exc)
+    return isinstance(exc, ssl.SSLError) or isinstance(reason, ssl.SSLError)
+
+
+def _trust_recover() -> bool:
+    """驗證過的連線因為憑證失敗：jt-ipam 換了憑證、而且有記下的身分簽章 → 跟著換（True＝換了，馬上重試）。"""
+    if TRUST_IDENTITY is None or _tls_mode() == "insecure":
+        return False
+    now = time.monotonic()
+    if now < _TRUST_NEXT["recover"]:
+        return False
+    _TRUST_NEXT["recover"] = now + 300
+    try:
+        f = _trust_parse(_trust_get("insecure"))
+        if f is None or (int(f["_n"]), int(f["_e"])) != TRUST_IDENTITY:
+            return False
+        if not _rsa_verify(*TRUST_IDENTITY, f["_body"].encode(), f["_sig"]):
+            print("[trust] the server's certificate changed but the change is not signed by this jt-ipam; "
+                  "not following it", file=sys.stderr, flush=True)
+            return False
+        pin = f["spki_pin"]
+        if pin == PIN or int(f.get("not_after", "0")) <= time.time() or _trust_get("pin", pin) is None:
+            return False
+        if _trust_save("pinned", pin, f["identity_n"], f["identity_e"]):
+            print(f"[trust] jt-ipam changed its certificate; following it (signed by this jt-ipam): {pin}", flush=True)
+            return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[trust] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    return False
+
+
+_trust_load()
 
 
 def _capabilities() -> list[str]:
@@ -193,12 +454,13 @@ def _req(method: str, path: str, body: dict | None = None,
     req = urllib.request.Request(url, data=data, method=method)  # noqa: S310
     req.add_header("X-Agent-Key", KEY)
     req.add_header("X-Agent-Version", AGENT_VERSION)
+    req.add_header("X-Agent-Tls", _tls_mode())
     if extra_headers:
         for k, v in extra_headers.items():
             req.add_header(k, v)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as resp:  # noqa: S310
+    with _urlopen(req, timeout) as resp:
         return json.loads(resp.read().decode() or "{}")
 
 
@@ -206,7 +468,8 @@ def _get_bytes(path: str) -> bytes:
     req = urllib.request.Request(f"{SERVER}{path}", method="GET")  # noqa: S310
     req.add_header("X-Agent-Key", KEY)
     req.add_header("X-Agent-Version", AGENT_VERSION)
-    with urllib.request.urlopen(req, timeout=30, context=_ctx()) as resp:  # noqa: S310
+    req.add_header("X-Agent-Tls", _tls_mode())
+    with _urlopen(req, 30) as resp:
         return resp.read()
 
 
@@ -270,6 +533,11 @@ def _maybe_self_update(server_sha: str | None) -> None:
         new = _get_bytes("/api/v1/scan-agents/agent.py")
         if hashlib.sha256(new).hexdigest() != server_sha:
             print("[update] downloaded sha mismatch; skip this round", flush=True)
+            return
+        # 只裝 jt-ipam 簽章金鑰簽過的版本：sha256 是同一台伺服器給的，假冒或被入侵的伺服器照樣算得出來
+        sig = _get_bytes("/api/v1/scan-agents/agent.py.sig").decode("ascii", "replace")
+        if not _verify_signature(new, sig):
+            print("[update] SIGNATURE CHECK FAILED; keeping the current agent", file=sys.stderr, flush=True)
             return
         tmp = AGENT_PATH + ".new"
         with open(tmp, "wb") as f:
@@ -346,7 +614,7 @@ def _netbios(ip: str) -> str | None:
             r = subprocess.run([nbt, "-q", ip], capture_output=True, text=True, timeout=5)
             for line in r.stdout.splitlines():
                 parts = line.split()
-                # 例： "192.168.1.10   WORKGROUP\\DESKTOP-ABC   SHARING ..."
+                # 例： "192.168.123.10   WORKGROUP\\DESKTOP-ABC   SHARING ..."
                 if parts and parts[0] == ip and len(parts) >= 2:
                     nm = parts[1]
                     if "\\" in nm:
@@ -498,7 +766,7 @@ def _mdns(ip: str) -> str | None:
             r = subprocess.run([av, "-a", ip], capture_output=True, text=True, timeout=5)
             out = (r.stdout or "").strip()
             if out:
-                # 例： "192.168.1.10\tdesktop.local"
+                # 例： "192.168.123.10\tdesktop.local"
                 parts = out.split()
                 if len(parts) >= 2:
                     name = parts[-1].strip().rstrip(".")
@@ -587,6 +855,8 @@ BANNER_SCRIPT_ARGS = f'banner.ports="{BANNER_PORTS}"'
 #: 定期 OS 偵測額外跑的腳本：都只是讀服務自己送出來的東西（banner、網頁標題、伺服器標頭、憑證），
 #: 伺服器拿去比對 Recog 指紋庫（1.14.0 起）。與 IP 探測相比少了 ssh-hostkey、rdp-ntlm-info
 _OS_SCRIPTS = "smb-os-discovery,banner,http-title,http-server-header,ssl-cert"
+#: 對端點防護友善（gentle）時的腳本：拿掉 smb-os-discovery（SMB 協商是端點入侵防護常見的偵測對象）
+_OS_SCRIPTS_GENTLE = "banner,http-title,http-server-header,ssl-cert"
 _OS_MAX_PORTS = 32
 _OS_MAX_TEXT = 300
 
@@ -601,17 +871,24 @@ def _compact_nmap(parsed: dict) -> dict:
             "hostnames": (parsed.get("hostnames") or [])[:5]}
 
 
-def _nmap_os_ports(ip: str, want_os: bool, want_ports: bool) -> dict:
+def _nmap_os_ports(ip: str, want_os: bool, want_ports: bool, gentle: bool = False) -> dict:
     """os / ports 重量探測：有 nmap 才跑，回 {os_guess?, open_ports?, nmap?}。
 
     os 偵測需 root（-O），失敗就只回 ports；任何錯誤都回空 dict（略過）。
     `nmap`（1.14.0 起）：結構化結果，伺服器用 IP 探測同一套判讀（含 Recog）推 OS 與設備類型；
     `os_guess` 照舊附上（舊伺服器只認這個）。
+
+    gentle（1.23.0 起，子網路的「對端點防護友善」）：端點入侵防護（客戶的 Symantec Endpoint Protection）
+    會把 -T4 掃前 100 個埠、-O 作業系統指紋、smb-os-discovery 判成攻擊並封鎖掃描代理。這時不做 -O、
+    改 -T2、只看判斷設備類型用的那十幾個埠、腳本只讀服務自己送出來的東西（banner、網頁標題、憑證）。
+    OS 改由 banner 與 Recog 判讀，準確度差一點。
     """
     result: dict = {}
     if not shutil.which("nmap"):
         return result
-    if want_ports:
+    if gentle:
+        port_args = ["-p", ",".join(str(p) for p in sorted(set(TCP_PROBE_PORTS) | set(OS_PROBE_KIND_PORTS)))]
+    elif want_ports:
         port_args = ["--top-ports", "100"]
     else:
         # 沒開「連接埠」探測時只看幾個埠：OS 偵測至少要看得到最能說明設備類型的那幾個
@@ -622,9 +899,16 @@ def _nmap_os_ports(ip: str, want_os: bool, want_ports: bool) -> dict:
         v6 = ["-6"] if ipaddress.ip_address(ip).version == 6 else []     # 沒有 -6，IPv6 位址一定失敗
     except ValueError:
         v6 = []
-    args = ["nmap", "-Pn", "-T4", "--host-timeout", "90s" if want_os else "30s", *v6, *port_args]
+    timing = "-T2" if gentle else "-T4"
+    args = ["nmap", "-Pn", timing, "--host-timeout", "90s" if want_os or gentle else "30s", *v6, *port_args]
     xml_path = None
-    if want_os:
+    if want_os and gentle:
+        args += ["-sV", "--version-light", "--script", _OS_SCRIPTS_GENTLE, "--script-args", BANNER_SCRIPT_ARGS,
+                 "--script-timeout", "15s"]
+        fd, xml_path = tempfile.mkstemp(prefix="jtipam-nmap-", suffix=".xml")
+        os.close(fd)
+        args += ["-oX", xml_path]
+    elif want_os:
         # -sV（服務/banner 偵測）+ smb-os-discovery 遠比純 TCP/IP 堆疊指紋（-O）可靠：
         # 裝置/BMC 用 -O 常被自信地誤判。_derive_os 綜合這些訊號、優先採信 banner。
         # --version-light：預設強度會對認不得的服務一連試幾十種探針、每種等好幾秒，一個慢服務（PVE 的 8006）
@@ -637,7 +921,7 @@ def _nmap_os_ports(ip: str, want_os: bool, want_ports: bool) -> dict:
     args.append(ip)
 
     def _run(cmd: list) -> tuple:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120 if want_os else 60)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120 if want_os or gentle else 60)
         parsed: dict = {}
         if xml_path:
             try:
@@ -652,7 +936,7 @@ def _nmap_os_ports(ip: str, want_os: bool, want_ports: bool) -> dict:
 
     try:
         text, parsed = _run(args)
-        if want_os and not _has_data(parsed):
+        if want_os and not gentle and not _has_data(parsed):
             # 還是拖過單台時限（或腳本卡住）：nmap 不留這台的任何結果。退回只做 OS 指紋（十幾秒），
             # 至少有 OS 與設備類型可判讀，不要整筆白跑
             text2, parsed2 = _run(["nmap", "-Pn", "-T4", "--host-timeout", "60s", *v6, *port_args,
@@ -1204,7 +1488,7 @@ def _heavy_nmap(ip: str, probes: list[str]) -> dict:
     """OS 指紋／連接埠（nmap）：每台可能要一分多鐘。"""
     want_os, want_ports = "os" in probes, "ports" in probes
     item: dict = {"ip": ip, "alive": True, "liveness": False}
-    np = _nmap_os_ports(ip, want_os, want_ports)
+    np = _nmap_os_ports(ip, want_os, want_ports, gentle="gentle" in probes)
     item["probes_run"] = [p for p in ("os", "ports") if p in probes]
     if np.get("os_guess"):
         item["os_guess"] = np["os_guess"]
@@ -1336,6 +1620,7 @@ def scan_once() -> None:
         subnet_id = s.get("subnet_id")
         # server 要求的探測；缺/空 -> 向下相容用 icmp。再交集本機能力。
         requested = s.get("probes") or list(DEFAULT_PROBES)
+        gentle = s.get("intensity") == "gentle"
         requested = [p for p in requested if p in ALL_PROBES]
         if not requested:
             requested = list(DEFAULT_PROBES)
@@ -1426,7 +1711,8 @@ def scan_once() -> None:
             results.append(item)
             # 重量探測只對在線主機、丟給背景跑，不佔住這一輪
             if host_heavy:
-                _HEAVY.submit(subnet_id, ip, host_heavy)
+                # 子網路設成「對端點防護友善」：標記帶進佇列，nmap 改用溫和參數（1.23.0 起）
+                _HEAVY.submit(subnet_id, ip, host_heavy + (["gentle"] if gentle else []))
 
         # 每個子網路做完就回報，不等其他子網路（大子網路或慢的子網路不會拖住別人）
         if results or dhcp_servers:
@@ -1495,6 +1781,24 @@ SNMP_OIDS = {
     "cdpCachePlatform": "1.3.6.1.4.1.9.9.23.1.2.1.1.8",
     # CISCO-VTP-MIB vtpVlanState (which VLANs exist, for the per-VLAN MAC table on Cisco)
     "vtpVlanState": "1.3.6.1.4.1.9.9.46.1.3.1.1.2",
+    # Port VLAN membership (agent 1.24.0). Q-BRIDGE-MIB: PVID per bridge port, and per VLAN the member and
+    # untagged ports as PortList bitmaps (current table, the static one as fallback), plus VLAN names.
+    "dot1qPvid": "1.3.6.1.2.1.17.7.1.4.5.1.1",
+    "dot1qVlanCurrentEgressPorts": "1.3.6.1.2.1.17.7.1.4.2.1.4",
+    "dot1qVlanCurrentUntaggedPorts": "1.3.6.1.2.1.17.7.1.4.2.1.5",
+    "dot1qVlanStaticName": "1.3.6.1.2.1.17.7.1.4.3.1.1",
+    "dot1qVlanStaticEgressPorts": "1.3.6.1.2.1.17.7.1.4.3.1.2",
+    "dot1qVlanStaticUntaggedPorts": "1.3.6.1.2.1.17.7.1.4.3.1.4",
+    # Classic Cisco IOS has no Q-BRIDGE VLAN tables: CISCO-VLAN-MEMBERSHIP-MIB vmVlan (access VLAN per
+    # ifIndex) and CISCO-VTP-MIB vlanTrunkPortTable (trunking state, native VLAN, allowed-VLAN bitmaps)
+    "vmVlan": "1.3.6.1.4.1.9.9.68.1.2.2.1.2",
+    "vtpVlanName": "1.3.6.1.4.1.9.9.46.1.3.1.1.4",
+    "vlanTrunkPortVlansEnabled": "1.3.6.1.4.1.9.9.46.1.6.1.1.4",
+    "vlanTrunkPortNativeVlan": "1.3.6.1.4.1.9.9.46.1.6.1.1.5",
+    "vlanTrunkPortDynamicStatus": "1.3.6.1.4.1.9.9.46.1.6.1.1.14",
+    "vlanTrunkPortVlansEnabled2k": "1.3.6.1.4.1.9.9.46.1.6.1.1.17",
+    "vlanTrunkPortVlansEnabled3k": "1.3.6.1.4.1.9.9.46.1.6.1.1.18",
+    "vlanTrunkPortVlansEnabled4k": "1.3.6.1.4.1.9.9.46.1.6.1.1.19",
 }
 _SNMP_ALLOWED = frozenset(SNMP_OIDS.values())
 SNMP_SECTIONS = ("arp", "fdb", "neighbors", "interfaces")
@@ -1977,7 +2281,14 @@ def _snmp_interfaces(s: _SnmpSession) -> dict:
                 addrs.append({"ip": ".".join(str(x) for x in idx), "if_index": _snmp_int(val)})
     s._ifnames = {k: (_snmp_text(cols["ifName"].get(k, "")) or _snmp_text(cols["ifDescr"].get(k, "")))
                   for k in set(cols["ifDescr"]) | set(cols["ifName"])}
-    return {"status": statuses[0], "rows": out, "addresses": addrs, "truncated": statuses[0] == "partial"}
+    # Port VLAN membership rides along with the interface list (agent 1.24.0): it is port configuration
+    # that changes as rarely as the interfaces do, and needs no new section the server has to enable.
+    try:
+        vlans = _snmp_vlans(s)
+    except Exception as exc:  # noqa: BLE001
+        vlans = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300], "rows": [], "vlans": {}}
+    return {"status": statuses[0], "rows": out, "addresses": addrs, "truncated": statuses[0] == "partial",
+            "vlans": vlans}
 
 
 def _snmp_lldp_id(val: str, is_mac: bool) -> str | None:
@@ -2056,6 +2367,95 @@ def _snmp_neighbors(s: _SnmpSession) -> dict:
                         "remote_platform": _snmp_text(plat.get(key, ""))})
     status = _snmp_worst(statuses)
     return {"status": status, "error": "; ".join(errs)[:300] or None, "rows": out}
+
+
+def _snmp_bits(val: str, offset: int = 0) -> list[int]:
+    """A PortList / VLAN bitmap (first octet's high bit = 1 + offset) -> the numbers whose bit is set."""
+    b = _snmp_bytes(val) or b""
+    return [offset + i * 8 + j + 1 for i, byte in enumerate(b) for j in range(8) if byte & (0x80 >> j)]
+
+
+def _snmp_vlans_qbridge(s: _SnmpSession) -> dict | None:
+    """Q-BRIDGE-MIB. None when the device has no VLAN tables (then try the Cisco ones)."""
+    egress, st, err = s.walk("dot1qVlanCurrentEgressPorts")
+    untag_col = "dot1qVlanCurrentUntaggedPorts"
+    if not egress and st != "error":
+        egress, st, err = s.walk("dot1qVlanStaticEgressPorts")
+        untag_col = "dot1qVlanStaticUntaggedPorts"
+    if not egress:
+        return None if st != "error" else {"status": "error", "error": err, "rows": [], "vlans": {}}
+    untagged = {i[-1]: v for i, v in s.walk(untag_col)[0] if i}
+    pvid = {i[0]: _snmp_int(v) for i, v in s.walk("dot1qPvid")[0] if i}
+    names = {i[-1]: _snmp_text(v, 64) for i, v in s.walk("dot1qVlanStaticName")[0] if i}
+    bp = {i[0]: _snmp_int(v) for i, v in s.walk("dot1dBasePortIfIndex")[0] if i}
+    ports: dict = {}
+
+    def port(bridge_port: int) -> dict:
+        # no dot1dBasePortIfIndex: many switches number bridge ports like their ifIndex
+        ifx = bp.get(bridge_port) or bridge_port
+        return ports.setdefault(ifx, {"if_index": ifx, "pvid": None, "untagged": [], "tagged": []})
+
+    vlans: dict = {}
+    for idx, val in egress:
+        vid = idx[-1]
+        if not 1 <= vid <= 4094:
+            continue
+        vlans[vid] = names.get(vid)
+        untag = set(_snmp_bits(untagged.get(vid, "")))
+        for p in _snmp_bits(val):
+            port(p)["untagged" if p in untag else "tagged"].append(vid)
+    for p, v in pvid.items():
+        if v and 1 <= v <= 4094:
+            port(p)["pvid"] = v
+    return {"status": st, "error": err, "rows": list(ports.values()), "vlans": vlans}
+
+
+def _snmp_vlans_cisco(s: _SnmpSession) -> dict:
+    """Classic Cisco IOS: access VLAN from vmVlan; trunks from vlanTrunkPortTable, the allowed-VLAN bitmap
+    cut down to the VLANs that exist (an allowed list of 1-4094 would otherwise list every number)."""
+    exists = {i[-1] for i, v in s.walk("vtpVlanState")[0] if i and _snmp_int(v) == 1 and not 1002 <= i[-1] <= 1005}
+    names = {i[-1]: _snmp_text(v, 64) for i, v in s.walk("vtpVlanName")[0] if i and i[-1] in exists}
+    access, st, err = s.walk("vmVlan")
+    trunking = {i[0]: _snmp_int(v) for i, v in s.walk("vlanTrunkPortDynamicStatus")[0] if i}
+    native = {i[0]: _snmp_int(v) for i, v in s.walk("vlanTrunkPortNativeVlan")[0] if i}
+    ports: dict = {}
+    for idx, val in access:
+        vid = _snmp_int(val)
+        if idx and vid and 1 <= vid <= 4094:
+            ports[idx[0]] = {"if_index": idx[0], "pvid": vid, "untagged": [vid], "tagged": []}
+    trunks = [ifx for ifx, state in trunking.items() if state == 1]
+    if trunks:
+        allowed: dict = {ifx: [] for ifx in trunks}
+        for col, base in (("vlanTrunkPortVlansEnabled", 0), ("vlanTrunkPortVlansEnabled2k", 1024),
+                          ("vlanTrunkPortVlansEnabled3k", 2048), ("vlanTrunkPortVlansEnabled4k", 3072)):
+            for idx, val in s.walk(col)[0]:
+                if idx and idx[0] in allowed:
+                    allowed[idx[0]] += [v - 1 for v in _snmp_bits(val, base)]   # bit 0 is VLAN 0
+        for ifx in trunks:
+            nat = native.get(ifx)
+            vids = sorted(v for v in allowed[ifx] if v in exists or not exists)
+            ports[ifx] = {"if_index": ifx, "pvid": nat, "untagged": [nat] if nat else [],
+                          "tagged": [v for v in vids if v != nat]}
+    if not ports:
+        return {"status": "absent" if st != "error" else "error", "error": err, "rows": [], "vlans": {}}
+    return {"status": st if st != "absent" else "ok", "error": err, "rows": list(ports.values()),
+            "vlans": {v: names.get(v) for v in sorted(exists)}}
+
+
+def _snmp_vlans(s: _SnmpSession) -> dict:
+    """Port VLAN membership: PVID, untagged and tagged VLANs per interface (ifIndex + name)."""
+    out = _snmp_vlans_qbridge(s)
+    if out is None and s.sys_object_id.startswith("1.3.6.1.4.1.9."):
+        out = _snmp_vlans_cisco(s)
+    if out is None:
+        return {"status": "absent", "error": None, "rows": [], "vlans": {}}
+    names = s.ifnames()
+    for r in out["rows"]:
+        r["name"] = names.get(r["if_index"])
+        r["untagged"] = sorted(set(r["untagged"]))
+        r["tagged"] = sorted(set(r["tagged"]) - set(r["untagged"]))
+    out["vlans"] = {str(k): v for k, v in out["vlans"].items()}
+    return out
 
 
 _SNMP_COLLECTORS = {"interfaces": _snmp_interfaces, "arp": _snmp_arp, "fdb": _snmp_fdb,
@@ -2841,13 +3241,15 @@ def _ws_connect(path: str, headers: dict, timeout: float = RELAY_CONNECT_TIMEOUT
     raw = socket.create_connection((host, port), timeout=timeout)
     try:
         sock = _ctx().wrap_socket(raw, server_hostname=host) if tls else raw
+        if tls:
+            _check_pin(sock)              # 主控台中繼一樣只跟釘選的伺服器講話
         key = base64.b64encode(os.urandom(16)).decode()
         hosthdr = f"[{host}]" if ":" in host else host
         if u.port:
             hosthdr += f":{u.port}"
         lines = [f"GET {u.path.rstrip('/')}{path} HTTP/1.1", f"Host: {hosthdr}", "Upgrade: websocket",
                  "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13",
-                 f"X-Agent-Key: {KEY}", f"X-Agent-Version: {AGENT_VERSION}"]
+                 f"X-Agent-Key: {KEY}", f"X-Agent-Version: {AGENT_VERSION}", f"X-Agent-Tls: {_tls_mode()}"]
         lines += [f"{k}: {v}" for k, v in headers.items()]
         sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         resp = b""
@@ -3021,7 +3423,7 @@ def main() -> int:
               file=sys.stderr)
         return 2
     print(f"jt-ipam agent v{AGENT_VERSION} -> {SERVER}  fallback_interval={INTERVAL}s "
-          f"insecure={INSECURE} auto_update={AUTO_UPDATE}", flush=True)
+          f"tls={_tls_mode()} auto_update={AUTO_UPDATE}", flush=True)
     # fast loop 由 server 的 interval_seconds 決定；poll 失敗時退回 env INTERVAL。
     sleep_for = INTERVAL
     # On-demand probe jobs run in a separate thread: scanning must not wait on them,
@@ -3033,10 +3435,13 @@ def main() -> int:
     threading.Thread(target=_snmp_loop, name="jt-ipam-snmp", daemon=True).start()
     while True:
         try:
+            _trust_maintain()
             scan_once()
             # scan_once 內已用 server 回的 interval_seconds；這裡再讀一次當下次 sleep。
         except Exception as exc:  # noqa: BLE001 — stay resilient, retry next round
             print(f"[error] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            if _trust_cert_error(exc) and _trust_recover():
+                continue                       # jt-ipam 換了（簽過章的）憑證，已跟上 → 馬上重試
         # 取最近一次 poll 拿到的 fast loop（存在模組層好讓 sleep 跟上）
         sleep_for = _CURRENT_FAST[0] or INTERVAL
         time.sleep(sleep_for)

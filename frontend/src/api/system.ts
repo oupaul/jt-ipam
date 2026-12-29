@@ -59,7 +59,16 @@ export async function testLdap(): Promise<{ bound: boolean; server: string; port
   const { data } = await apiClient.post("/api/v1/system/ldap/test", {});
   return data;
 }
-export async function testLdapAuth(username: string, password: string): Promise<{ ok: boolean; dn: string; username: string; display_name: string | null; email: string | null; is_admin: boolean }> {
+export interface LdapAuthTestResult {
+  ok: boolean; dn: string; username: string; display_name: string | null; email: string | null; is_admin: boolean;
+  /** 有沒有設定「管理員群組」；沒有＝管理員身分由使用者頁的開關決定 */
+  admin_groups_configured?: boolean;
+  /** 比對到的設定值與方式：direct（DN）／name（群組名稱）／nested（經由別的群組） */
+  admin_via?: { group: string; via: "direct" | "name" | "nested" } | null;
+  /** 目錄回的直接所屬群組 */
+  groups?: string[];
+}
+export async function testLdapAuth(username: string, password: string): Promise<LdapAuthTestResult> {
   const { data } = await apiClient.post("/api/v1/system/ldap/test-auth", { username, password });
   return data;
 }
@@ -181,6 +190,13 @@ export interface LLMConfig {
   // AI 判讀（未授權 IP 判讀／IP 調查／防火牆規則異動解讀）；null＝沿用對話模型
   ai_interpret_model: string | null;
   ai_interpret_num_ctx: number | null;
+  /** 判讀／巡檢自己的 LLM Server；位址空字串＝繼承基本設定（對話＋嵌入）那台 */
+  ai_interpret_provider: string;
+  ai_interpret_url: string;
+  ai_interpret_api_key_set: boolean;
+  ai_audit_provider: string;
+  ai_audit_url: string;
+  ai_audit_api_key_set: boolean;
   // AI 對話允許模型先思考（false＝每一輪都送關閉思考的參數）
   chat_thinking: boolean;
   server_timezone: string;
@@ -206,6 +222,13 @@ export interface LLMConfigPatch {
   ai_audit_num_ctx?: number;
   ai_interpret_model?: string;
   ai_interpret_num_ctx?: number;
+  /** 位址空字串＝回到繼承基本設定（供應商與金鑰一起清掉）；金鑰空字串＝清掉 */
+  ai_interpret_provider?: string;
+  ai_interpret_url?: string;
+  ai_interpret_api_key?: string;
+  ai_audit_provider?: string;
+  ai_audit_url?: string;
+  ai_audit_api_key?: string;
   chat_thinking?: boolean;
 }
 
@@ -246,9 +269,10 @@ export interface OllamaModelsResult {
   error_detail?: ServerMessage;
 }
 
-export async function listOllamaModels(): Promise<OllamaModelsResult> {
+/** role：哪一個用途的 LLM Server（判讀／巡檢可以各接一台，沒設就是基本設定那台） */
+export async function listOllamaModels(role: "chat" | "interpret" | "audit" | "embedding" = "chat"): Promise<OllamaModelsResult> {
   const { data } = await apiClient.get<OllamaModelsResult>(
-    "/api/v1/system/llm/models",
+    "/api/v1/system/llm/models", { params: role === "chat" ? undefined : { role } },
   );
   return data;
 }
@@ -323,6 +347,13 @@ export interface LatestVersion {
   update_available: boolean;
   release_url: string;
   error: string | null;
+}
+
+/** 這個站台的 SBOM（CycloneDX 1.5 JSON），回傳檔名與內容 */
+export async function downloadSbom(): Promise<{ filename: string; blob: Blob }> {
+  const r = await apiClient.get("/api/v1/system/sbom", { responseType: "blob" });
+  const cd = String(r.headers["content-disposition"] ?? "");
+  return { filename: /filename="([^"]+)"/.exec(cd)?.[1] ?? "jt-ipam.sbom.cdx.json", blob: r.data as Blob };
 }
 
 export async function getVersionInfo(): Promise<VersionInfo> {
@@ -483,6 +514,10 @@ export interface EmbeddingCheck {
   dim: number | null;
   expected: number;
   error: string | null;
+  /** 有代碼時顯示 errors.<code>（供應商選錯之類，要講出改哪個設定） */
+  error_code?: string | null;
+  /** 模型原本輸出更長，請它直接輸出資料庫要的維度 */
+  shortened?: boolean;
 }
 
 /** 實際取一次向量，確認嵌入模型的維度與資料庫欄位相符。 */
@@ -504,6 +539,7 @@ export interface ThinkingCheck {
   seconds: number;
   rejected_params: string[];
   error: string | null;
+  error_code?: string | null;
 }
 
 export async function checkThinking(): Promise<ThinkingCheck[]> {

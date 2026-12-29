@@ -7,29 +7,25 @@
 
 ## 支援版本
 
-| 版本 | 支援範圍 |
-|---|---|
-| `0.6.x`（目前） | 一般修正與安全修補 |
-| `0.5.x` | 僅安全修補 |
-| `0.4.x` 以前 | 不再維護，請升級 |
-
-自 `v0.6.8` 起每個版本都會打 tag（`vX.Y.Z`）。更早的版本沒有 tag；若您正在使用，
-建議升級而不是釘在那個版本上。
-
-由於發版頻繁，「支援」指的是該系列**最新的修補版**：修正會以新的修補版發布，
-不會回頭補進舊的修補版。
+只有最新版會收到安全修補，回報前請先升級。發版頻繁，修正會以新版發布，不會回頭補進舊版。
+自 `v0.6.8` 起每個版本都會打 tag（`vX.Y.Z`）。
 
 ## 回報漏洞
 
-**請勿為安全問題開公開 issue。**
+**請勿開公開 issue。**
 
-請透過以下任一管道私下回報:
+- GitHub：到 [Security 分頁](https://github.com/jasoncheng7115/jt-ipam/security)按「Report a vulnerability」（私下通報）
+- Email：service@jason.tools
 
-- GitHub:開立[私密安全通報（private security advisory）](https://github.com/jasoncheng7115/jt-ipam/security/advisories/new)
-- Email:儲存庫個人檔案上列出的維護者信箱
+請附上受影響版本、重現步驟與影響範圍。我們會在 3 個工作天內回覆；確認的問題以 7 天內釋出修正版、
+並發布 GitHub 安全公告（Security Advisory）為目標。
 
-請附上受影響版本、重現步驟與影響範圍。我們會在數個工作日內回覆,並與您協調修補與
-揭露的時程。
+## 安全公告
+
+已發布的公告：https://github.com/jasoncheng7115/jt-ipam/security/advisories
+
+每個已在新版修正、實際可被利用的問題都會發一則公告，在修正版釋出之後公開。純加強與不影響 jt-ipam 的
+相依套件升級只寫在版本說明。
 
 ## 重點範圍
 
@@ -73,3 +69,26 @@
 CI 也在每次推送時跑 ZAP baseline 掃描，對象是真的 nginx 設定與正式建置的前端；基準以外的任何警示都會讓 CI 失敗。
 
 若不確定某件事是否屬安全問題,請私下回報,我們會協助分級判斷。
+
+## 軟體物料清單（SBOM）
+
+每個站台都能下載自己實際執行內容的 CycloneDX 1.5 SBOM：「管理 > 版本資訊」的「下載 SBOM」，或執行
+`sudo /opt/jt-ipam/scripts/jt-ipam.sh sbom`。內容是這台主機上安裝的 Python 套件（後端相依只寫最低版本，
+pip 實際裝的可能比發版時新）與打包進畫面的 npm 套件。每個版本 tag 由 CI 產生一份發版建置的 SBOM，
+通過 CycloneDX 1.5 schema 驗證後附在 GitHub Release。
+
+<a id="scan-scope"></a>
+## 原碼掃描範圍
+
+供第三方原碼檢測（SAST）設定用。以下路徑不是產品原碼，掃進去只會產生誤報：
+
+- **測試碼**：刻意放了假帳密、假權杖與攻擊字串：`backend/tests/`, `frontend/e2e/`, `frontend/src/**/__tests__/`, `scripts/tests/`
+- **測試靶與安裝關卡**：模擬設備與全新安裝 / 升級檢查，只在開發機上執行：`scripts/*-test-target/`, `scripts/router-test-targets/`, `scripts/kerberos-test-kdc/`, `scripts/test-fresh-install.sh`, `scripts/test-upgrade.sh`, `scripts/test-install-scenarios.sh`, `scripts/smoke-test.sh`, `scripts/upgrade-fixture.sql`
+- **第三方程式**（guacamole-common-js）：元件弱點由 SBOM 與 Dependabot 處理：`frontend/src/vendor/`
+- **說明網站**（GitHub Pages）與截圖：`docs/`
+- **開發與發版工具**：服務與安裝腳本都不會執行：`scripts/publish/`, `frontend/scripts/`, `scripts/ci.sh`, `scripts/dev.sh`, `scripts/docs-shots.mjs`, `scripts/gen-compliance-docs.py`, `scripts/check-md-bold.py`, `scripts/demo_dataset.py`, `scripts/gen_floorplan.py`
+- **相依鎖定檔**：`frontend/pnpm-lock.yaml`
+
+**一律要掃**：`backend/app/`、`backend/alembic/`（遷移會在客戶的資料庫上執行）、`frontend/src/`（上列路徑以外）、`agent/`、`deploy/`（含 Dockerfile）、`scripts/` 底下的安裝 / 升級 / 備份 / 同步腳本（`jt-ipam.sh`、`bootstrap.sh`、`jt-ipam-upgrade.sh`、`jt-ipam-sync.py`、`jt-ipam-backup.sh`、`run-backend.sh`、`sql/`、`guacd/` 等），以及 `.github/workflows/`。
+
+同一份清單也寫在 `sonar-project.properties`（SonarQube，測試碼標為 tests）、`.semgrepignore`（Semgrep）、`.snyk`（Snyk Code）、`backend/pyproject.toml` 的 `[tool.bandit]`（Bandit，執行時加 `-c pyproject.toml`；它掃 `backend/`，所以只排除其中的測試）與 `.gitattributes`（GitHub linguist）。Checkmarx 這類在工具伺服器上設定的，沒有可放進 repo 的設定檔，請照上表設定。本專案的 GitHub CodeQL 則全部都掃（含測試碼）。`backend/tests/test_scan_exclusions.py` 會在各檔不一致、排除的路徑已不存在，或產品原碼被排除時失敗。

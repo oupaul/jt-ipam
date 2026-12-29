@@ -16,6 +16,8 @@ TOOL_REST = {
     "impact_get_evidence": "/api/v1/impact-runs/{run_id}/evidence/{evidence_id}",
     "list_scan_agents": "/api/v1/scan-agents",
     "list_certificates": "/api/v1/certificates",
+    "list_domains": "/api/v1/domains",
+    "list_maintenance": "/api/v1/maintenance",
     "list_cert_distribution": "/api/v1/cert-agents",
     "list_wazuh_agents": "/api/v1/wazuh/agents",
     "wazuh_missing_agents": "/api/v1/wazuh/missing-agents",
@@ -25,6 +27,7 @@ TOOL_REST = {
     "list_isoinsight_leases": "/api/v1/isoinsight/leases",
     "list_dns_records": "/api/v1/dns/records",
     "list_vms": "/api/v1/virt/vms",
+    "list_k8s": "/api/v1/k8s",
     "list_arp": "/api/v1/librenms/arp",
     "list_fdb": "/api/v1/librenms/fdb",
     "list_nat": "/api/v1/nat",
@@ -53,15 +56,28 @@ def _rest_level(path: str) -> str:
     for p, r in iter_routes(app):
         if p == path and ("GET" in (getattr(r, "methods", None) or set()) or path.endswith("/scan")):
             s = deps(r.dependant, set())
-            return "admin" if "require_admin" in s else ("global" if any("global" in x for x in s) else "object")
+            if "require_admin" in s:
+                return "admin"
+            if any("global" in x for x in s):
+                return "global"
+            # 可以逐件授權的三類（DNS、防火牆、虛擬化）：工具也要歸在同一類，不能掉成一般的逐物件工具
+            return "scoped" if s & {"dns_scope", "firewall_scope", "firewall_data_scope", "virt_scope"} else "object"
     raise AssertionError(f"找不到 REST 端點 {path}")
 
 
 @pytest.mark.parametrize(("tool", "path"), sorted(TOOL_REST.items()))
 def test_tool_is_not_looser_than_its_rest_endpoint(tool, path) -> None:
-    from app.mcp.tools import ADMIN_TOOLS, GLOBAL_READ_TOOLS, TOOLS
+    from app.mcp.tools import (
+        ADMIN_TOOLS,
+        DNS_SCOPED_TOOLS,
+        FIREWALL_SCOPED_TOOLS,
+        GLOBAL_READ_TOOLS,
+        TOOLS,
+        VIRT_SCOPED_TOOLS,
+    )
     assert tool in TOOLS
     rest = _rest_level(path)
-    tier = "admin" if tool in ADMIN_TOOLS else ("global" if tool in GLOBAL_READ_TOOLS else "object")
-    rank = {"object": 0, "global": 1, "admin": 2}
+    tier = ("admin" if tool in ADMIN_TOOLS else "global" if tool in GLOBAL_READ_TOOLS
+            else "scoped" if tool in DNS_SCOPED_TOOLS | FIREWALL_SCOPED_TOOLS | VIRT_SCOPED_TOOLS else "object")
+    rank = {"object": 0, "scoped": 1, "global": 2, "admin": 3}
     assert rank[tier] >= rank[rest], f"{tool} 是 {tier}，但 {path} 要 {rest}"

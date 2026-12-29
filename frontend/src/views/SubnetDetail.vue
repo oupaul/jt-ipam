@@ -39,7 +39,9 @@ import { autoSort } from "@/composables/useTableSort";
 import { useCustomers } from "@/composables/useCustomers";
 import { usePinnedSubnets } from "@/composables/usePinnedSubnets";
 import { useColumnPrefs } from "@/composables/useColumnPrefs";
+import { useCustomFieldColumns } from "@/composables/useCustomFieldColumns";
 import ColumnPicker from "@/components/ColumnPicker.vue";
+import MaintenanceQuickButton from "@/components/MaintenanceQuickButton.vue";
 import ExportButton from "@/components/ExportButton.vue";
 import SubnetEditModal from "@/components/SubnetEditModal.vue";
 import SwitchPortLabel from "@/components/SwitchPortLabel.vue";
@@ -75,13 +77,15 @@ function onSubnetSaved() {
 }
 const { isPinned, toggle: togglePinned, ensureLoaded: ensurePinsLoaded } = usePinnedSubnets();
 
+// 自訂欄位也列進「欄位」選單（GitHub issue #62），預設不顯示
+const ipCf = useCustomFieldColumns("ip");
 const { visibleKeys: ipVisibleKeys, setVisible: setIpVisible, reset: resetIpVisible,
   order: ipColOrder, setOrder: setIpColOrder, orderColumns: orderIpColumns } = useColumnPrefs(
   "subnet_detail_ips",
-  ["live", "ip", "hostname", "state", "dhcp", "mac", "mac_vendor", "os", "device_kind", "owner", "switch_port", "device", "description", "last_seen", "stale_days", "note"],
+  () => ["live", "ip", "hostname", "state", "dhcp", "mac", "mac_vendor", "os", "device_kind", "owner", "switch_port", "device", "description", "last_seen", "stale_days", "note", ...ipCf.keys.value],
   ["live", "ip", "hostname", "state", "dhcp", "mac", "mac_vendor", "switch_port", "description", "last_seen"],
 );
-const ipColumnPickerItems = [
+const ipColumnPickerItems = computed(() => [
   { key: "live", label: t("cols.live") },
   { key: "ip", label: "IP" },
   { key: "hostname", label: t("cols.hostname") },
@@ -98,7 +102,8 @@ const ipColumnPickerItems = [
   { key: "last_seen", label: t("cols.last_seen") },
   { key: "stale_days", label: t("stale.col_stale") },
   { key: "note", label: t("cols.note") },
-];
+  ...ipCf.pickerItems.value,
+]);
 import { SubnetsIcon, RefreshIcon, UsageIcon, GridIcon, ListIcon, PinIcon, PlusIcon, MissingIcon, SearchIcon, AddressesIcon, DeleteIcon, SnmpIcon, DevicesIcon, CancelIcon, BellIcon } from "@/icons";
 import { useBulkCreateDevices } from "@/composables/useBulkCreateDevices";
 import { ArrowLeft as ArrowLeftIcon } from "@iconoir/vue";
@@ -126,6 +131,11 @@ import {
   toDhcpRanges, type DhcpRangeInfo,
 } from "@/utils/ipColumns";
 import { saveBlob } from "@/utils/saveFile";
+import { useDescColumns } from "@/composables/useDescColumns";
+
+// 標題在左的描述表格：寬度不夠三欄就改兩欄（iPad 橫向）
+const subnetDescEl = ref<any>(null);
+const descCols = useDescColumns(subnetDescEl);
 
 const route = useRoute();
 const router = useRouter();
@@ -540,7 +550,7 @@ const allIpColumns = computed<DataTableColumns<IPAddress>>(() => autoSort([
             : h("span", { style: "font-family:monospace;word-break:break-all" }, (r.switch_port ?? "").replace(" / ", "@")) }) },
   { title: t("cols.device"), key: "device", width: 150, ellipsis: { tooltip: true },
     render: (r) => (r as any).__gap ? "—"
-      : renderDeviceLink(r, (id) => { void router.push({ name: "device-detail", params: { id } }); }) },
+      : renderDeviceLink(r, (id) => { void router.push({ name: "device-detail", params: { id } }); }, t) },
   { title: t("common.description"), key: "description", width: 200,
     ellipsis: { tooltip: true }, render: (r) => (r as any).__um ? umSeenText((r as any).um) : (r.description ?? "") },
   { title: t("addresses.last_seen"), key: "last_seen", width: 170,
@@ -558,7 +568,7 @@ const allIpColumns = computed<DataTableColumns<IPAddress>>(() => autoSort([
 ]));
 
 const ipColumns = computed<DataTableColumns<IPAddress>>(() =>
-  orderIpColumns(allIpColumns.value.filter((c: any) => c.type === "selection" || ipVisibleKeys.value.includes(c.key))),
+  orderIpColumns(ipCf.withColumns(allIpColumns.value).filter((c: any) => c.type === "selection" || ipVisibleKeys.value.includes(c.key))),
 );
 
 // IP 清單複選 + 批次刪除（閒置區間列不可選）
@@ -769,6 +779,8 @@ onMounted(() => {
         </template>
 <!-- 控制元件移到卡片內文最上方（標題列不放控制元件） -->
         <n-space align="center" justify="end" style="margin-bottom: 10px">
+          <!-- 維護：整個子網路暫時不告警（2026-11-01） -->
+          <MaintenanceQuickButton v-if="subnet" object-type="subnet" :object-id="subnet.id" :label="String(subnet.cidr)" />
           <n-button v-if="subnet" size="small" @click="openSubnetEdit">
             <template #icon><n-icon><EditIcon /></n-icon></template>
             {{ t("common.edit") }}
@@ -822,7 +834,7 @@ onMounted(() => {
                 accept=".csv,text/csv"
                 :disabled="importBusy"
               >
-                <n-button :loading="importBusy" type="primary" size="small">
+                <n-button :loading="importBusy" type="primary" size="small"><template #icon><n-icon><UploadIcon /></n-icon></template>
                   {{ t("csv_import.select_file") }}
                 </n-button>
               </n-upload>
@@ -845,7 +857,7 @@ onMounted(() => {
             {{ t("subnet_detail.delete_confirm") }}
           </n-popconfirm>
         </n-space>
-        <n-descriptions bordered :column="3" size="small" label-placement="left">
+        <n-descriptions ref="subnetDescEl" bordered :column="descCols" size="small" label-placement="left">
           <n-descriptions-item :label="t('subnets.cidr')">{{ subnet.cidr }}</n-descriptions-item>
           <n-descriptions-item :label="t('subnets.section')">
             <a v-if="section" href="#" class="entity-link"

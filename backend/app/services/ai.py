@@ -69,6 +69,15 @@ class AIUpstream(AIError):
     code = "ai_upstream_error"
 
 
+class AIOtherProvider(AIUpstream):
+    """這台伺服器是另一種 API：供應商選錯了（客戶 2026-12-15：選 Ollama 卻填 LiteLLM 的網址，
+    `/v1/api/chat` 一律 404，畫面只有「HTTP 404」，看不出要改哪裡）。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
 class EmbeddingDimMismatch(AIError):
     """嵌入模型的輸出維度跟資料庫欄位不合（使用者 2026-10-13）。
 
@@ -95,6 +104,9 @@ _AI_PUBLIC: dict[str, str] = {
     "ai_unreachable": "連不上 LLM 伺服器",
     "ai_timeout": "LLM 伺服器沒有在時限內回覆",
     "ai_upstream_error": "LLM 伺服器回報錯誤",
+    "ai_server_is_openai": "這台 LLM 伺服器是 OpenAI 相容的服務，供應商卻設成 Ollama",
+    "ai_server_is_ollama": "這台 LLM 伺服器是 Ollama，供應商卻設成 OpenAI 相容端點",
+    "ai_embedding_server_other_kind": "嵌入模型那台伺服器跟設定的 LLM 供應商不是同一種",
 }
 
 
@@ -208,6 +220,50 @@ def auth_headers(provider: str, api_key: str | None) -> dict[str, str]:
     if provider == "openai" and api_key:
         h["Authorization"] = f"Bearer {api_key}"
     return h
+
+
+async def _speaks(url: str, provider: str, api_key: str | None) -> int | None:
+    """這個位址有沒有這種供應商的模型清單：讀得到回 200、要金鑰回 401／403，都不是回 None。"""
+    try:
+        resp = await safe_request("GET", models_url(url, provider), timeout=5.0,
+                                  headers=auth_headers(provider, api_key))
+    except (UnsafeOutboundURL, httpx.HTTPError):
+        return None
+    if resp.status_code in (401, 403):
+        return int(resp.status_code)
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None                                    # 網頁伺服器對任何路徑都回 200 的 HTML
+    key = "data" if provider == "openai" else "models"
+    return 200 if isinstance(data, dict) and isinstance(data.get(key), list) else None
+
+
+async def other_provider(url: str, provider: str, api_key: str | None) -> str | None:
+    """404 之後問一次：這台其實是另一種供應商嗎？是就回它的名稱。
+
+    Ollama 找不到模型也回 404，所以自己的模型清單讀得到（或要金鑰）就不是選錯。
+    金鑰是給設定的那一種供應商的，問另一種時不送出去。
+    """
+    if await _speaks(url, provider, api_key) is not None:
+        return None
+    other = "ollama" if provider == "openai" else "openai"
+    return other if await _speaks(url, other, None) is not None else None
+
+
+async def upstream_error(cfg: Any, status: int, text: str, *, embedding: bool = False) -> AIUpstream:
+    """伺服器回了非 200：組出錯誤；404 而且是另一種供應商時直接講要改哪個設定。"""
+    embed_url = (getattr(cfg, "embedding_base_url", None) or cfg.url) if embedding else None
+    what = "" if embedding else " chat"
+    msg = f"{provider_label(cfg.provider)}{what} {status}: {(text or '')[:200]}"
+    if status == 404:
+        other = await other_provider(embed_url or cfg.url, cfg.provider, cfg.api_key)
+        if other:
+            separate = embedding and str(embed_url).rstrip("/") != str(cfg.url).rstrip("/")
+            return AIOtherProvider("ai_embedding_server_other_kind" if separate else f"ai_server_is_{other}", msg)
+    return AIUpstream(msg)
 
 
 def extract_reply(data: dict[str, Any], provider: str) -> dict[str, Any]:
@@ -655,10 +711,15 @@ def _answer_or_explain(data: dict[str, Any], *, max_tokens: Any) -> ChatText:
     return ChatText(content, truncated=finish == "length")
 
 
-def embedding_body(cfg: Any, provider: str, text_in: str) -> dict[str, Any]:
-    """Ollama 收 `prompt`，OpenAI 相容收 `input`。"""
+#: 要帶 `dimensions` 才會輸出資料庫要的維度的（請求網址, 模型）：記住才不必每次先拿一份太長的
+_SHORTEN_EMBEDDING: set[tuple[str, str]] = set()
+
+
+def embedding_body(cfg: Any, provider: str, text_in: str, dimensions: int | None = None) -> dict[str, Any]:
+    """Ollama 收 `prompt`，OpenAI 相容收 `input`。`dimensions` 只有 OpenAI 相容的端點認得。"""
     if provider == "openai":
-        return {"model": cfg.embedding_model, "input": text_in}
+        body = {"model": cfg.embedding_model, "input": text_in}
+        return {**body, "dimensions": dimensions} if dimensions else body
     return {"model": cfg.embedding_model, "prompt": text_in}
 
 
@@ -678,33 +739,61 @@ def extract_embedding(data: dict[str, Any], provider: str) -> list[float]:
 
 
 async def embed(session: AsyncSession, text_in: str) -> list[float]:
-    """呼叫 Ollama 的 embedding endpoint。設定取自 system_settings (DB)，fallback 到 env。"""
+    """呼叫嵌入模型的端點。設定取自 system_settings (DB)，fallback 到 env。
+
+    模型輸出太長、供應商又是 OpenAI 相容時，請它直接輸出資料庫要的維度（`dimensions`）：Qwen3-Embedding
+    這類模型支援截短，不支援的會拒絕整個請求，所以原本就對的模型不送這個參數（使用者 2026-12-15）。
+    """
     from app.services.system_config import get_llm_config
     cfg = await get_llm_config(session)
     if not cfg.enabled:
         raise AINotConfigured("LLM is disabled")
     # 嵌入模型可以在另一台（issue #33）；留空就沿用對話模型那個位址
     url = embedding_url(getattr(cfg, "embedding_base_url", None) or cfg.url, cfg.provider)
-    body = embedding_body(cfg, cfg.provider, text_in)
-    try:
-        resp = await safe_request(
-            "POST", url,
-            headers=auth_headers(cfg.provider, cfg.api_key),
-            json=body, timeout=cfg.timeout,
-        )
-    except UnsafeOutboundURL as exc:
-        raise AIBlocked(f"SSRF guard: {exc}") from exc
-    except httpx.HTTPError as exc:
-        raise AIUnreachable(f"transport: {transport_detail(exc)}") from exc
+    expected_dim = get_settings().embedding_dim
+
+    async def ask(dimensions: int | None) -> Any:
+        try:
+            return await safe_request(
+                "POST", url,
+                headers=auth_headers(cfg.provider, cfg.api_key),
+                json=embedding_body(cfg, cfg.provider, text_in, dimensions), timeout=cfg.timeout,
+            )
+        except UnsafeOutboundURL as exc:
+            raise AIBlocked(f"SSRF guard: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise AIUnreachable(f"transport: {transport_detail(exc)}") from exc
+
+    async def shortened() -> list[float] | None:
+        resp = await ask(expected_dim)
+        vec = extract_embedding(resp.json(), cfg.provider) if resp.status_code == 200 else []
+        return [float(x) for x in vec] if len(vec) == expected_dim else None
+
+    key = (url, cfg.embedding_model)
+    if key in _SHORTEN_EMBEDDING:
+        if (short := await shortened()) is not None:
+            return short
+        _SHORTEN_EMBEDDING.discard(key)                # 伺服器換了版本或模型：照沒問過的重來
+    resp = await ask(None)
     if resp.status_code != 200:
-        raise AIUpstream(f"{provider_label(cfg.provider)} {resp.status_code}: {resp.text[:200]}")
+        raise await upstream_error(cfg, resp.status_code, resp.text, embedding=True)
     vec = extract_embedding(resp.json(), cfg.provider)
     if not vec:
         raise AIUpstream(f"{provider_label(cfg.provider)} returned no embedding")
-    expected_dim = get_settings().embedding_dim
+    if len(vec) > expected_dim and cfg.provider == "openai" and (short := await shortened()) is not None:
+        _SHORTEN_EMBEDDING.add(key)
+        return short
     if len(vec) != expected_dim:
         raise EmbeddingDimMismatch(len(vec), expected_dim)
     return [float(x) for x in vec]
+
+
+async def _embedding_shortened(session: AsyncSession) -> bool:
+    """目前的嵌入模型是不是請它截短之後才對得上資料庫的維度。"""
+    from app.services.system_config import get_llm_config
+    cfg = await get_llm_config(session)
+    url = embedding_url(getattr(cfg, "embedding_base_url", None) or cfg.url, cfg.provider)
+    return (url, cfg.embedding_model) in _SHORTEN_EMBEDDING
 
 
 def _vector_literal(vec: list[float]) -> str:
@@ -807,8 +896,10 @@ async def probe_embedding(session: AsyncSession) -> dict[str, Any]:
         # 有拿到向量、只是維度不對：講出模型回幾維（畫面那句「模型回 N 維，資料庫要 M 維」）
         return {"ok": False, "dim": exc.got, "expected": expected, "error": None}
     except (AIError, AINotConfigured) as exc:
-        return {"ok": False, "dim": None, "expected": expected, "error": str(exc)[:300]}
-    return {"ok": len(vec) == expected, "dim": len(vec), "expected": expected, "error": None}
+        return {"ok": False, "dim": None, "expected": expected, "error": str(exc)[:300],
+                "error_code": exc.code if isinstance(exc, AIOtherProvider) else None}
+    return {"ok": len(vec) == expected, "dim": len(vec), "expected": expected, "error": None,
+            "shortened": await _embedding_shortened(session)}
 
 
 async def semantic_search(
@@ -1086,7 +1177,11 @@ async def chat(
     def _meta() -> dict[str, Any]:
         return {"model": cfg.chat_model, "elapsed_ms": int((time.monotonic() - started) * 1000)}
 
+    measured: tuple[int, int] | None = None
+    trimmed = 0
     for _ in range(max_iterations):
+        trimmed += _fit_context(convo, ollama_tools, num_ctx=cfg.num_ctx, provider=cfg.provider, measured=measured)
+        sent_len = len(convo)
         body = {
             "model": cfg.chat_model,
             "messages": convo,
@@ -1103,8 +1198,10 @@ async def chat(
         except httpx.HTTPError as exc:
             raise AIUnreachable(f"transport: {transport_detail(exc)}") from exc
         if resp.status_code != 200:
-            raise AIUpstream(f"{provider_label(cfg.provider)} chat {resp.status_code}: {resp.text[:200]}")
+            raise await upstream_error(cfg, resp.status_code, resp.text)
         data = resp.json()
+        if _prompt_tokens(data):
+            measured = (int(_prompt_tokens(data) or 0), sent_len)
 
         msg = extract_reply(data, cfg.provider)
         convo.append(msg)
@@ -1125,7 +1222,8 @@ async def chat(
                     content = (await _force_final_answer(cfg, convo)
                                or _empty_answer_message(locale, data.get("done_reason"),
                                                         _prompt_tokens(data), cfg.num_ctx))
-                return {"answer": _annotate_unverified(content, convo, locale),
+                return {"answer": _with_trimmed_note(_annotate_unverified(content, convo, locale), trimmed,
+                                                     cfg.num_ctx, cfg.provider, locale),
                         "messages": convo, **_meta()}
 
         # 異動類工具不直接執行 → 回傳待確認動作，等使用者按「確認」
@@ -1306,6 +1404,91 @@ def _page_context_line(context: dict[str, Any] | None) -> str:
     return "".join(parts)
 
 
+# ── 工具結果撐爆上下文時，使用者的問題不能被丟掉（2026-11-07 正式站台）──
+# num_ctx=16384 時工具清單＋系統提示詞就用掉約 12,700 token；查一筆資料多的 IP 再加一輪就超過上限。
+# Ollama 超過時從最舊的訊息丟起（系統提示詞與最後一則保留），被丟掉的正好是使用者的問題：
+# 使用者問「這個 IP 誰在用」，模型只看得到上一個工具的結果，就回答整個網段的使用率。
+#: 回答至少留這麼多 token（另外不少於上下文的 1/16）
+_ANSWER_RESERVE_MIN = 1024
+#: 縮短工具結果時至少留這麼多字（開頭通常是最重要的欄位：位址、名稱、狀態）
+_TRIM_FLOOR = 800
+_TRIM_NOTE = " …[truncated to fit the model's context length]"
+#: 工具結果是 JSON（鍵名、數字、引號）：實測 gemma4 約 2.5 字元一個 token，一般文字的估算（4 字元）會少算六成
+_DATA_CHARS_PER_TOKEN = 2.4
+
+
+def _estimate_data_tokens(text: str) -> int:
+    cjk = sum(1 for ch in text if ord(ch) > 0x2E7F)
+    return cjk + int((len(text) - cjk) / _DATA_CHARS_PER_TOKEN) + 1
+
+
+def _context_limit(num_ctx: int | None, provider: str) -> int | None:
+    if num_ctx:
+        return int(num_ctx)
+    return _OLLAMA_DEFAULT_CTX if provider == "ollama" else None
+
+
+def _fit_context(convo: list[dict[str, Any]], tools: list[Any], *, num_ctx: int | None, provider: str,
+                 measured: tuple[int, int] | None = None) -> int:
+    """送出前估算提示詞，超過上下文（扣掉回答的空間）就縮短最大的工具結果；回傳縮短了幾則。
+
+    `measured`＝(上一輪實際的提示詞 token 數, 當時 convo 的長度)：有的話前段用實測、只估新加的訊息，
+    比整段估算準（估算刻意偏高，實測工具清單約多 8%）。
+    """
+    ctx = _context_limit(num_ctx, provider)
+    if not ctx:
+        return 0
+    budget = ctx - max(_ANSWER_RESERVE_MIN, ctx // 16)
+
+    def est(m: dict[str, Any]) -> int:
+        text = m.get("content") or ""
+        return (_estimate_data_tokens(text) if m.get("role") == "tool" else estimate_tokens(text)) + 8
+
+    if measured and 0 < measured[1] <= len(convo):
+        total = measured[0] + sum(est(m) for m in convo[measured[1]:])
+    else:
+        total = estimate_tokens(json.dumps(tools, ensure_ascii=False)) + sum(est(m) for m in convo)
+    shrunk = 0
+    while total > budget:
+        cands = [m for m in convo if m.get("role") == "tool" and len(m.get("content") or "") > _TRIM_FLOOR + 200]
+        if not cands:
+            break
+        m = max(cands, key=lambda x: len(x["content"]))
+        text = m["content"]
+        per_char = _estimate_data_tokens(text) / max(1, len(text))
+        keep = max(_TRIM_FLOOR, len(text) - int((total - budget) / max(per_char, 0.01)) - 100)
+        before = est(m)
+        m["content"] = text[:keep] + _TRIM_NOTE
+        total -= before - est(m)
+        shrunk += 1
+    return shrunk
+
+
+_TRIMMED_NOTE = {
+    "zh-TW": "（部分查詢結果太長，已截短才放得進模型的上下文長度 {ctx}；管理員可以在 AI 設定調大。）",
+    "en-US": "(Some tool results were too long and were shortened to fit the model's context length of {ctx}; "
+             "an admin can raise it in the AI settings.)",
+    "ja-JP": "（一部の検索結果が長すぎるため、モデルのコンテキスト長 {ctx} に収まるよう短くしました。"
+             "管理者は AI 設定で増やせます。）",
+}
+
+
+def _with_trimmed_note(answer: str, trimmed: int, num_ctx: int | None, provider: str, locale: str | None) -> str:
+    ctx = _context_limit(num_ctx, provider)
+    if not trimmed or not ctx:
+        return answer
+    note = _TRIMMED_NOTE.get(locale or "", _TRIMMED_NOTE["en-US"]).format(ctx=ctx)
+    return f"{answer}\n\n{note}"
+
+
+def _latest_question(messages: list[dict[str, Any]]) -> str:
+    for m in reversed(messages):
+        text = m.get("content")
+        if m.get("role") == "user" and isinstance(text, str) and text.strip():
+            return text.strip()[:600]
+    return ""
+
+
 def _build_chat_context(
     messages: list[dict[str, Any]], locale: str | None,
     page_context: dict[str, Any] | None = None,
@@ -1355,7 +1538,7 @@ def _build_chat_context(
                 "call it (e.g. list_vpn_tunnels for site-to-site VPN, get_topology for "
                 "how things connect, list_firewall_rules for firewall policy). "
                 "When the user asks how many IPs are used / free / available / usable in a "
-                "subnet or CIDR (e.g. '192.168.1.0/24 有多少可用 IP'), you MUST call "
+                "subnet or CIDR (e.g. '192.168.123.0/24 有多少可用 IP'), you MUST call "
                 "get_subnet_detail (subnet_cidr=...) or get_subnet_usage to report jt-ipam's "
                 "ACTUAL allocated/used/free counts and usage %. Do NOT answer with generic "
                 "CIDR arithmetic (total addresses, usable-hosts = 2^n − 2, network/broadcast) "
@@ -1369,7 +1552,8 @@ def _build_chat_context(
                 "If a tool errors, explain it briefly. "
                 "When the user asks WHERE something is in jt-ipam (a feature, page, setting or field; where to "
                 "record, set or look something up), call find_ui_location and answer with the menu path, tab and "
-                "label it returns; never invent menu paths or labels. A data tool only returns the fields it "
+                "label it returns, written with › as the tool does (plain text, never LaTeX such as $\\rightarrow$); "
+                "never invent menu paths or labels. A data tool only returns the fields it "
                 "returns: if the user asks about a field that is missing from a tool result, do NOT conclude that "
                 "jt-ipam has no such field — call find_ui_location (with the object name and synonyms) first. "
                 "Stay strictly on-topic: only answer questions about THIS jt-ipam system, "
@@ -1394,6 +1578,9 @@ def _build_chat_context(
                 + DATA_RULE_EN + " "
                 + _lang_instruction(locale)
                 + _page_context_line(page_context)
+                # 放在系統提示詞：上下文滿了 Ollama 會丟最舊的訊息，系統提示詞不會被丟
+                + (f"\n\nThe user's current question (answer exactly this, using the tools as needed): "
+                   f"{json.dumps(question, ensure_ascii=False)}" if (question := _latest_question(messages)) else "")
             ),
         }
     ]
@@ -1428,6 +1615,40 @@ def _pending_prompt_text(pending: list[dict[str, Any]]) -> str:
     if not titles:
         return ""
     return "我準備執行以下動作，請確認後再進行：\n" + "\n".join(f"• {t}" for t in titles)
+
+
+_UI_LINK_RE = re.compile(r"/[\w\-/]*(\?tab=[\w-]+)?")
+
+
+def ui_links(convo: list[dict[str, Any]], limit: int = 4) -> list[dict[str, str]]:
+    """這一輪 find_ui_location 給的站內連結 → 對話視窗回答下方的「前往」按鈕（使用者 2026-11-04）。
+
+    連結只取自畫面地圖工具（網址由前端路由決定，不是模型寫的），其他工具的輸出一律不算。
+    `links` 放在工具結果最前面，結果太長被截斷時也還完整。"""
+    out: list[dict[str, str]] = []
+    dec = json.JSONDecoder()
+    for m in convo:
+        if m.get("role") != "tool" or m.get("name") != "find_ui_location":
+            continue
+        blob = m.get("content")
+        if not isinstance(blob, str):
+            continue
+        at = blob.find('"links": [')
+        if at < 0:
+            continue
+        try:
+            arr, _end = dec.raw_decode(blob, at + len('"links": '))
+        except ValueError:
+            continue
+        for x in arr if isinstance(arr, list) else []:
+            href, label = (x.get("href"), x.get("label")) if isinstance(x, dict) else (None, None)
+            if not (isinstance(href, str) and isinstance(label, str) and _UI_LINK_RE.fullmatch(href)) \
+                    or href.startswith("//") or any(y["href"] == href for y in out):
+                continue
+            out.append({"label": label[:80], "href": href})
+            if len(out) >= limit:
+                return out
+    return out
 
 
 async def _run_tool_calls(session: AsyncSession, user: Any, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1514,7 +1735,16 @@ async def chat_stream(
     def _meta() -> dict[str, Any]:
         return {"model": cfg.chat_model, "elapsed_ms": int((time.monotonic() - started) * 1000)}
 
+    measured: tuple[int, int] | None = None
+    trimmed = 0
+
+    def _final(answer: str) -> str:
+        return _with_trimmed_note(_annotate_unverified(answer, convo, locale), trimmed, cfg.num_ctx,
+                                  cfg.provider, locale)
+
     for _ in range(max_iterations):
+        trimmed += _fit_context(convo, ollama_tools, num_ctx=cfg.num_ctx, provider=cfg.provider, measured=measured)
+        sent_len = len(convo)
         # chat_body 依服務類型組主體（options 是 Ollama 專屬，送給 OpenAI 端點會被拒絕）
         body = {**chat_body(cfg, cfg.provider, messages=convo, tools=ollama_tools), "stream": True}
         content_parts: list[str] = []
@@ -1529,10 +1759,9 @@ async def chat_stream(
         try:
             async with _chat_stream(url, body, auth_headers(cfg.provider, cfg.api_key), cfg.timeout) as resp:
                 if resp.status_code != 200:
-                    detail = (await resp.aread()).decode("utf-8", "replace")[:200]
+                    detail = (await resp.aread()).decode("utf-8", "replace")
                     yield {"type": "error", **ai_error_event(
-                        None, admin=admin, code="ai_upstream_error",
-                        reason=f"{provider_label(cfg.provider)} chat {resp.status_code}: {detail}")}
+                        await upstream_error(cfg, resp.status_code, detail), admin=admin)}
                     return
                 async for line in resp.aiter_lines():
                     chunk = _stream_payload(line)
@@ -1559,6 +1788,8 @@ async def chat_stream(
                         done_reason = d.done_reason
                         break
             tool_calls = tool_buf.calls()
+            if prompt_tokens:
+                measured = (prompt_tokens, sent_len)
         except UnsafeOutboundURL as exc:
             yield {"type": "error", **ai_error_event(exc, admin=admin, code="ai_ssrf_blocked",
                                                      reason=f"SSRF guard: {exc}")}
@@ -1599,8 +1830,7 @@ async def chat_stream(
                        "trace_messages": convo, **_meta()}
                 return
             else:
-                yield {"type": "done", "answer": _annotate_unverified(full_content, convo, locale),
-                       "trace_messages": convo, **_meta()}
+                yield {"type": "done", "answer": _final(full_content), "trace_messages": convo, **_meta()}
                 return
 
         # 異動類工具：不直接執行，回傳待確認動作給前端，等使用者按「確認」
@@ -1617,6 +1847,7 @@ async def chat_stream(
 
     # max_iterations 用完 → 不給工具，串流最後一次強制作答
     yield {"type": "tool_round"}
+    trimmed += _fit_context(convo, [], num_ctx=cfg.num_ctx, provider=cfg.provider)
     final_parts: list[str] = []
     body = {**chat_body(cfg, cfg.provider, messages=convo, tools=[]), "stream": True}
     try:
@@ -1637,8 +1868,7 @@ async def chat_stream(
     answer = "".join(final_parts) or _steps_exceeded_message(locale)
     if final_parts:
         convo.append({"role": "assistant", "content": answer})
-    yield {"type": "done", "answer": _annotate_unverified(answer, convo, locale),
-           "trace_messages": convo, **_meta()}
+    yield {"type": "done", "answer": _final(answer), "trace_messages": convo, **_meta()}
 
 
 # ─────────────────── 全表 reindex（admin 一次性） ───────────────────
@@ -1779,7 +2009,8 @@ async def raw_chat(session: AsyncSession, prompt: str, timeout: float | None = N
                    model: str | None = None, force_json: bool = False,
                    max_output_tokens: int | str | None = None, no_thinking: bool = False,
                    num_ctx: int | None = None,
-                   on_chunk: Callable[[str, str], Awaitable[None]] | None = None) -> str:
+                   on_chunk: Callable[[str, str], Awaitable[None]] | None = None,
+                   role: str = "chat") -> str:
     """單次、不帶工具的對話 —— 給 AI 巡檢這類「送一段提示詞、要一段結構化輸出」的用途。
 
     刻意**不掛 IPAM 工具**：巡檢的資料已經由呼叫端依可見範圍取好並放進提示詞裡，
@@ -1796,12 +2027,14 @@ async def raw_chat(session: AsyncSession, prompt: str, timeout: float | None = N
     `no_thinking=True` 關掉思考模式。**思考過程也算在產出額度裡** —— 實測 gemma4 一批
     寫了 10,401 字的思考，結果真正的答案被額度切斷。舊版 Ollama 不認這個欄位，
     被拒絕時會自動退回不帶它重送。
+    `role` 是用途（chat／interpret／audit）：判讀、巡檢可以接自己的 LLM Server 與模型，沒設就繼承對話設定
+    （system_config.role_config）。`model`／`num_ctx` 有給的話再蓋過去。
     `on_chunk(片段, 種類)` 有給就改走串流：一批要跑好幾分鐘，沒有中途訊號的話畫面上
     完全看不出模型是在算還是已經卡死。種類是 "thinking"（思考過程）或 "content"
     （最終輸出）—— 會思考的模型前幾分鐘只吐 thinking，兩者要分開才講得清楚現況。
     """
-    from app.services.system_config import get_llm_config
-    cfg = await get_llm_config(session)
+    from app.services.system_config import get_llm_config, role_config
+    cfg = role_config(await get_llm_config(session), role)
     if not cfg.enabled:
         raise AINotConfigured("LLM is disabled")
     url = chat_url(cfg.url, cfg.provider)
@@ -1819,6 +2052,10 @@ async def raw_chat(session: AsyncSession, prompt: str, timeout: float | None = N
                                             auth_headers(cfg.provider, cfg.api_key),
                                             cfg.provider)
         resp = await _post_dropping_rejected(url, body, auth_headers(cfg.provider, cfg.api_key), wait)
+    except _Rejected as exc:
+        if exc.status == 404:
+            raise await upstream_error(cfg, exc.status, exc.text) from exc
+        raise
     except UnsafeOutboundURL as exc:
         raise AIBlocked(f"SSRF guard: {exc}") from exc
     except httpx.ReadTimeout as exc:
@@ -1828,7 +2065,7 @@ async def raw_chat(session: AsyncSession, prompt: str, timeout: float | None = N
     except httpx.HTTPError as exc:
         raise AIUnreachable(f"transport: {transport_detail(exc)}") from exc
     if resp.status_code != 200:
-        raise AIUpstream(f"{provider_label(cfg.provider)} chat {resp.status_code}: {resp.text[:200]}")
+        raise await upstream_error(cfg, resp.status_code, resp.text)
     # 兩家結構不同：Ollama 是 message、OpenAI 是 choices[0].message
     return _answer_or_explain(resp.json(), max_tokens=body.get("max_tokens")
                               or (body.get("options") or {}).get("num_predict"))
@@ -1855,7 +2092,7 @@ _THINK_PROBE_TOKENS = 64
 _THINK_TAG = re.compile(r"<think>.*?(</think>|$)", re.S | re.I)
 
 
-async def probe_thinking(session: AsyncSession, model: str | None = None) -> dict[str, Any]:
+async def probe_thinking(session: AsyncSession, model: str | None = None, role: str = "chat") -> dict[str, Any]:
     """用 AI 巡檢／判讀同一套「關閉思考」參數問模型一句極短的話，看它照不照做。
 
     伺服器或閘道沒照做時（LiteLLM 沒轉送、舊版 llama.cpp 忽略 reasoning_effort……），症狀只是
@@ -1863,8 +2100,8 @@ async def probe_thinking(session: AsyncSession, model: str | None = None) -> dic
     **回答是空的也算在思考**：有些閘道不把思考內容轉出來，額度被思考用光、正文是空的；只看
     思考欄位的話會誤報成「不會先思考」（jt-doc-tools 實測 LiteLLM 的 ollama/）。
     """
-    from app.services.system_config import get_llm_config
-    cfg = await get_llm_config(session)
+    from app.services.system_config import get_llm_config, role_config
+    cfg = role_config(await get_llm_config(session), role)
     model = model or cfg.chat_model
     out: dict[str, Any] = {"model": model, "ok": False, "thinking": None, "reasoning_chars": 0,
                            "think_tag": False, "empty_answer": False, "answer": "", "seconds": 0.0,
@@ -1892,7 +2129,9 @@ async def probe_thinking(session: AsyncSession, model: str | None = None) -> dic
         rejected.append("think")
     out["rejected_params"] = rejected
     if resp.status_code != 200:
-        out["error"] = f"{provider_label(cfg.provider)} chat {resp.status_code}: {(resp.text or '')[:200]}"
+        err = await upstream_error(cfg, resp.status_code, resp.text or "")
+        out["error"] = str(err)
+        out["error_code"] = err.code if isinstance(err, AIOtherProvider) else None
         return out
     data = resp.json() or {}
     msg = data.get("message") or ((data.get("choices") or [{}])[0] or {}).get("message") or {}
@@ -1907,7 +2146,8 @@ async def probe_thinking(session: AsyncSession, model: str | None = None) -> dic
 
 def interpret_model(cfg: Any) -> str:
     """AI 判讀實際用的模型：有設判讀專用模型就用它，否則沿用對話模型。"""
-    return getattr(cfg, "ai_interpret_model", None) or cfg.chat_model
+    from app.services.system_config import role_config
+    return role_config(cfg, "interpret").chat_model
 
 
 async def interpret_chat(session: AsyncSession, prompt: str, **kw: Any) -> tuple[str, str]:
@@ -1919,8 +2159,7 @@ async def interpret_chat(session: AsyncSession, prompt: str, **kw: Any) -> tuple
     """
     from app.services.system_config import get_llm_config
     cfg = await get_llm_config(session)
-    text = await raw_chat(session, prompt, model=getattr(cfg, "ai_interpret_model", None),
-                          num_ctx=getattr(cfg, "ai_interpret_num_ctx", None), **kw)
+    text = await raw_chat(session, prompt, role="interpret", **kw)
     return text, interpret_model(cfg)
 
 

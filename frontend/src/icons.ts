@@ -19,11 +19,17 @@ import { NIcon } from "naive-ui";
 import {
   // 通用動作
   Plus,
+  Gamepad,
+  PcMouse,
+  SoundHigh,
+  SoundOff,
+  Maximize,
   FingerprintScan,
   Barcode,
   Industry,
   Copy,
   Archive,
+  SystemShut,
   Undo,
   EditPencil,
   Trash,
@@ -47,15 +53,20 @@ import {
   Reports,
   Folder,
   Network,
+  DataTransferCheck,
   Internet,
   IpAddressTag,
   Server,
+  Union,
   Windows,
   DataTransferBoth,
+  SplitArea,
   DatabaseExport,
   DatabaseScript,
   Text,
   ServerConnection,
+  Usb,
+  PathArrow,
   Settings,
   GraphUp,
   ScaleFrameEnlarge,
@@ -66,6 +77,7 @@ import {
   Hammer,
   Terminal,
   Expand,
+  ViewGrid,
   Reduce,
   NavArrowDown,
   NavArrowRight,
@@ -82,6 +94,7 @@ import {
   User,
   Group,
   Key,
+  Repeat,
   // 整合
   Link,
   Puzzle,
@@ -98,6 +111,14 @@ import {
   AntennaSignal,
   BrainResearch,
   Flash,
+  FlashOff,
+  DeliveryTruck,
+  Wrench,
+  Hourglass,
+  TimerOff,
+  BellOff,
+  NavArrowUp,
+  Www,
   // Status
   CheckCircle,
   XmarkCircle,
@@ -123,6 +144,7 @@ import {
   Menu,
   ClipboardCheck,
   Play,
+  Pause,
   Sparks,
   PlugTypeA,
   Cube,
@@ -133,6 +155,8 @@ import {
   WifiOff,
   UserXmark,
   DatabaseBackup,
+  // 機房平面圖
+  AlignBottomBox, AlignHorizontalCenters, AlignHorizontalSpacing, AlignLeftBox, AlignRightBox, AlignTopBox, AlignVerticalCenters, AlignVerticalSpacing, BatteryFull, FireFlame, FrameSelect, Magnet, Minus, Printer, Redo, RulerCombine, SnowFlake, AirConditioner, Square, ViewColumns3, ZoomIn, ZoomOut, MediaImage,
 } from "@iconoir/vue";
 
 // ── 通用 ──
@@ -175,6 +199,7 @@ export const BellIcon = Bell;
 export const UsageIcon = StatsReport;
 export const GridIcon = GridPlus;
 export const ListIcon = List;
+export const GalleryIcon = ViewGrid;               // 縮圖檢視
 export const SelectAllIcon = DoubleCheck;
 
 // ── Customers / 管理單位 ──
@@ -252,6 +277,7 @@ export const AiAuditIcon = BrainResearch;
 export const ChangeImpactIcon = ClipboardCheck;
 export const ReviewIcon = ShieldCheck;      // 覆核
 export const PlayIcon = Play;               // 開始（維護）
+export const PauseIcon = Pause;
 export const AiIcon = Sparks;               // 請 AI 草擬
 /** 管理選單的「外部系統整合」子樹 */
 export const IntegrationsIcon = PlugTypeA;
@@ -259,9 +285,11 @@ export const IntegrationsIcon = PlugTypeA;
 export const ServiceIcon = Cube;
 export const DnsIcon = Globe;
 export const LibreNMSIcon = Cloud;
+export const CloudflareIcon = Cloud;
 export const FirewallIcon = Shield;
 export const WazuhIcon = ShieldAlert;
 export const ScanAgentsIcon = Antenna;
+export const RelayNodesIcon = SplitArea;            // 轉送節點：把連線分給別台主機
 export const SnmpIcon = AntennaSignal;        // SNMP 收集（掃描代理讀網路設備）
 export const WebhooksIcon = Send;
 export const MigrationIcon = Database;
@@ -272,8 +300,30 @@ export const PluginsIcon = Puzzle;
 export const Phase3Icon = Server;
 export const AdvancedIcon = Group;
 export const VirtualizationIcon = Server;
-export const PhysicalIcon = ServerConnection;
+/** 佈線（纜線＋線標）：選單上跟「機櫃」並排，不可同一個圖示（2026-11-22） */
+export const PhysicalIcon = Usb;
+/** 電路（ISP 線路）：進階選單裡跟佈線排在一起，不能同一個圖示（2026-11-23） */
+export const CircuitIcon = PathArrow;
+export const CableInferIcon = DataTransferCheck; // 佈線自動推斷
 export const PowerIcon = Flash;
+/** 迴路失效模擬（唯讀計算） */
+export const PowerFailureIcon = FlashOff;
+/** 租用設備（向供應商租用、要寄回歸還） */
+export const LeaseIcon = DeliveryTruck;
+/** 維護排程（維護期間不告警） */
+export const MaintenanceIcon = Wrench;
+/** 被靜音的告警 */
+export const MuteIcon = BellOff;
+/** 延長維護 */
+export const ExtendIcon = Hourglass;
+/** 提前結束維護 */
+export const EndNowIcon = TimerOff;
+/** 網域（註冊商、到期日、NS） */
+export const DomainIcon = Www;
+/** 對外路徑（網際網路 → WAN → 防火牆 → 內部主機） */
+export const PathIcon = DataTransferBoth;
+export const ArrowUpIcon = NavArrowUp;
+export const ArrowDownIcon = NavArrowDown;
 export const LockIcon = Lock;
 export const VpnIcon = Globe;
 
@@ -299,7 +349,10 @@ export const DownloadIcon = Download;
 export const UploadIcon = Upload;
 export const NewFolderIcon = FolderPlus;
 export const FilterIcon = Filter;
+export const ReplaceIcon = Repeat;      // 更換（擴充卡）
+export const ExpansionCardIcon = Puzzle;
 export const MoveIcon = ArrowRight;   // 搬移到其他目錄
+export const GoToIcon = ArrowRight;   // AI 對話回答下方的「前往」頁面按鈕
 export const UpLevelIcon = ArrowUp;   // 回上一層目錄
 export const UnregisteredIcon = HelpCircle;   // 自動收錄、未經登記的位址
 export const PasteIcon = PasteClipboard;
@@ -344,6 +397,13 @@ export const RustDeskIcon = () => h("svg", {
 ]);
 export const ExpandIcon = Expand;                  // 重新調整大小 / 自動縮放
 export const ReduceIcon = Reduce;                  // 原始解析度（1:1）
+export const SunshineIcon = Gamepad;               // Sunshine 遠端桌面（3D 繪圖、遊戲、需要流暢畫面的工作）
+export const EndAppIcon = SystemShut;        // 連同 PC 上的程式一起結束
+export const FullscreenIcon = Maximize;            // 全螢幕
+export const GamepadIcon = Gamepad;                // 遊戲控制器
+export const GameMouseIcon = PcMouse;              // 遊戲滑鼠
+export const SoundIcon = SoundHigh;
+export const SoundOffIcon = SoundOff;
 export const KeyIcon = Key;                        // 送出按鍵
 export const ChevronDownIcon = NavArrowDown;
 export const ChevronRightIcon = NavArrowRight;
@@ -364,3 +424,40 @@ export const GraphRingsIcon = Rings;          // 依影響分層：同心圈
 export const OfflineIcon = WifiOff;
 export const UnauthorizedIcon = UserXmark;
 export const BackupIcon = DatabaseBackup;
+// 裝置群組（堆疊／HA／叢集，2026-11-05）：兩個重疊的形狀＝幾台合成一組
+export const GroupIcon = Union;
+
+// ── 機房平面圖 ──
+/** 順時針轉 90 度：方塊外加一個轉彎的箭頭 */
+export const RotateIcon = () => h("svg", {
+  xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 24 24", width: "1em", height: "1em", fill: "none",
+  stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round",
+}, [h("rect", { x: 3, y: 10, width: 11, height: 11, rx: 1 }), h("path", { d: "M8 4h5a7 7 0 0 1 7 7v2" }), h("path", { d: "M17 10.5l3 3l3-3" })]);
+export const UndoIcon = Undo;
+export const RedoIcon = Redo;
+export const MarqueeIcon = FrameSelect;            // 框選工具
+export const SnapIcon = Magnet;                    // 自動對齊
+export const RoomSizeIcon = RulerCombine;          // 房間尺寸與底圖
+export const FloorImageIcon = MediaImage;
+export const AutoArrangeIcon = GridPlus;
+export const LineUpIcon = ViewColumns3;            // 排成一列
+export const PrintIcon = Printer;
+export const ZoomInIcon = ZoomIn;
+export const ZoomOutIcon = ZoomOut;
+export const AlignLeftIcon = AlignLeftBox;
+export const AlignCenterIcon = AlignHorizontalCenters;
+export const AlignRightIcon = AlignRightBox;
+export const AlignTopIcon = AlignTopBox;
+export const AlignMiddleIcon = AlignVerticalCenters;
+export const AlignBottomIcon = AlignBottomBox;
+export const DistributeHIcon = AlignHorizontalSpacing;
+export const DistributeVIcon = AlignVerticalSpacing;
+/** 房間物件（平面圖）：門用自己畫的（門扇加開門的弧線，跟圖上的樣子一樣） */
+export const FloorDoorIcon = () => h("svg", {
+  xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 24 24", width: "1em", height: "1em", fill: "none",
+  stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round",
+}, [h("path", { d: "M2 5h3M19 5h3M5 5v14" }), h("path", { d: "M5 19A14 14 0 0 0 19 5", "stroke-dasharray": "2.5 2.5" })]);
+export const FLOOR_OBJECT_ICONS = {
+  door: FloorDoorIcon, wall: Minus, column: Square, cooling: AirConditioner, panel: Flash, ups: BatteryFull,
+  cold_aisle: SnowFlake, hot_aisle: FireFlame, text: Text,
+} as const;

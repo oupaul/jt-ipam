@@ -51,7 +51,7 @@
       <!-- M2：一起維護／停機的其他裝置（同一個情境一次算，不是把單台結果相加）與節點停機的情境模式 -->
       <n-form-item v-if="isM2" :label="t('change_impact.f_also_down')">
         <n-select v-model:value="alsoDown" multiple filterable remote clearable :loading="alsoLoading"
-                  :options="alsoOptions" :max-tag-count="6"
+                  :options="alsoOptions" max-tag-count="responsive"
                   :placeholder="t('change_impact.f_also_down_ph')" data-testid="cip-wiz-also-down"
                   @search="searchAlso" />
       </n-form-item>
@@ -74,7 +74,7 @@
         <n-input v-model:value="title" :placeholder="defaultTitle" maxlength="200" />
       </n-form-item>
       <n-form-item :label="t('change_impact.f_window')">
-        <n-date-picker v-model:value="windowRange" type="datetimerange" clearable style="width: 100%" />
+        <jt-date-picker v-model:value="windowRange" type="datetimerange" clearable style="width: 100%" />
       </n-form-item>
     </n-form>
     <n-alert v-if="error" type="error" :bordered="false" style="margin-bottom: 10px">{{ error }}</n-alert>
@@ -93,11 +93,12 @@
 </template>
 
 <script setup lang="ts">
+import JtDatePicker from "@/components/JtDatePicker.vue";
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import {
-  NAlert, NButton, NDatePicker, NForm, NFormItem, NIcon, NInput, NModal, NRadio, NRadioButton, NRadioGroup, NSelect,
+  NAlert, NButton, NForm, NFormItem, NIcon, NInput, NModal, NRadio, NRadioButton, NRadioGroup, NSelect,
   NSpace,
 } from "naive-ui";
 import { apiErrMsg } from "@/api/client";

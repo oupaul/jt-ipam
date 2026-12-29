@@ -17,15 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import (
     CurrentUser,
+    require_global_read,
     require_object_perm,
-    require_ops_admin,
     require_type_perm,
 )
+from app.api.v1.write_guards import require_create, require_move, require_visible
 from app.core.audit import append_audit
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.sqlin import in_values
-from app.core.ui_error import detail_of
+from app.core.ui_error import detail_of, ui_detail
 from app.models.location import Location, Rack
 from app.schemas.base import Paginated, StrictModel
 from app.schemas.location import (
@@ -37,6 +38,8 @@ from app.schemas.location import (
     RackRead,
     RackUpdate,
 )
+from app.services import floor_layout
+from app.services.permission import get_object_permission, has_permission
 
 router = APIRouter(tags=["locations"])
 
@@ -236,16 +239,14 @@ async def list_locations(
     rack_counts: dict[Any, int] = {}
     dev_counts: dict[Any, int] = {}
     if loc_ids:
-        from app.models.device import Device
         from app.models.location import Rack
         rack_counts = dict((await session.execute(  # type: ignore[arg-type]
             select(Rack.location_id, func.count()).where(in_values(Rack.location_id, loc_ids))
             .group_by(Rack.location_id)
         )).all())
-        dev_counts = dict((await session.execute(  # type: ignore[arg-type]
-            select(Device.location_id, func.count()).where(in_values(Device.location_id, loc_ids))
-            .group_by(Device.location_id)
-        )).all())
+        # 裝置數用有效位置（機櫃的地點優先），跟機房詳情同一套（交接包 physical-v1.2 第 9 節）
+        from app.services.location_summary import effective_device_counts
+        dev_counts = await effective_device_counts(session, _user, loc_ids)
     # 所屬單位名稱
     cust_names: dict[Any, str] = {}
     cust_ids = [r.customer_id for r in rows if r.customer_id]
@@ -283,14 +284,73 @@ async def get_location(
     return LocationRead.model_validate(obj)
 
 
-@router.post("/locations", response_model=LocationRead, status_code=201,
-             dependencies=[Depends(require_type_perm("location", "write"))])
+# ── 機房詳情（交接包 physical-v1.2 設計圖 03、07）──
+
+@router.get("/locations/{location_id}/summary",
+            dependencies=[Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def location_summary(
+    location_id: uuid.UUID, user: CurrentUser, session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """機櫃、裝置（有效位置）、關聯 IP、規劃電力、待處理資料。只算這個帳號看得到的。"""
+    from app.services import location_summary as ls
+    if await session.get(Location, location_id) is None:
+        raise HTTPException(404, detail="Location not found")
+    return await ls.summary(session, user, await ls.scope(session, user, location_id))
+
+
+@router.get("/locations/{location_id}/devices",
+            dependencies=[Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def location_devices(
+    location_id: uuid.UUID, user: CurrentUser, session: Annotated[AsyncSession, Depends(get_session)],
+    filter: Literal["all", "racked", "unracked", "conflict", "rack_location_unset"] = Query("all"),
+    q: str | None = Query(None, max_length=128),
+    page: int = Query(1, ge=1, le=10_000), page_size: int = Query(50, ge=1, le=500),
+    sort: Literal["name", "rack", "status", "ips"] | None = Query(None),
+    order: Literal["asc", "desc"] = Query("asc"),
+) -> dict[str, Any]:
+    from app.services import location_summary as ls
+    if await session.get(Location, location_id) is None:
+        raise HTTPException(404, detail="Location not found")
+    sc = await ls.scope(session, user, location_id)
+    return await ls.device_rows(session, user, sc, filt=filter, q=q, page=page, page_size=page_size,
+                                sort=sort, order=order)
+
+
+@router.get("/locations/{location_id}/power-summary",
+            dependencies=[Depends(require_global_read),
+                          Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def location_power(
+    location_id: uuid.UUID, user: CurrentUser, session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """機房內裝置的規劃負載與用到的迴路。迴路是全域資料（電力模組要全域讀取），全迴路的數字也只給有全域讀取的帳號。"""
+    from app.services import location_summary as ls
+    if await session.get(Location, location_id) is None:
+        raise HTTPException(404, detail="Location not found")
+    return await ls.power(session, await ls.scope(session, user, location_id))
+
+
+@router.get("/locations/{location_id}/cabling",
+            dependencies=[Depends(require_global_read),
+                          Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def location_cabling(
+    location_id: uuid.UUID, user: CurrentUser, session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """機房的已接線纜線：房內、跨房、對端位置未明（以纜線 id 去重）。"""
+    from app.services import location_summary as ls
+    if await session.get(Location, location_id) is None:
+        raise HTTPException(404, detail="Location not found")
+    return await ls.cabling(session, user, await ls.scope(session, user, location_id))
+
+
+@router.post("/locations", response_model=LocationRead, status_code=201)
 async def create_location(
     payload: LocationCreate,
     user: CurrentUser,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> LocationRead:
+    # 照角色授權（萬用的機房寫入權），不是只看「管理員」開關；單位只是顯示歸屬，要看得到
+    await require_create(session, user, "location", parents={"customer": payload.customer_id})
     obj = Location(**payload.model_dump())
     session.add(obj)
     try:
@@ -325,8 +385,12 @@ async def update_location(
         raise HTTPException(404, detail="Location not found")
     before = {"name": obj.name, "address": obj.address}
     changes = payload.model_dump(exclude_unset=True)
+    old_room = floor_layout.room_of(obj)
+    if changes.get("customer_id") != obj.customer_id:
+        await require_visible(session, user, "customer", changes.get("customer_id"), not_found="customer not found")
     for k, v in changes.items():
         setattr(obj, k, v)
+    await floor_layout.keep_absolute(session, obj, old_room)
     await append_audit(
         session,
         actor_user_id=str(user.id),
@@ -342,7 +406,7 @@ async def update_location(
 
 
 @router.delete("/locations/{location_id}", status_code=204,
-               dependencies=[Depends(require_object_perm("location", "write", path_param="location_id"))])
+               dependencies=[Depends(require_object_perm("location", "admin", path_param="location_id"))])
 async def delete_location(
     location_id: uuid.UUID,
     user: CurrentUser,
@@ -449,6 +513,54 @@ async def delete_floorplan(
         await session.commit()
 
 
+@router.get("/locations/{location_id}/layout",
+            dependencies=[Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def get_layout(
+    location_id: uuid.UUID, session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """平面配置：版本、房間大小、房間物件、底圖透明度（機櫃的座標在 /racks）。"""
+    loc = await session.get(Location, location_id)
+    if loc is None:
+        raise HTTPException(404, detail="Location not found")
+    return {"revision": await floor_layout.revision(session, location_id), "room": floor_layout.room_of(loc),
+            "objects": loc.floor_objects or [], "plan_opacity": loc.floor_plan_opacity,
+            "has_floor_plan": bool(loc.floor_plan_path)}
+
+
+@router.get("/locations/{location_id}/floor-stats",
+            dependencies=[Depends(require_object_perm("location", "read", path_param="location_id"))])
+async def get_floor_stats(
+    location_id: uuid.UUID, user: CurrentUser, session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """平面圖上每個機櫃的狀態：使用率、裝置數、規劃電力、離線與異常。只算這個帳號看得到的。"""
+    from app.services import location_summary as ls
+    if await session.get(Location, location_id) is None:
+        raise HTTPException(404, detail="Location not found")
+    return await floor_layout.stats(session, user, await ls.scope(session, user, location_id))
+
+
+async def _apply_room(session: AsyncSession, location_id: uuid.UUID, payload: RackPositionsUpdate) -> dict[str, Any]:
+    """房間大小、物件、底圖透明度：有帶的才改，回傳實際改了什麼（稽核用；物件只記數量，內容可能上百個）。"""
+    given = payload.model_fields_set & {"room", "objects", "plan_opacity"}
+    loc = await session.get(Location, location_id) if given else None
+    if loc is None:
+        return {}
+    changes: dict[str, Any] = {}
+    if "room" in given:
+        size = (payload.room.width_mm, payload.room.depth_mm) if payload.room else (None, None)
+        if size != (loc.room_width_mm, loc.room_depth_mm):
+            loc.room_width_mm, loc.room_depth_mm = size
+            changes["room_mm"] = list(size)
+    if "objects" in given:
+        objects = [o.model_dump(mode="json") for o in payload.objects or []]
+        if objects != (loc.floor_objects or []):
+            changes["floor_objects"] = [len(loc.floor_objects or []), len(objects)]
+            loc.floor_objects = objects
+    if "plan_opacity" in given and payload.plan_opacity != loc.floor_plan_opacity:
+        loc.floor_plan_opacity = changes["floor_plan_opacity"] = payload.plan_opacity
+    return changes
+
+
 @router.put("/locations/{location_id}/rack-positions",
             dependencies=[Depends(require_object_perm("location", "write", path_param="location_id"))])
 async def set_rack_positions(
@@ -457,10 +569,17 @@ async def set_rack_positions(
     user: CurrentUser,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """設定此機房內機櫃在平面圖上的座標（0..1）。positions 視為「完整擺放狀態」：
     清單內的設座標，清單外（此機房的其他機櫃）一律清空座標 → 對應前端的「移除擺放」。
-    只動屬於此 location 的機櫃。"""
+    只動屬於此 location 的機櫃。帶 revision 時先比對：別人剛存過 → 409，不蓋掉。
+    room、objects、plan_opacity 有帶才改（座標已經是新房間的 0..1，不再換算）。"""
+    if payload.revision is not None:
+        # 鎖住機房那一列：兩筆存檔排隊，比對才準
+        await session.execute(select(Location.id).where(Location.id == location_id).with_for_update())
+        if payload.revision != await floor_layout.revision(session, location_id):
+            raise HTTPException(409, detail=ui_detail(
+                "floorplan_conflict", "平面配置剛被別人改過，請重新載入後再調整"))
     racks = {
         r.id: r for r in (await session.execute(
             select(Rack).where(Rack.location_id == location_id)
@@ -481,17 +600,19 @@ async def set_rack_positions(
             r.pos_rot = 0
             r.pos_w, r.pos_h = None, None
             updated += 1
-    if updated:
+    changes: dict[str, Any] = {"rack_positions": updated} if updated else {}
+    changes |= await _apply_room(session, location_id, payload)
+    if changes:
         await append_audit(
             session, actor_user_id=str(user.id),
             actor_ip=request.client.host if request.client else None,
             actor_user_agent=request.headers.get("user-agent"),
             object_type="location", object_id=str(location_id), action="update",
-            diff={"changes": {"rack_positions": updated}},
+            diff={"changes": changes},
             request_id=getattr(request.state, "request_id", None),
         )
         await session.commit()
-    return {"updated": updated}
+    return {"updated": updated, "revision": await floor_layout.revision(session, location_id)}
 
 
 # ─────────────────── Rack CSV import ───────────────────
@@ -592,14 +713,15 @@ async def list_racks(
     )
 
 
-@router.post("/racks", response_model=RackRead, status_code=201,
-             dependencies=[Depends(require_type_perm("rack", "write"))])
+@router.post("/racks", response_model=RackRead, status_code=201)
 async def create_rack(
     payload: RackCreate,
     user: CurrentUser,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RackRead:
+    # 機櫃的萬用寫入權，或對選的機房有寫入權（被指派某個機房的人可以在那裡新增機櫃）
+    await require_create(session, user, "rack", parents={"location": payload.location_id})
     obj = Rack(**payload.model_dump())
     session.add(obj)
     await session.flush()
@@ -632,6 +754,11 @@ async def update_rack(
     before = {"name": obj.name, "u_height": obj.u_height,
               "location_id": str(obj.location_id) if obj.location_id else None}
     changes = payload.model_dump(exclude_unset=True)
+    if "location_id" in changes and changes["location_id"] != obj.location_id:
+        # 機房是機櫃的權限上層：搬過去要對機櫃 admin、對目的地 write（看不到的機房跟不存在一樣）
+        await require_visible(session, user, "location", changes["location_id"], not_found="location not found")
+        await require_move(session, user, object_type="rack", object_id=obj.id,
+                           dest_type="location", dest_id=changes["location_id"])
     # 縮小 U 高前防呆：不可低於既有裝置的最高 U
     if "u_height" in changes and changes["u_height"] < obj.u_height:
         from app.services.rack import RackPlacementError, assert_rack_height_ok
@@ -665,7 +792,8 @@ class RackLevelOp(StrictModel):
     dry_run: bool = False
 
 
-@router.post("/racks/{rack_id}/levels", dependencies=[Depends(require_ops_admin)])
+@router.post("/racks/{rack_id}/levels",
+             dependencies=[Depends(require_object_perm("rack", "write", path_param="rack_id", ops_admin=True))])
 async def rack_level_op(
     rack_id: uuid.UUID,
     payload: RackLevelOp,
@@ -705,7 +833,7 @@ async def rack_level_op(
 
 
 @router.delete("/racks/{rack_id}", status_code=204,
-               dependencies=[Depends(require_object_perm("rack", "write", path_param="rack_id"))])
+               dependencies=[Depends(require_object_perm("rack", "admin", path_param="rack_id"))])
 async def delete_rack(
     rack_id: uuid.UUID,
     user: CurrentUser,
@@ -741,6 +869,9 @@ async def _bulk(session: AsyncSession, model_cls: type[Any], object_type: str, u
         obj = await session.get(model_cls, oid)
         if obj is None:
             errors.append({"id": str(oid), "error": "not_found"}); continue
+        if not (user.is_ops_admin or has_permission(await get_object_permission(
+                session, user=user, object_type=object_type, object_id=obj.id), "admin")):
+            errors.append({"id": str(oid), "error": "no_permission"}); continue
         await append_audit(
             session, actor_user_id=str(user.id),
             actor_ip=actor_ip, actor_user_agent=actor_ua,
@@ -754,7 +885,7 @@ async def _bulk(session: AsyncSession, model_cls: type[Any], object_type: str, u
     return {"deleted": deleted, "failed": len(errors), "errors": errors[:50]}
 
 
-@router.post("/locations/bulk-delete", dependencies=[Depends(require_ops_admin)])
+@router.post("/locations/bulk-delete")
 async def bulk_delete_locations(
     payload: _BulkDelete, user: CurrentUser, request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -765,7 +896,7 @@ async def bulk_delete_locations(
         getattr(request.state, "request_id", None))
 
 
-@router.post("/racks/bulk-delete", dependencies=[Depends(require_ops_admin)])
+@router.post("/racks/bulk-delete")
 async def bulk_delete_racks(
     payload: _BulkDelete, user: CurrentUser, request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],

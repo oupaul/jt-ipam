@@ -353,12 +353,30 @@ async def run_checks(session: AsyncSession) -> Report:
                                 title_key="doctor.c_guacd", detail_key="doctor.d_check_failed",
                                 params={"detail": str(exc)[:200]}))
 
+    # 10b) Sunshine Gateway（選用）：裝了或啟用了才檢查
+    try:
+        rep_sun = await _sunshine_check(session)
+        if rep_sun is not None:
+            rep.checks.append(rep_sun)
+    except Exception as exc:
+        rep.checks.append(Check("sunshine", "Sunshine Gateway（選用）", "warn", f"檢查本身失敗：{exc}"[:200],
+                                title_key="doctor.c_sunshine", detail_key="doctor.d_check_failed",
+                                params={"detail": str(exc)[:200]}))
+
     # 11) Recog 指紋庫（選用，探測用）：沒裝、或每週的更新檢查一直失敗
     try:
         rep.checks.append(await _recog_check(session))
     except Exception as exc:
         rep.checks.append(Check("recog", "Recog 指紋庫（選用）", "warn", f"檢查本身失敗：{exc}"[:200],
                                 title_key="doctor.c_recog", detail_key="doctor.d_check_failed",
+                                params={"detail": str(exc)[:200]}))
+
+    # 11b) 裝置型號庫：隨附一份，每週更新
+    try:
+        rep.checks.append(await _device_library_check(session))
+    except Exception as exc:
+        rep.checks.append(Check("device_library", "裝置型號庫", "warn", f"檢查本身失敗：{exc}"[:200],
+                                title_key="doctor.c_devlib", detail_key="doctor.d_check_failed",
                                 params={"detail": str(exc)[:200]}))
 
     # 12) 每日備份：pg_dump 被擋住時備份曾經靜靜失敗了六週（2026-10-08 發現）；bad 會經系統告警通知管理員
@@ -580,6 +598,34 @@ async def _recog_check(session: AsyncSession) -> Check:
                  params={"release": st["release"], "count": st["fingerprints"]})
 
 
+_DEVLIB_FIX = ("sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; source /etc/jt-ipam/backend.env; set +a; "
+               ".venv/bin/python -m app.cli.device_library update'")
+
+
+async def _device_library_check(session: AsyncSession) -> Check:
+    from app.services import device_library as lib
+    st = await lib.status(session)
+    if not st["installed"]:
+        return Check("device_library", "裝置型號庫", "warn", "尚未匯入：新增裝置時不能從型號庫選型號，要自己填 U 數與連接埠",
+                     _DEVLIB_FIX, title_key="doctor.c_devlib", detail_key="doctor.d_devlib_missing", fix_key="doctor.f_devlib",
+                     params={"cmd": _DEVLIB_FIX})
+    try:
+        last = st.get("last_ok_at") or st.get("updated_at")
+        age = (datetime.now(UTC) - datetime.fromisoformat(last)).days if last else None
+    except ValueError:
+        age = None
+    # 關掉自動更新是管理員的決定，不警告
+    if st["auto_update"] and age is not None and age > _RECOG_STALE_DAYS:
+        return Check("device_library", "裝置型號庫", "warn",
+                     f"{st['models']} 個型號；已經 {age} 天沒有成功更新：{st.get('error') or '排程沒有執行'}",
+                     "確認這台主機連得到 github.com，並檢查 sudo systemctl status jt-ipam-device-library-refresh.timer；"
+                     "不想更新可以在「裝置型號」頁關閉自動更新",
+                     title_key="doctor.c_devlib", detail_key="doctor.d_devlib_stale", fix_key="doctor.f_devlib_stale",
+                     params={"count": st["models"], "days": age, "error": st.get("error") or ""})
+    return Check("device_library", "裝置型號庫", "ok", f"{st['models']} 個型號",
+                 title_key="doctor.c_devlib", detail_key="doctor.d_devlib_ok", params={"count": st["models"]})
+
+
 async def _guacd_check(session: AsyncSession) -> Check | None:
     """guacd 是**必要元件**（RDP／VNC 的預設引擎，2026-09-27 起必裝）：一定要在跑、選了它的協定外掛都要在。
 
@@ -621,20 +667,48 @@ async def _guacd_check(session: AsyncSession) -> Check | None:
                  params={"protocols": names, "address": st["address"]})
 
 
+async def _sunshine_check(session: AsyncSession) -> Check | None:
+    """Sunshine Gateway 是選用元件：沒裝又沒啟用就不列；啟用了卻不能用才算問題。"""
+    from app.services import sunshine
+    from app.services import sunshine_gateway as gw
+    enabled = (await sunshine.load_settings(session)).enabled
+    name = "Sunshine Gateway（選用）"
+    if not gw.installed():
+        if not enabled:
+            return None
+        return Check("sunshine", name, "warn", "已啟用 Sunshine 遠端桌面，但這台伺服器沒有安裝 Gateway",
+                     "在伺服器上執行 jt-ipam.sh upgrade（會一併安裝）", title_key="doctor.c_sunshine",
+                     detail_key="doctor.d_sunshine_missing", fix_key="doctor.f_sunshine_missing")
+    try:
+        await gw.ping()
+    except gw.GatewayError as exc:
+        return Check("sunshine", name, "bad" if enabled else "warn", f"Gateway 沒有回應：{exc.reason}",
+                     "systemctl status jt-ipam-sunshine-gateway", title_key="doctor.c_sunshine",
+                     detail_key="doctor.d_sunshine_down", fix_key="doctor.f_sunshine_down",
+                     params={"reason": exc.reason})
+    return Check("sunshine", name, "ok", "服務正常", title_key="doctor.c_sunshine", detail_key="doctor.d_sunshine_ok")
+
+
 async def _integration_errors(session: AsyncSession) -> Check:
     """把各整合的 `last_error` 掃一遍。有錯的列出名字，沒錯就一句話帶過。"""
     from sqlalchemy import select
 
     from app.models.adguard import AdGuardInstance
+    from app.models.checkmk import CheckmkInstance
     from app.models.checkpoint import CheckPointServer
     from app.models.checkpoint_gaia import CheckPointGaiaTarget
+    from app.models.draytek import DrayTekACS, DrayTekRouter
     from app.models.firewall import OPNsenseFirewall
     from app.models.fortigate import FortiGateFirewall
+    from app.models.k8s import K8sCluster
     from app.models.librenms import LibreNMSInstance
     from app.models.mikrotik import MikroTikRouter
+    from app.models.openwrt import OpenWrtRouter
     from app.models.paloalto import PaloAltoFirewall
     from app.models.pfsense import PfSenseFirewall
+    from app.models.sophos import SophosFirewall
     from app.models.virt import ProxmoxInstance
+    from app.models.vyos import VyOSRouter
     from app.models.wazuh import WazuhInstance
     from app.models.zabbix import ZabbixInstance
 
@@ -642,10 +716,10 @@ async def _integration_errors(session: AsyncSession) -> Check:
     total = 0
     for model, label in (
         (OPNsenseFirewall, "OPNsense"), (PfSenseFirewall, "pfSense"),
-        (FortiGateFirewall, "FortiGate"), (PaloAltoFirewall, "Palo Alto"),
+        (FortiGateFirewall, "FortiGate"), (PaloAltoFirewall, "Palo Alto"), (SophosFirewall, "Sophos"), (VyOSRouter, "VyOS"), (OpenWrtRouter, "OpenWrt"), (DrayTekRouter, "DrayTek Vigor"), (DrayTekACS, "VigorACS"),
         (CheckPointServer, "Check Point"), (CheckPointGaiaTarget, "Check Point Gaia"),
         (MikroTikRouter, "MikroTik"), (LibreNMSInstance, "LibreNMS"),
-        (ZabbixInstance, "Zabbix"), (WazuhInstance, "Wazuh"),
+        (ZabbixInstance, "Zabbix"), (CheckmkInstance, "Checkmk"), (K8sCluster, "Kubernetes"), (WazuhInstance, "Wazuh"),
         (AdGuardInstance, "AdGuard"), (ProxmoxInstance, "Proxmox"),
     ):
         for obj in (await session.execute(select(model))).scalars().all():

@@ -18,6 +18,8 @@ export interface L2Link {
   port_mac_count?: number | null;
   /** 哪張網卡的 MAC 學到的（後端 10-23 起帶）；不同網卡各接一台才算雙接 */
   mac?: string | null;
+  /** 後端認出的網卡綁定（同一個 MAC 各插在兩台交換器的單一 MAC 埠）：同一個 MAC 也算雙接 */
+  bond?: boolean | null;
 }
 
 export interface Owner {
@@ -50,6 +52,7 @@ export function assignOwners(links: L2Link[], switchOrder: string[]): Map<string
 /**
  * 雙接：同一台主機用**不同網卡**各接一台交換器（實機 10-23：虛擬化主機的 LAN 卡接一台、儲存網路卡接另一台）。
  * 只有兩條線的 MAC 都知道而且不同才算；同一個 MAC 在兩台都學到是上聯埠造成的，仍走 assignOwners 只歸一個。
+ * 例外是後端標了 bond 的線（網卡綁定跨兩台交換器，實機 11-07）：同一個 MAC 也算。
  * 回傳 主機 → 依 switchOrder 排好的交換器與各自的連線。
  */
 export function multiHomed(links: L2Link[], switchOrder: string[]): Map<string, { switches: string[]; edges: string[] }> {
@@ -61,7 +64,7 @@ export function multiHomed(links: L2Link[], switchOrder: string[]): Map<string, 
     const perSwitch = new Map<string, L2Link>();
     for (const l of ls) if (l.mac && !perSwitch.has(l.target)) perSwitch.set(l.target, l);
     if (perSwitch.size < 2) continue;
-    const macs = new Set([...perSwitch.values()].map((l) => l.mac!.toLowerCase()));
+    const macs = new Set([...perSwitch.values()].map((l) => (l.bond ? `${l.target}@` : "") + l.mac!.toLowerCase()));
     if (macs.size < perSwitch.size) continue;          // 有兩台是同一張卡學到的 → 不算雙接
     const switches = [...perSwitch.keys()].sort((a, b) => (rank.get(a) ?? 9999) - (rank.get(b) ?? 9999) || a.localeCompare(b));
     out.set(host, { switches, edges: switches.map((sw) => perSwitch.get(sw)!.id) });
@@ -181,5 +184,113 @@ export function packRows(items: { id: string; w: number; h: number }[], gap: num
     x += it.w + gap;
     rowH = Math.max(rowH, it.h);
   }
+  return out;
+}
+
+/**
+ * 裝置群組（堆疊／HA／叢集，2026-11-05）：同組的成員依序號串成一條鏈，像堆疊線或 HA 心跳線。
+ * 不用複合框：以交換器為中心的版面是自己排座標的，框住兩台不相鄰的交換器會蓋到中間別台。
+ * 圖上只看得到一台成員時不畫（另一台可能沒有權限或不在這個範圍）。
+ */
+export interface GroupNode { id: string; label?: string | null; group_id?: string | null; group_name?: string | null;
+  group_kind?: string | null; group_order?: number | null }
+export interface GroupLink { id: string; source: string; target: string; kind: "device_group"; group_id: string;
+  group_kind: string | null; label: string }
+export function deviceGroupLinks(nodes: GroupNode[]): GroupLink[] {
+  const by = new Map<string, GroupNode[]>();
+  for (const n of nodes) if (n.group_id) (by.get(n.group_id) ?? by.set(n.group_id, []).get(n.group_id)!).push(n);
+  const out: GroupLink[] = [];
+  for (const [gid, members] of by) {
+    if (members.length < 2) continue;
+    members.sort((a, b) => (a.group_order ?? 1e9) - (b.group_order ?? 1e9)
+      || String(a.label ?? a.id).localeCompare(String(b.label ?? b.id)));
+    for (let i = 1; i < members.length; i++) {
+      out.push({ id: `dgrp:${gid}:${i}`, source: members[i - 1].id, target: members[i].id, kind: "device_group",
+                 group_id: gid, group_kind: members[i].group_kind ?? null, label: members[i].group_name ?? "" });
+    }
+  }
+  return out;
+}
+
+/**
+ * 套用儲存的版面（客戶 2026-12-16）：版面裡有的節點放回存的座標；版面存好之後才出現的節點，
+ * 排在它連到的已放好節點旁邊（繞一圈、不互疊），什麼都沒連到的排在既有版面下方一列。
+ * 版面裡的節點一個都不在畫面上時回空的：整張圖都是新的，維持自動排版比較好。
+ */
+export function placeSaved(saved: Record<string, [number, number]>,
+                           nodes: { id: string; neighbours: string[] }[]): Map<string, Pt> {
+  const out = new Map<string, Pt>();
+  for (const n of nodes) {
+    const p = saved[n.id];
+    if (p) out.set(n.id, { x: p[0], y: p[1] });
+  }
+  if (!out.size) return out;
+  const placed = [...out.values()];
+  const bottom = Math.max(...placed.map((p) => p.y));
+  const left = Math.min(...placed.map((p) => p.x));
+  const around = new Map<string, number>();       // 每個錨點旁已經放了幾個
+  let spare = 0;
+  for (const n of nodes) {
+    if (out.has(n.id)) continue;
+    const anchors = n.neighbours.filter((id) => saved[id]).map((id) => out.get(id)).filter((p): p is Pt => !!p);
+    if (anchors.length) {
+      const cx = anchors.reduce((a, p) => a + p.x, 0) / anchors.length;
+      const cy = anchors.reduce((a, p) => a + p.y, 0) / anchors.length;
+      const key = `${Math.round(cx)},${Math.round(cy)}`;
+      const k = around.get(key) ?? 0;
+      around.set(key, k + 1);
+      const ang = (k * 2 * Math.PI) / 8 + Math.PI / 2;           // 從正下方開始繞
+      const r = 110 + Math.floor(k / 8) * 70;
+      out.set(n.id, { x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang) });
+    } else {
+      out.set(n.id, { x: left + spare++ * 150, y: bottom + 200 });
+    }
+  }
+  return out;
+}
+
+/**
+ * Cloudflare Tunnel 那一層：整張圖的上方（外網在上，跟閘道那一排同一個方向）。
+ *   最上面  Cloudflare
+ *   中間    tunnel 一排，靠近它連到的東西的上方；太近就往右推開，不互疊
+ *   下面    只有 tunnel 連得到、圖上沒有別的地方可放的服務位址（IPAM 裡沒有裝置），排在自己那條 tunnel 底下
+ * `top`＝其餘節點的上緣；`xs`＝這條 tunnel 連到的、已經排好的節點的 x。
+ */
+export function tunnelLayer(top: number, tunnels: { id: string; label: string; xs: number[] }[],
+                            targets: { id: string; label: string; tunnels: string[] }[]): Map<string, Pt> {
+  const out = new Map<string, Pt>();
+  if (!tunnels.length) return out;
+  const DX = 140, DY = 105, GAP = 60, PER_ROW = 4;
+  const own = new Map<string, { id: string; label: string }[]>(tunnels.map((t) => [t.id, []]));
+  for (const x of [...targets].sort((a, b) => a.label.localeCompare(b.label))) {
+    const home = x.tunnels.find((id) => own.has(id));
+    if (home) own.get(home)!.push(x);
+  }
+  const cols = tunnels.map((t) => {
+    const kids = own.get(t.id)!;
+    return { t, kids, w: Math.max(1, Math.min(PER_ROW, kids.length)) * DX,
+             want: t.xs.length ? t.xs.reduce((a, b) => a + b, 0) / t.xs.length : 0 };
+  }).sort((a, b) => a.want - b.want || a.t.label.localeCompare(b.t.label));
+  // 由左到右放；推開之後整排平移，讓平均位移為 0（不會整排偏到右邊）
+  let edge = -Infinity;
+  const xsOut = cols.map((c) => {
+    const x = Math.max(c.want, edge + c.w / 2);
+    edge = x + c.w / 2 + GAP;
+    return x;
+  });
+  const shift = cols.reduce((a, c, i) => a + c.want - xsOut[i], 0) / cols.length;
+  const rows = Math.max(...cols.map((c) => Math.ceil(c.kids.length / PER_ROW)));
+  const tunnelY = top - 150 - rows * DY;
+  cols.forEach((c, i) => {
+    const x = xsOut[i] + shift;
+    out.set(c.t.id, { x, y: tunnelY });
+    c.kids.forEach((k, j) => {
+      const row = Math.floor(j / PER_ROW);
+      const inRow = Math.min(PER_ROW, c.kids.length - row * PER_ROW);
+      out.set(k.id, { x: x + ((j % PER_ROW) - (inRow - 1) / 2) * DX, y: tunnelY + (row + 1) * DY + 15 });
+    });
+  });
+  const all = cols.map((_, i) => xsOut[i] + shift);
+  out.set("cloudflare", { x: (Math.min(...all) + Math.max(...all)) / 2, y: tunnelY - 140 });
   return out;
 }

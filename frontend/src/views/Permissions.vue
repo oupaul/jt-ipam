@@ -6,7 +6,7 @@
  *   3. 進階：仍可對單一使用者直接做物件層級授權（保留舊的細部編輯，收進折疊區）
  * 角色管理（成員、新增角色）在「群組」頁；階層繼承由後端處理。
  */
-import { computed, h, onMounted, ref } from "vue";
+import { computed, h, onMounted, ref, watch } from "vue";
 import {
   NButton, NCard, NSpace, NSelect, NIcon, NTag, NInput, NSwitch, NDrawer, NDrawerContent,
   NTooltip,
@@ -27,6 +27,8 @@ import {
 import { UsersIcon, DeleteIcon, PlusIcon, AdminIcon, EditIcon } from "@/icons";
 import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
 import { useTablePagination } from "@/composables/useTablePagination";
+import { autoSort } from "@/composables/useTableSort";
+import { cmpNatural } from "@/utils/sort";
 const pg = useTablePagination();
 const grantPg = useTablePagination();
 
@@ -47,7 +49,7 @@ const { query: filterQ, filtered: filteredUsers } = useTableQuickFilter(users);
 const objectTypes = ref<PermObjectType[]>([]);
 const levels = ref<PermLevel[]>(["read", "write", "admin"]);
 
-const TYPE_CFG: Record<string, { ep: string; label: string }> = {
+const TYPE_CFG: Record<string, { ep: string; label: string; extra?: string }> = {
   customer: { ep: "/api/v1/customers", label: "name" },
   section:  { ep: "/api/v1/sections", label: "name" },
   subnet:   { ep: "/api/v1/subnets", label: "cidr" },
@@ -59,6 +61,12 @@ const TYPE_CFG: Record<string, { ep: string; label: string }> = {
   // 結果是「無法對機櫃／地點授權」。
   rack:     { ep: "/api/v1/racks", label: "name" },
   location: { ep: "/api/v1/locations", label: "name" },
+  dns_server: { ep: "/api/v1/dns/sources", label: "name" },
+  // 同一個網域可能在好幾台上：帶出伺服器名稱才分得出是哪一台的
+  dns_zone: { ep: "/api/v1/dns/zones", label: "name", extra: "server_name" },
+  // 各家防火牆與路由器合成一份清單，帶廠牌才分得出是哪一套整合
+  firewall: { ep: "/api/v1/system/permissions/firewalls", label: "name", extra: "vendor" },
+  virt_cluster: { ep: "/api/v1/virt/clusters", label: "name", extra: "type" },
 };
 const labelMap = ref<Record<string, string>>({});
 const typeOptions = ref<Record<string, { label: string; value: string }[]>>({});
@@ -78,9 +86,29 @@ const fLevel = ref<PermLevel>("read");
 const saving = ref(false);
 
 const typeSelOptions = computed(() => objectTypes.value.map((tt) => ({ label: t(`perm.type_${tt}`), value: tt })));
-const levelSelOptions = computed(() => levels.value.map((l) => ({ label: t(`perm.level_${l}`), value: l })));
+const levelSelOptions = computed(() => levels.value.filter((l) => l === "read" || !fReadOnly.value)
+  .map((l) => ({ label: t(`perm.level_${l}`), value: l })));
 const fObjOptions = computed(() => typeOptions.value[fObjType.value] ?? []);
-const fSpecificDisabled = computed(() => fObjType.value === "ip");
+const fSpecificDisabled = computed(() => fObjType.value === "ip" || fObjType.value === "infra");
+const readOnlyTypes = ref<PermObjectType[]>([]);
+const fReadOnly = computed(() => readOnlyTypes.value.includes(fObjType.value));
+watch(fObjType, () => {
+  fObjs.value = [];
+  if (fSpecificDisabled.value) fAll.value = true;
+  if (fReadOnly.value) fLevel.value = "read";
+});
+
+/** 每一頁都讀：只讀第一頁的話，第 501 個物件選不到，已授權的也只顯示一段編號。 */
+async function everyPage(ep: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const { data } = await apiClient.get(ep, { params: { page, page_size: 500 } });
+    if (Array.isArray(data)) return data;
+    out.push(...(data.items ?? []));
+    if (!data.items?.length || out.length >= (data.total ?? 0)) break;
+  }
+  return out;
+}
 
 async function loadLists() {
   loading.value = true;
@@ -95,14 +123,19 @@ async function loadLists() {
     roles.value = gs.items;
     objectTypes.value = r.object_types;
     levels.value = r.levels;
+    readOnlyTypes.value = r.read_only_types ?? [];
   } catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
+  void loadObjects();       // 物件可能上萬個，不擋帳號清單與授權視窗
+}
+
+async function loadObjects() {
   for (const [tt, cfg] of Object.entries(TYPE_CFG)) {
     try {
-      const { data } = await apiClient.get(cfg.ep, { params: { page: 1, page_size: 500 } });
-      const items = data.items ?? data ?? [];
-      typeOptions.value[tt] = items.map((it: any) => ({ label: String(it[cfg.label] ?? it.id), value: it.id }));
-      for (const it of items) labelMap.value[it.id] = String(it[cfg.label] ?? it.id);
+      const items = await everyPage(cfg.ep);
+      const name = (it: any) => String(it[cfg.label] ?? it.id) + (cfg.extra && it[cfg.extra] ? ` (${it[cfg.extra]})` : "");
+      typeOptions.value[tt] = items.map((it: any) => ({ label: name(it), value: it.id }));
+      for (const it of items) labelMap.value[it.id] = name(it);
     } catch { typeOptions.value[tt] = []; }
   }
 }
@@ -153,7 +186,7 @@ async function addGrant() {
     fObjs.value = [];
     grants.value = await listPermissions("user", sel.value.id);
     void loadSummary();
-  } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("perm.save_failed")); }
+  } catch (e) { msg.error(apiErrMsg(e)); }
   finally { saving.value = false; }
 }
 async function removeGrant(id: string) {
@@ -166,14 +199,16 @@ function targetLabel(g: PermissionGrant): string {
   return labelMap.value[g.object_id] ?? g.object_id.slice(0, 8);
 }
 
-const userCols = computed<DataTableColumns<User>>(() => [
+// 權限摘要排序：先比角色數、再比直接授權筆數（沒有權限的排最前）
+const summaryRank = (u: User) => { const s = summary.value[u.id]; return s ? s.roles.length * 10000 + (s.grants || 0) : 0; };
+const userCols = computed<DataTableColumns<User>>(() => autoSort<User>([
   { title: t("cols.username"), key: "username", minWidth: 140, ellipsis: { tooltip: true },
     render: (u) => u.display_name ? `${u.username} (${u.display_name})` : u.username },
   { title: "Email", key: "email", minWidth: 160, ellipsis: { tooltip: true } },
   { title: t("cols.admin"), key: "is_admin", width: 90,
     render: (u) => u.is_admin ? h(NTag, { size: "small", type: "error" }, () => t("perm.superuser")) : "—" },
   // 權限：掛了哪些角色＋直接的物件授權幾筆（使用者 10-22：不用一個一個點開才知道）
-  { title: t("perm.col_summary"), key: "summary", minWidth: 220,
+  { title: t("perm.col_summary"), key: "summary", minWidth: 220, sorter: (a, b) => summaryRank(a) - summaryRank(b),
     render: (u) => {
       const s = summary.value[u.id];
       if (!s || (!s.roles.length && !s.grants)) return h("span", { style: "opacity:.45" }, t("perm.none"));
@@ -191,18 +226,21 @@ const userCols = computed<DataTableColumns<User>>(() => [
         { icon: () => h(NIcon, null, () => h(EditIcon)) }),
       default: () => t("common.edit"),
     }) },
-]);
+]));
 
-const grantCols = computed<DataTableColumns<PermissionGrant>>(() => [
-  { title: t("perm.col_type"), key: "object_type", width: 100, render: (r) => t(`perm.type_${r.object_type}`) },
-  { title: t("perm.col_target"), key: "object_id", minWidth: 140,
+const LEVEL_RANK: Record<string, number> = { read: 1, write: 2, admin: 3 };
+const targetText = (r: PermissionGrant) => (r.object_id === null ? t("perm.all") : targetLabel(r));
+const grantCols = computed<DataTableColumns<PermissionGrant>>(() => autoSort<PermissionGrant>([
+  { title: t("perm.col_type"), key: "object_type", width: 100, render: (r) => t(`perm.type_${r.object_type}`),
+    sorter: (a, b) => cmpNatural(t(`perm.type_${a.object_type}`), t(`perm.type_${b.object_type}`)) },
+  { title: t("perm.col_target"), key: "object_id", minWidth: 140, sorter: (a, b) => cmpNatural(targetText(a), targetText(b)),
     render: (r) => r.object_id === null ? h(NTag, { size: "small", type: "info" }, () => t("perm.all")) : targetLabel(r) },
-  { title: t("perm.col_level"), key: "level", width: 90,
+  { title: t("perm.col_level"), key: "level", width: 90, sorter: (a, b) => (LEVEL_RANK[a.level] ?? 0) - (LEVEL_RANK[b.level] ?? 0),
     render: (r) => h(NTag, { size: "small", type: r.level === "admin" ? "error" : r.level === "write" ? "warning" : "success" }, () => t(`perm.level_${r.level}`)) },
   { title: "", key: "actions", width: 50, align: "center", className: "col-actions",
     render: (r) => h(NButton, { size: "small", quaternary: true, type: "error", onClick: () => removeGrant(r.id) },
       { icon: () => h(NIcon, null, () => h(DeleteIcon)) }) },
-]);
+]));
 
 onMounted(async () => {
   await loadLists();
@@ -271,13 +309,14 @@ onMounted(async () => {
               </template>
               <p style="opacity:.6;font-size:12px;margin:0 0 10px">{{ t("perm.advanced_hint") }}</p>
               <n-space align="center" :wrap="true" style="margin-bottom: 10px">
-                <n-select v-model:value="fObjType" :options="typeSelOptions" style="width: 130px" size="small" />
+                <n-select v-model:value="fObjType" :options="typeSelOptions" style="width: 150px" data-testid="perm-type"
+                          :consistent-menu-width="false" size="small" />
                 <n-switch v-model:value="fAll" :disabled="fSpecificDisabled" size="small">
                   <template #checked>{{ t("perm.all") }}</template>
                   <template #unchecked>{{ t("perm.specific") }}</template>
                 </n-switch>
-                <n-select v-if="!fAll" v-model:value="fObjs" :options="fObjOptions" multiple filterable size="small"
-                          :placeholder="t('perm.pick_objects')" style="min-width: 200px" :max-tag-count="2" />
+                <n-select v-if="!fAll" v-model:value="fObjs" :options="fObjOptions" multiple filterable size="small" :loading="!typeOptions[fObjType]"
+                          :placeholder="t('perm.pick_objects')" style="min-width: 200px" max-tag-count="responsive" />
                 <n-select v-model:value="fLevel" :options="levelSelOptions" style="width: 110px" size="small" />
                 <n-button type="primary" size="small" :loading="saving" @click="addGrant">
                   <template #icon><n-icon><PlusIcon /></n-icon></template>{{ t("common.create") }}
@@ -285,6 +324,7 @@ onMounted(async () => {
               </n-space>
               <n-data-table :columns="grantCols" :data="grants" :bordered="false" :scroll-x="380" size="small" :pagination="grantPg" />
               <p style="opacity:.55;font-size:11px;margin:8px 0 0">{{ t("perm.cascade_hint") }}</p>
+              <p style="opacity:.55;font-size:11px;margin:4px 0 0">{{ t("perm.infra_hint") }}</p>
             </n-collapse-item>
           </n-collapse>
         </template>

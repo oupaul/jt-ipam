@@ -3,35 +3,35 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from sqlalchemy import String, func, or_, select
+from sqlalchemy import false as sa_false
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import (
-    CurrentUser,
-    require_object_perm,
-    require_ops_admin,
-    require_type_perm,
-)
+from app.api.v1.dependencies import CurrentUser, require_object_perm, require_ops_admin
+from app.api.v1.write_guards import require_create, require_move, require_visible
 from app.core.audit import append_audit
 from app.core.db import get_session
 from app.core.os_fingerprint import wazuh_os_display
 from app.core.sqlin import in_values
-from app.core.ui_error import detail_of
+from app.core.ui_error import detail_of, ui_detail
 from app.models.device import Device
 from app.models.librenms import LibreNMSDevice
 from app.models.vlan import VLAN, DeviceVLAN
 from app.schemas.base import Paginated, StrictModel
-from app.schemas.device import DeviceCreate, DeviceRead, DeviceUpdate
+from app.schemas.device import (
+    DeviceCreate,
+    DeviceLifecycleBulk,
+    DeviceRead,
+    DeviceUpdate,
+    Lifecycle,
+)
 from app.services.custom_field import CustomFieldError, validate_custom_fields
-
-#: BMC 的主機名稱（同 device_kind_knowledge 的判讀）：關係鏈沒設主要 IP 時排在後面
-_BMC_HOST = re.compile(r"\b(?:idrac|ilo|ipmi|bmc|drac|xcc|imm|cimc|irmc)\b", re.I)
+from app.services.mgmt_link import is_bmc_name, links_for
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -104,7 +104,7 @@ async def get_device_librenms(
 )
 async def get_device_integrations(
     device_id: uuid.UUID,
-    _user: CurrentUser,
+    user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """此裝置在其他整合系統的資料：Wazuh agent / Proxmox VM（依裝置的 IP 比對）。"""
@@ -116,17 +116,26 @@ async def get_device_integrations(
         raise HTTPException(404, detail="Device not found")
     ip_ids: list[Any] = []
     ip_strs: list[str] = []
-    for ipid, ipv in (await session.execute(
-        select(IPAddress.id, IPAddress.ip).where(IPAddress.device_id == device_id)
+    hostnames: list[str] = []
+    for ipid, ipv, hn in (await session.execute(
+        select(IPAddress.id, IPAddress.ip, IPAddress.hostname).where(IPAddress.device_id == device_id)
     )).all():
         ip_ids.append(ipid)
         ip_strs.append(str(ipv).split("/")[0])
+        if hn:
+            hostnames.append(hn)
     if dev.primary_ip_id and dev.primary_ip_id not in ip_ids:
         pr = await session.get(IPAddress, dev.primary_ip_id)
         if pr:
             ip_ids.append(pr.id)
             ip_strs.append(str(pr.ip).split("/")[0])
-    out: dict[str, Any] = {"wazuh": None, "vm": None, "ocs": None, "rustdesk": None}
+            if pr.hostname:
+                hostnames.append(pr.hostname)
+    # 憑證派送：代理可以直接對應到裝置（沒有 IP 記錄也算），所以在「沒有 IP 就結束」之前
+    from app.services.cert_delivery import for_host as _cert_delivery_for_host
+    out: dict[str, Any] = {"wazuh": None, "vm": None, "ocs": None, "rustdesk": None,
+                           "cert_delivery": await _cert_delivery_for_host(
+                               session, user, ip_texts=ip_strs, device_id=device_id, hostnames=hostnames)}
     if not ip_ids:
         return out
     # RustDesk：這台裝置的某個 IP 對應到 RustDesk 裝置（客戶端裝在這台機器上，跟 Wazuh／OCS 代理同一類）。
@@ -200,7 +209,7 @@ async def get_device_integrations(
     # 該 IP（作業系統／盤點時間／標籤／代理版本／備註／systemid）與裝置（序號／型號／廠牌）。
     # 以「有 IP 被 OCS 盤點過」（ocs_id / os_ocs / last_seen_ocs 任一非空）當作此裝置有 OCS 資料。
     ocs_row = (await session.execute(
-        select(IPAddress.os_ocs, IPAddress.last_seen_ocs, IPAddress.ocs_id,
+        select(IPAddress.os_ocs, IPAddress.last_seen_ocs, IPAddress.ocs_id, IPAddress.ocs_server_id,
                IPAddress.ocs_tag, IPAddress.ocs_agent, IPAddress.ocs_notes, IPAddress.ocs_hw)
         .where(IPAddress.id.in_(ip_ids),  # bounded: IPs of one device
                or_(IPAddress.os_ocs.isnot(None), IPAddress.last_seen_ocs.isnot(None),
@@ -210,12 +219,15 @@ async def get_device_integrations(
     )).first()
     if ocs_row is not None:
         from app.models.ocs import OcsServer
+        from app.services.ocs_v3 import asset_url
         srv = (await session.execute(
             select(OcsServer).where(OcsServer.base_url.isnot(None))
-            .order_by(OcsServer.enabled.desc()).limit(1)
+            .order_by((OcsServer.id == ocs_row.ocs_server_id).desc().nullslast(), OcsServer.enabled.desc()).limit(1)
         )).scalar_one_or_none()
         ocs_url = None
-        if srv and srv.base_url and ocs_row.ocs_id is not None:
+        if srv and srv.api_family == "v3":
+            ocs_url = asset_url(srv.web_url, ocs_row.ocs_id)
+        elif srv and srv.base_url and ocs_row.ocs_id is not None:
             ocs_url = (f"{srv.base_url.rstrip('/')}/ocsreports/index.php"
                        f"?function=computer&systemid={ocs_row.ocs_id}")
         # 製造商／型號／序號顯示 **OCS 自己回報的**（ocs_hw），不是裝置欄位 —— 裝置欄位可能是
@@ -327,13 +339,19 @@ async def list_devices(
     location_id: uuid.UUID | None = Query(None),
     rack_id: uuid.UUID | None = Query(None),
     subnet_id: uuid.UUID | None = Query(None),
+    model_id: Annotated[uuid.UUID | None, Query()] = None,
+    lifecycle: Annotated[Lifecycle | None, Query()] = None,
+    due: Annotated[Literal["soon", "expired", "missing"] | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=128)] = None,
     page: int = Query(1, ge=1, le=10_000),
     page_size: int = Query(50, ge=1, le=500),
 ) -> Paginated[DeviceRead]:
     """裝置清單。
 
-    `q` 是**伺服器端**搜尋（名稱／型號／序號／製造商，不分大小寫）。
+    `due`：保固或停止支援的日期。`soon`＝90 天內到期、`expired`＝已經過了、`missing`＝兩個日期都沒填；都不含已除役。
+
+    `q` 是**伺服器端**搜尋（名稱／FQDN／型號／序號／資產編號／說明，以及連到這台的 IP，不分大小寫）。
+    IP 只比對看得到的位址，不然搜一個看不到的 IP 就能知道它掛在哪台裝置上。
     這一支一定要有：畫面只載得下前幾百筆，若搜尋只在已載入的那幾筆上做，
     使用者新增的裝置只要排序落在載入範圍之外，就會「列表看不到、用名字也搜不到」，
     但從機櫃點進去卻看得到 —— 客戶就是這樣回報的。
@@ -341,21 +359,39 @@ async def list_devices(
     stmt = select(Device)
     cstmt = select(func.count()).select_from(Device)
     if q:
+        from app.models.address import IPAddress as _QIP
+        from app.services.permission import visible_ids as _vis_ids
         like = f"%{q.strip()}%"
+        ip_hit = select(_QIP.id).where(_QIP.device_id == Device.id, func.host(_QIP.ip).ilike(like))
+        q_vis_ip = await _vis_ids(session, user=_user, object_type="ip")
+        if q_vis_ip is not None:
+            ip_hit = ip_hit.where(in_values(_QIP.id, q_vis_ip) if q_vis_ip else sa_false())
         cond = or_(
             Device.name.ilike(like),
+            Device.fqdn.ilike(like),
             Device.model.ilike(like),
             Device.serial.ilike(like),
+            Device.asset_tag.ilike(like),
             Device.description.ilike(like),
+            ip_hit.exists(),
         )
         stmt = stmt.where(cond); cstmt = cstmt.where(cond)
     if type is not None:
         stmt = stmt.where(Device.type == type); cstmt = cstmt.where(Device.type == type)
+    if lifecycle is not None:
+        stmt = stmt.where(Device.lifecycle == lifecycle); cstmt = cstmt.where(Device.lifecycle == lifecycle)
+    if due is not None:
+        from app.services.device_lifecycle import due_condition
+        from app.services.domains import today as local_today
+        cond_due = due_condition(due, local_today())
+        stmt = stmt.where(cond_due); cstmt = cstmt.where(cond_due)
     if location_id is not None:
         stmt = stmt.where(Device.location_id == location_id)
         cstmt = cstmt.where(Device.location_id == location_id)
     if rack_id is not None:
         stmt = stmt.where(Device.rack_id == rack_id); cstmt = cstmt.where(Device.rack_id == rack_id)
+    if model_id is not None:                              # 型號頁的「裝置數」點進來
+        stmt = stmt.where(Device.device_model_id == model_id); cstmt = cstmt.where(Device.device_model_id == model_id)
     if subnet_id is not None:
         # 「這個網段裡有哪些裝置」——「某某網段要停電維護，會影響誰」這種問題的第一步。
         # 用 EXISTS 而非 JOIN：一台裝置在同一個網段可能有多個 IP，JOIN 會讓它重複出現。
@@ -404,6 +440,11 @@ async def list_devices(
             if adev != r.id:   # 還沒連到本裝置 → 可一鍵關聯
                 d.ip_match_id = str(aid)
         items.append(d)
+    # 裝置群組（堆疊／HA／叢集）摘要：清單的「群組」欄
+    from app.services.device_groups import summaries as _group_summaries
+    gs = await _group_summaries(session, list(rows))
+    for d, r in zip(items, rows, strict=False):
+        d.group = gs.get(r.id)
     return Paginated[DeviceRead](
         items=items, total=total, page=page, page_size=page_size,
     )
@@ -491,13 +532,28 @@ async def get_device_relations(
     if ip is None and linked:
         # 沒設主要 IP：主機名稱像 BMC（iDRAC／iLO／IPMI…）的排後面，其餘照位址排（10-23 客戶：
         # 伺服器的作業系統 IP 與 iDRAC 都連到同一台，以前 limit(1) 沒排序，關係圖抓到 iDRAC）
-        ip = min(linked, key=lambda a: (bool(_BMC_HOST.search(re.sub(r"[-_.]", " ", a.hostname or ""))),
+        ip = min(linked, key=lambda a: (is_bmc_name(a.hostname),
                                         ipaddress.ip_address(str(a.ip).split("/")[0])))
     if ip is not None:
-        more = sum(1 for a in linked if a.id != ip.id)
+        # 這台所有的 IP（客戶 11-02：一台伺服器常有好幾個網段＋iDRAC 的管理網段）—— 卡片點下去列出來，
+        # 以前是拿第一個 IP 去清單模糊搜尋（.21 連 .214 都出來）。只列看得到的網段，「另 N 個」也只算這些。
+        from app.services.permission import visible_ids
+        vis = await visible_ids(session, user=_user, object_type="subnet")
+        shown = [a for a in linked if vis is None or a.subnet_id in vis]
+        if ip.id not in {a.id for a in shown} and (vis is None or ip.subnet_id in vis):
+            shown.append(ip)   # 主要 IP 沒有連到本裝置（device_id 是別的）時也列在第一個
+        shown.sort(key=lambda a: (a.id != ip.id,
+                                  is_bmc_name(a.hostname),
+                                  ipaddress.ip_address(str(a.ip).split("/")[0])))
+        cidrs = {sid: str(c) for sid, c in (await session.execute(
+            select(Subnet.id, Subnet.cidr).where(Subnet.id.in_({a.subnet_id for a in shown if a.subnet_id})))).all()}  # bounded: subnets of one device's IPs
+        ips = [{"id": str(a.id), "ip": str(a.ip).split("/")[0], "hostname": a.hostname,
+                "subnet": cidrs.get(a.subnet_id), "subnet_id": str(a.subnet_id) if a.subnet_id else None}
+               for a in shown]
+        more = max(len(ips) - 1, 0)
         chain.append({"type": "ip", "id": str(ip.id),
                       "label": str(ip.ip).split("/")[0], "sub": ip.hostname,
-                      **({"more": more} if more else {})})
+                      **({"more": more} if more else {}), **({"ips": ips} if ips else {})})
         if ip.subnet_id:
             sn = await session.get(Subnet, ip.subnet_id)
             if sn is not None:
@@ -542,11 +598,29 @@ async def get_device(
     d.virt_vm = await vm_match_for(session, ip=d.ip, macs=macs or None)
     if d.virt_vm:
         d.is_virtual = True
+    from app.services.device_groups import summaries as _group_summaries
+    d.group = (await _group_summaries(session, [obj])).get(obj.id)
+    d.mgmt_links = await links_for(session, _user, obj)
     return d
 
 
-@router.post("", response_model=DeviceRead, status_code=201,
-             dependencies=[Depends(require_type_perm("device", "write"))])
+async def _can(session: AsyncSession, user: Any, object_type: str, object_id: uuid.UUID, level: str) -> bool:
+    from app.services.permission import get_object_permission, has_permission
+    return has_permission(await get_object_permission(session, user=user, object_type=object_type,  # type: ignore[arg-type]
+                                                       object_id=object_id), level)  # type: ignore[arg-type]
+
+
+async def _require_primary_ip_write(session: AsyncSession, user: Any, ip_id: uuid.UUID | None) -> None:
+    """設主要 IP 會順便把那個 IP 的裝置欄指回來＝改到 IP：看不到回 404，不能寫回 403。"""
+    if ip_id is None or user.is_admin:
+        return
+    await require_visible(session, user, "ip", ip_id, not_found="IP not found")
+    if not await _can(session, user, "ip", ip_id, "write"):
+        raise HTTPException(403, detail=ui_detail("primary_ip_write_required",
+                                                  "Write permission on the primary IP is required"))
+
+
+@router.post("", response_model=DeviceRead, status_code=201)
 async def create_device(
     payload: DeviceCreate,
     user: CurrentUser,
@@ -554,13 +628,22 @@ async def create_device(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> DeviceRead:
     # 自訂欄位、類型來源、機櫃 U 位防呆、主要 IP 雙向連結：與 AI 工具 create_device 共用（services/device_write）
+    from app.services.device_groups import GroupError
     from app.services.device_write import PlacementError, create_device_checked
+    # 照角色授權：裝置的萬用寫入權（系統管理員、網路操作員），或對選的機櫃／機房／單位有寫入權。
+    # 機櫃與機房要看得到；單位要能寫（不能把裝置塞進別人的範圍）
+    await require_create(session, user, "device", parents={"rack": payload.rack_id, "location": payload.location_id},
+                         tenant=("customer", payload.customer_id))
+    await _require_primary_ip_write(session, user, payload.primary_ip_id)
     try:
         obj = await create_device_checked(session, payload)
     except CustomFieldError as exc:
         raise HTTPException(status_code=400, detail=detail_of(exc, "custom_field_error")) from exc
     except PlacementError as exc:
         raise HTTPException(status_code=409, detail=detail_of(exc, "rack_placement_error")) from exc
+    except GroupError as exc:
+        await session.rollback()
+        raise HTTPException(exc.status, detail=ui_detail(exc.code, str(exc), **exc.params)) from exc
     await append_audit(
         session,
         actor_user_id=str(user.id),
@@ -589,6 +672,15 @@ async def update_device(
         raise HTTPException(404, detail="Device not found")
     before = {"name": obj.name, "type": obj.type, "vendor": obj.vendor, "model": obj.model}
     changes = payload.model_dump(exclude_unset=True)
+    # 換位置：機櫃與機房要看得到；換單位＝換權限上層，對裝置要 admin、對目的地要 write
+    for f, t in (("rack_id", "rack"), ("location_id", "location")):
+        if f in changes and changes[f] != getattr(obj, f):
+            await require_visible(session, user, t, changes[f], not_found=f"{t} not found")
+    if "customer_id" in changes and changes["customer_id"] != obj.customer_id:
+        await require_move(session, user, object_type="device", object_id=obj.id,
+                           dest_type="customer", dest_id=changes["customer_id"])
+    if changes.get("primary_ip_id") and changes["primary_ip_id"] != obj.primary_ip_id:
+        await _require_primary_ip_write(session, user, changes["primary_ip_id"])
     if "custom_fields" in changes:
         try:
             changes["custom_fields"] = await validate_custom_fields(
@@ -609,7 +701,12 @@ async def update_device(
         raise HTTPException(status_code=409, detail=detail_of(exc, "rack_placement_error")) from exc
     # 設了主要 IP → 同時把該 IP 的 device_id 指回本裝置（雙向連結，IP 清單/拓樸才接得起來）
     if changes.get("primary_ip_id"):
-        await link_primary_ip(session, obj)
+        from app.services.device_groups import GroupError
+        try:
+            await link_primary_ip(session, obj)
+        except GroupError as exc:
+            await session.rollback()
+            raise HTTPException(exc.status, detail=ui_detail(exc.code, str(exc), **exc.params)) from exc
     await append_audit(
         session,
         actor_user_id=str(user.id),
@@ -625,7 +722,7 @@ async def update_device(
 
 
 @router.delete("/{device_id}", status_code=204,
-               dependencies=[Depends(require_object_perm("device", "write", path_param="device_id"))])
+               dependencies=[Depends(require_object_perm("device", "admin", path_param="device_id"))])
 async def delete_device(
     device_id: uuid.UUID,
     user: CurrentUser,
@@ -656,7 +753,7 @@ class _DeviceBulkDeletePayload(StrictModel):
     ids: list[uuid.UUID]
 
 
-@router.post("/bulk-delete", dependencies=[Depends(require_ops_admin)])
+@router.post("/bulk-delete")
 async def bulk_delete_devices(
     payload: _DeviceBulkDeletePayload,
     user: CurrentUser,
@@ -676,6 +773,8 @@ async def bulk_delete_devices(
         obj = await session.get(Device, did)
         if obj is None:
             errors.append({"id": str(did), "error": "not_found"}); continue
+        if not (user.is_ops_admin or await _can(session, user, "device", obj.id, "admin")):
+            errors.append({"id": str(did), "error": "no_permission"}); continue
         await append_audit(
             session, actor_user_id=str(user.id),
             actor_ip=actor_ip, actor_user_agent=actor_ua,
@@ -735,6 +834,45 @@ async def import_devices_csv(
         )
 
     return {"dry_run": dry_run, **result.to_dict()}
+
+
+@router.post("/bulk-lifecycle")
+async def bulk_lifecycle(
+    payload: DeviceLifecycleBulk,
+    user: CurrentUser,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, object]:
+    """批次設定狀態與採購日、保固、停止支援日（同一批採購的設備一次填好）。逐台檢查寫入權。"""
+    changes = payload.model_dump(exclude_unset=True, exclude={"ids"})
+    if changes.get("lifecycle", "") is None:
+        del changes["lifecycle"]
+    if not changes:
+        raise HTTPException(400, detail=ui_detail("bulk_nothing_to_change", "nothing to change"))
+    updated = 0
+    errors: list[dict[str, str]] = []
+    for did in dict.fromkeys(payload.ids):
+        obj = await session.get(Device, did)
+        if obj is None or not await _can(session, user, "device", did, "read"):
+            errors.append({"id": str(did), "error": "not_found"}); continue
+        if not await _can(session, user, "device", did, "write"):
+            errors.append({"id": str(did), "name": obj.name, "error": "no_permission"}); continue
+        diff = {k: v for k, v in changes.items() if getattr(obj, k) != v}
+        if diff:
+            before = {k: getattr(obj, k) for k in diff}
+            for k, v in diff.items():
+                setattr(obj, k, v)
+            await append_audit(
+                session, actor_user_id=str(user.id),
+                actor_ip=request.client.host if request.client else None,
+                actor_user_agent=request.headers.get("user-agent"),
+                object_type="device", object_id=str(did), action="update",
+                diff={"before": before, "changes": diff, "bulk": True},
+                request_id=getattr(request.state, "request_id", None),
+            )
+        updated += 1
+    await session.commit()
+    return {"updated": updated, "failed": len(errors), "errors": errors[:50]}
 
 
 @router.get(

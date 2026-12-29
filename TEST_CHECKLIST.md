@@ -24,6 +24,9 @@ the titles of the three READMEs and the CHANGELOG section; `tests/test_changelog
   dependencies included; running only `--prod` misses what CI's audit job checks, which is how v0.6.61 went out and turned
   red) and `cd backend && .venv/bin/pip-audit`. Only a dev-only advisory with no patched version may be listed in
   `frontend/package.json` `pnpm.auditConfig.ignoreGhsas`, with the reason in the commit message; if a patch exists, upgrade
+  instead. On every release re-check each existing ignore: the lock file still holds a version inside the affected range and
+  the advisory has not been withdrawn; drop entries that no longer apply, in both `package.json` and
+  `.github/audit-allowlist.txt` (GitHub issue #60 found two that had stopped matching)
 
 ## 2. Database / migration (use a throwaway test DB, never touch prod data)
 
@@ -166,6 +169,8 @@ with the real cause hidden in a traceback.
 
 ## 5b. Deploy-script flows (throwaway environment, **never run install on dev/prod**)
 
+- [ ] **Upgrade data check** (`tests/test_upgrade_verify.py`, `scripts/test-upgrade.sh` with `scripts/upgrade-fixture.sql`): upgrading the previous release that holds the fixture (2 panels, 3 feeds, 9 outlets, 8 cables, cross-room, dual PSU, front and rear on one U, empty label, decommissioned cable, unknown wattage) prints "Upgrade data check passed" with every table matched; the report under `/var/lib/jt-ipam/upgrade-checks/` is 0600; negative cases fail the check: swapped cable ends, an unknown wattage set to 0, a deleted row, a changed permission, a replaced floor-plan file, a dropped column; an already existing problem is listed as "pre" and does not fail, a new one does; on failure the backend and timers stay stopped and the restore steps are printed
+
 Every install problem customers have reported was invisible on an already-working
 box, because there the thing is already there: a pre-existing PostgreSQL cluster
 on a different major (so `pgvector` got installed for the wrong one), a `pnpm
@@ -183,6 +188,30 @@ to see what a customer sees.**
   deleted, and `doctor` agrees with reality
 - [ ] Run it for **the oldest supported distro and the newest** (`debian:12`,
   `ubuntu:24.04`); PG-major and Node-version differences live there
+- [ ] **Host states customers actually had (required)**: `scripts/test-install-scenarios.sh ubuntu:26.04` exits 0. A clean
+  container is "too clean": it has IPv6, a valid locale and a PostgreSQL cluster created by the package, so these three
+  customer problems never show up in a plain fresh install. Before installing, the script puts the container into:
+  PostgreSQL packages present but no cluster (`pg-no-cluster`), no IPv6 (`no-ipv6`), a default locale that was never
+  generated (`bad-locale`: only zh_TW.UTF-8 generated, LANG=en_US.UTF-8). Every scenario must pass all checks. When a
+  customer reports another install problem that only happens on their machine, add its reproduction as a scenario
+- [ ] **RHEL-family fresh install (required, one EL9 and one EL10)**: `THEN_UPGRADE=1 scripts/test-fresh-install.sh
+  rockylinux/rockylinux:9` and `THEN_UPGRADE=1 PLATFORM=linux/amd64/v2 scripts/test-fresh-install.sh quay.io/almalinuxorg/almalinux:10`
+  (AlmaLinux's v2 edition when the dev machine's CPU lacks x86-64-v3; add `GUACD_TARBALL=dist/guacd/<ver>/…-el9-amd64.tar.gz` while
+  guacd is unpublished) exit 0: every check PASS, `doctor` clean, and still clean after the extra `upgrade --no-pull`. The log shows EPEL,
+  `postgresql:16` (EL9), valkey and `pg_hba.conf` switched to scram-sha-256
+- [ ] **RHEL family on a VM (SELinux enforcing + firewalld)**: containers have neither, so walk those paths on a Rocky or AlmaLinux VM:
+  on a clean host where `getenforce` says Enforcing and `firewall-cmd --state` says running, run `jt-ipam.sh install`, then open
+  `https://<host>/` in a browser **on another machine**: log in, the IP page, RDP / SSH consoles all work; `ausearch -m avc -ts recent`
+  shows nothing blocked for nginx; `getsebool httpd_can_network_connect` is on and `ls -Zd /opt/jt-ipam/frontend/dist` shows
+  httpd_sys_content_t; after `jt-ipam.sh upgrade` (frontend rebuilt) the label is still there and `doctor` is clean
+- [ ] **RHEL-family air-gapped install (Docker Compose)**: on an online host `deploy/docker/offline-export.sh --rhel 9 --rhel 10`
+  writes the image archive and two `jt-ipam-docker-rpms-el<N>.tar.gz` (signature check passes; 5 RPMs + docker.gpg + INSTALL.txt each).
+  On a clean Rocky 9 VM (SELinux enforcing) install Docker CE per INSTALL.txt, **remove the default route** (no internet), then
+  `./gen-env.sh && ./offline-import.sh <archive>`: all four containers come up, a browser on another machine logs in, and
+  `ausearch -m avc` shows nothing blocked; Podman (`JT_IPAM_ENGINE=podman`) loads and starts the same way
+- [ ] **OS detection**: `scripts/tests/test_os_tag.sh` passes (Debian / Ubuntu tags unchanged; RHEL, Rocky, AlmaLinux, CentOS Stream and
+  Oracle Linux are all el<major>); package names in the backend's hints (optional tools on the version page, the missing PDF font) are
+  the dnf names on the RHEL family (`tests/test_host_os.py`)
 - [ ] **Upgrade (required, and separate from the above)**: `scripts/test-upgrade.sh` exits 0.
   Fresh install and upgrade share almost no code, so passing the fresh-install gate says
   nothing about existing sites. Point it at the tree you are about to publish
@@ -209,7 +238,8 @@ to see what a customer sees.**
   admin --password-stdin --force-update` resets an existing admin; both READMEs
   document it
 - [ ] **(B) Agent probe tools**: after `agent/jt-ipam-agent-installer.sh`, the host has
-  `nmap` / `nmblookup` (samba-common-bin) / `avahi-resolve` (avahi-utils); the agent's
+  `nmap` / `nmblookup` (samba-common-bin; RHEL family: samba-client) / `avahi-resolve` (avahi-utils; RHEL family:
+  avahi-tools); the agent's
   reported `available_probes` includes os/netbios/mdns
 - [ ] **(B) Install-help UI**: on the scan-agent page and the subnet edit dialog,
   unavailable probes show an "install help" popover with the matching install command
@@ -286,6 +316,8 @@ to see what a customer sees.**
 - [ ] Mobile sidebar (`frontend/e2e/mobile-sidebar.spec.ts`, 390×844): collapsed to zero width with the content
   starting at the left edge; the top-left button opens it over the content; picking a page or tapping the
   dimmed area closes it; desktop is unchanged
+- [ ] Dialogs at phone width (`frontend/e2e/mobile-dialog-header.spec.ts`): the close button is on the title line, on the right; cards with extra
+  buttons still show them below the title
 - [ ] Rack diagrams on phones (`frontend/e2e/mobile-rack.spec.ts`): pan left / right when wider than the
   screen; the Front / Rear toolbar stays inside the card
 - [ ] **Every screen at phone width** (`frontend/e2e/mobile-all-routes.spec.ts`, 390px, routes parsed from the
@@ -399,6 +431,7 @@ the reverse proxy dropped the WebSocket upgrade.
 
 ## 5k. Docs and website: **every release** (user request 2026-10-08: "update everything that should be updated", "check these from now on, as a pre-release step and with guards")
 
+- [ ] When a new kind of remote connection or major feature is added: register its three names in `MAJOR_FEATURES` in `tests/test_docs_site_coverage.py` (nothing is checked until it is registered, which is how the homepage missed Sunshine), and check both "In-browser remote console" texts on the homepage, the console list in the adoption guide and the rate limit table in the API manual.
 - [ ] `tests/test_docs_site_coverage.py` is green: every site page has matching zh/en/ja paragraph counts, every integration's
   product name appears in features / index / all three READMEs, major features appear on the index and READMEs, docs have no
   full-width slash or em dash
@@ -483,10 +516,11 @@ The builds link against each distribution's own libraries, so **a new OS release
 new build**; a customer who upgrades to it otherwise loses the guacd engine. The owner's
 instruction (2026-09-25): check online at every release and build for any new version.
 
-- [ ] `scripts/guacd/check-new-os.sh`: asks endoflife.date which Debian (≥12) and Ubuntu
-  (≥22.04, interim releases included while supported) versions are in support and compares
+- [ ] `scripts/guacd/check-new-os.sh`: asks endoflife.date which Debian (≥12), Ubuntu
+  (≥22.04, interim releases included while supported) and RHEL (≥9, by major version) versions are in support and compares
   them with `scripts/guacd/targets.txt`. Exit 1 lists what is missing: add it to
-  `targets.txt`. Versions past end of support are listed as retirable
+  `targets.txt` (Rocky or AlmaLinux images for the RHEL family; EL10 uses AlmaLinux's x86-64-v2 edition, with the platform in
+  the second column). Versions past end of support are listed as retirable
 - [ ] guacamole-server upstream: new release or CVE since the pinned source in
   `scripts/guacd/source.env`? It is pinned to a `staging/1.6.1` commit because 1.6.0
   segfaults on Ubuntu 26.04 at the first frame; **once 1.6.1 is released, switch to the
@@ -502,6 +536,8 @@ instruction (2026-09-25): check online at every release and build for any new ve
   runtime packages in a clean container **and connects to an RDP target for real**; the
   plugins loading is not enough (1.6.0 on 26.04 loaded fine and crashed on the first frame).
   Look at the screenshots it writes next to the builds
+- [ ] When one target fails to build, `build.sh`'s output (the GitHub Actions page) shows the last 30 lines of that
+  target's log; apt runs with `Acquire::Retries 5`, so a slow archive does not fail a target on the first try
 - [ ] configure must detect FreeRDP 3 correctly: the build fails on purpose if it reports
   "freerdp structs have a context... no" for a FreeRDP 3 target (the `-Wno-error` in
   CPPFLAGS is what prevents that; see the comment in `in-container-build.sh`)
@@ -764,6 +800,12 @@ parameter limit): medium-sized test data cannot catch "one query fits" assumptio
 - [ ] **Dashboard number cards open their lists**: Sections → sections, Subnets and IPv4 capacity → subnets, Allocated IPs →
   addresses, 24h audit events → the audit log with an "Only the last 24 hours" tag (× shows everything again); Enter works
   from the keyboard; for a non-admin the audit card is not a link and has no hover effect.
+- [ ] **Dashboard live status matches the IP list** (`tests/test_live_filter.py`, `tests/test_warroom_stats.py`,
+  `e2e/dashboard-live-links.spec.ts`, `e2e/warroom-stats-availability.spec.ts`): the IP indicator shows Online, Recently seen,
+  Offline and Unknown; each number opens the IP address list already filtered by that light, with the same count and the same
+  light on every row; clearing the filter shows everything again. An address in a scanned subnet that was never seen counts as
+  Offline (its details say "Offline (never seen)"); only addresses that are not probed count as Unknown; archived subnets are
+  left out. The war room statistics page shows the same four rows and numbers, and they fit at 1920×1080
 - [ ] **IP details "Last seen by source"** (`e2e/ip-seen-sources.spec.ts`): a section of its own with source / time / ago
   columns in a fixed order (scanner, LibreNMS, ARP, Wazuh, OCS, each firewall, AdGuard), the most recent row bold and
   tagged "Latest"; the basic fields no longer carry last-seen rows; on a phone "ago" moves under the time with no
@@ -888,6 +930,10 @@ parameter limit): medium-sized test data cannot catch "one query fits" assumptio
   in-scope ARP IP gets `last_seen` (source `pfsense`) + MAC; aliases/rules counts reflect the box.
 - [ ] **Field-name regression**: ARP/DHCP use `ip_address`/`mac_address` (not `ip`/`mac`); `hostname == "?"` → blank.
 - [ ] **Scope safety**: with `scope_subnet_ids` set, stamping only hits IPs in those subnets (overlap-safe `.limit(1)`).
+- [ ] **The IP page's NAT shows the mapping** (`test_nat_list_carries_both_addresses_as_text`, customer wishlist 2026-10-28): the IP detail page's
+  "Related NAT rules" has a "Mapping (external → internal)" column, e.g. `203.0.113.3:443 → 198.51.100.70:8443`, with this IP's side in bold; an
+  external side without an address shows the interface (wan), an alias target shows the alias; another column is the protocol. Each row of the NAT
+  list API carries `src_ip` and `dst_ip` (address text)
 - [ ] **Rules / NAT viewer** (eye action) renders synced rules + NAT counts.
 - [ ] **Graylog DSV** (Expose DSV on + a Graylog DSV token set): `GET /api/v1/lookup/pfsense/{id}/aliases?token=…`
   and `…/rules?token=…` return CSV/TSV; **wrong token → 401**; `expose_dsv` off → 404.
@@ -981,7 +1027,7 @@ parameter limit): medium-sized test data cannot catch "one query fits" assumptio
     - 09 Relations: one IP's chain per page; a VM shows its host's rack and location; without a virtualization integration the VM counts read "Not configured"; ordinary accounts never see other people's subnets
     - 10 Availability: an empty tracking list is explained; an IP that goes down is drawn offline and its recovery shows the outage length; switching settings to 30 days changes the TV, and when history is too short the screen says which range it fell back to
     - 11 AI audit: not run, failed, running and partly withheld each show text rather than 0; findings stop rotating while paused
-    - 12 AI intelligence (`e2e/warroom-ai-intel.spec.ts`, `tests/test_warroom_intel.py`, `src/views/warroom/__tests__/intelType.test.ts`): three-panel and focus layouts do not overflow at 1920 and 3840 in zh, en and ja, long IPv6 and CIDR stay whole, source rows are never cut by their panel; text types out character by character and stops with "Playback paused" when the war room is paused; without a model the status bar says "System summary (no AI model configured)"; with a model, ten TVs on the same account produce one batch per interval (check the stream table) and an ordinary account gets its own batch without admin-only facts; break the model (wrong URL) and the previous batch stays with "Generation failed HH:MM"; an IP conflict appears as a WARNING in the watch-list panel only (focus: the strip under the title, at most 8% of the height) within about 15 seconds of anomaly detection recording it while the main text keeps playing, breathes for as long as it is open and sweeps in when its content changes, "Stop flashing" stops only this screen and a new event lights it again; with a once-a-day detection schedule the event is still "Open" hours later and becomes "Status unconfirmed" only once detection is overdue; there is no bottom bar, and position, summary time and next update are in the briefing header; changed source values animate and rows slide in on paging; with Cinema, Medium scan lines and Low noise the effects cover the whole screen including header and footer; pressing H shows the key help on top of everything; pinned with P the bottom line sweeps instead of counting down; before the first batch the metrics say no result (not "No access"); a major-event insert is the same green as other current paragraphs with a red marker; "Generate now" also refreshes a TV signed in with a different account; the warning section of the settings states the current anomaly detection schedule (daily, weekly, every N minutes or manual only), suggests every N minutes unless it already is, and links to Anomaly detection; the settings card shows the three ways to keep the TV on this topic (P, playlist with only this topic, Stay on this topic) and warns that a short update interval needs a capable LLM server; topic dwell goes down to 10 seconds; a fresh install defaults to fast typing, Cinema, Low scan lines and Low noise; the left gutter labels are names (Major event, Ongoing), never sentences with empty slots; paragraphs fill from the top under the title, a new batch keeps the earlier paragraphs and only those that no longer fit drop off the top; the header shows no position or times; the card title has an icon and reads AI intelligence; the model tag names the chat model (or warns that none is configured) and links to Admin > LLM / AI; items per batch goes up to 30; a fresh install triggers the warning on the ten default categories (IP conflicts, rogue DHCP, ARP flux, unauthorized IPs, suspicious changes, firewall rule rot, MAC flapping, type or OS changes, dangling DNS, duplicate IP records); Rhythm and Cursor have a one-line explanation; when rotating, AI intelligence moves on only after every item has played once (with nothing to play, after the topic dwell) and the bottom line sweeps meanwhile; panels have no CH numbers and there is no Stop flashing button; an unauthorized IP's WARNING names the switch and access port (not an uplink) or the VM's node; settings: the preview needs no AI, custom colours below 4.5:1 (3:1 for warning / critical) warn and "Fix automatically" clears it, saving keeps fields not sent, "Generate now" twice within 60 seconds says how many seconds to wait; "Stay on this topic" stops the rotation on AI intelligence and P still works
+    - 12 AI intelligence (`e2e/warroom-ai-intel.spec.ts`, `tests/test_warroom_intel.py`, `src/views/warroom/__tests__/intelType.test.ts`): three-panel and focus layouts do not overflow at 1920 and 3840 in zh, en and ja, long IPv6 and CIDR stay whole, source rows are never cut by their panel; text types out character by character and stops with "Playback paused" when the war room is paused; without a model the status bar says "System summary (no AI model configured)"; with a model, ten TVs on the same account produce one batch per interval (check the stream table) and an ordinary account gets its own batch without admin-only facts; break the model (wrong URL) and the previous batch stays with "Generation failed HH:MM"; an IP conflict appears as a WARNING in the watch-list panel only (focus: the strip under the title, at most 8% of the height) within about 15 seconds of anomaly detection recording it while the main text keeps playing, breathes for as long as it is open and sweeps in when its content changes, "Stop flashing" stops only this screen and a new event lights it again; with a once-a-day detection schedule the event is still "Open" hours later and becomes "Status unconfirmed" only once detection is overdue; there is no bottom bar, and position, summary time and next update are in the briefing header; changed source values animate and rows slide in on paging; with Cinema, Medium scan lines and Low noise the effects cover the whole screen including header and footer; pressing H shows the key help on top of everything; pinned with P the bottom line sweeps instead of counting down; before the first batch the metrics say no result (not "No access"); a major-event insert is the same green as other current paragraphs with a red marker; "Generate now" also refreshes a TV signed in with a different account; the warning section of the settings states the current anomaly detection schedule (daily, weekly, every N minutes or manual only), suggests every N minutes unless it already is, and links to Anomaly detection; the settings card shows the three ways to keep the TV on this topic (P, playlist with only this topic, Stay on this topic) and warns that a short update interval needs a capable LLM server; topic dwell goes down to 10 seconds; a fresh install defaults to fast typing, Cinema, Low scan lines and Low noise; the left gutter labels are names (Major event, Ongoing), never sentences with empty slots; paragraphs fill from the top under the title, a new batch keeps the earlier paragraphs and only those that no longer fit drop off the top; the header shows no position or times; the card title has an icon and reads AI intelligence; the model tag names the chat model (or warns that none is configured) and links to Admin > LLM / AI; items per batch goes up to 30; a fresh install triggers the warning on the nine default categories (IP conflicts, rogue DHCP, unauthorized IPs, suspicious changes, firewall rule rot, MAC flapping, type or OS changes, dangling DNS, duplicate IP records); Rhythm and Cursor have a one-line explanation; leave the war room unwatched for over two intervals and reopen AI intelligence: current numbers appear within seconds (system summary) and the AI version follows, with "generating" in the header; an event already in the briefing is not inserted; a full briefing slides the top paragraph up; Space freezes the WARNING and sources and flashes amber, Space again flashes green; when rotating, AI intelligence moves on only after every item has played once (with nothing to play, after the topic dwell) and the bottom line sweeps meanwhile; panels have no CH numbers and there is no Stop flashing button; an unauthorized IP's WARNING names the switch and access port (not an uplink) or the VM's node; settings: the preview needs no AI, custom colours below 4.5:1 (3:1 for warning / critical) warn and "Fix automatically" clears it, saving keeps fields not sent, "Generate now" twice within 60 seconds says how many seconds to wait; "Stay on this topic" stops the rotation on AI intelligence and P still works
   - **Transition and big number font** (`e2e/warroom.spec.ts` "大數字字體", "換頁過場"): in war room settings pick each transition and watch a topic change on the TV; pick each number font: the picker shows a sample in that font, the TV picks it up on its next page turn (or reload), and no topic overflows with any of them
   - **Footer shows names only and compacts when needed** (`e2e/warroom.spec.ts` "11 個主題"): topics in the footer carry no 01, 02 numbers (user, 10-26); with a full playlist the nav never runs under the key hint in zh, en or ja, including on a topic with data pages ("Subnets 01–04 / 8" on the right); when space runs out it tightens spacing, then the font, and only then truncates the names of topics not playing (full name in the tooltip); number keys follow the playlist order
   - **Headings stay on one line** (`e2e/warroom.spec.ts` "不溢出"): on every topic in zh, en and ja each section heading (e.g. "DNS compare") and page number ("01 / 04") is a single line; on Services the legend wraps instead
@@ -1149,6 +1195,61 @@ parameter limit): medium-sized test data cannot catch "one query fits" assumptio
   IP on", VLAN members, and `/api/v1/librenms/fdb` (`source=mikrotik`, `switch_device_id`) show the
   router's device name, not "?" or blank.
 
+## 7b3. DrayTek Vigor and VigorACS integration (Admin → External integrations → DrayTek Vigor): **Beta; built from vendor documentation, not yet verified on hardware**
+
+> No Vigor router or VigorACS was available when this was written, so everything below that needs
+> one is still open. The parsers are tested against the sample output printed in the vendor's CLI
+> manual (`backend/tests/fixtures/draytek/`, see its README), not real devices. Do not tell anyone a
+> model "is supported" until the hardware items here pass on it.
+
+Without hardware (every release that touches it):
+
+- [ ] `tests/test_draytek_cli.py`, `tests/test_draytek.py`, `tests/test_draytek_acs.py` pass: each parser reads the manual's sample; a missing prompt or an error line is "incomplete" / "error", an unknown `port status` header is "format unknown"; only the constant command list is allowed (`vlan off`, `sys reboot`, `vpn list 33 com`, chained commands are refused); the `--- MORE ---` pager is answered once per prompt.
+- [ ] A failed dataset keeps the previous rows and time; a partial VPN read does not delete tunnels; `vpn list <n> out` passwords, pre-shared keys and usernames never reach the database, logs or `raw`.
+- [ ] API: create without `acknowledge_warning` is 400 `draytek_warning_ack_required`; renaming needs no new acknowledgement, a new password / username / address does; changing the address without a new host key clears the pinned key (`blocked_reason` = `host_key_unverified`); a bad `host_key` is 422; test and sync refuse an outdated acknowledgement; responses never include passwords; non-admins can read the lists, VLANs, ports and ACS devices but not create, test or fetch host keys.
+- [ ] Deleting a router removes its NAT, VPN tunnels, DHCP pools and leases, ARP evidence and host names; deleting an ACS removes only its own device rows.
+- [ ] Scheduled sync (`scripts/jt-ipam-sync.py`) skips a router with a `blocked_reason`, and after a wrong password the `login` status survives the rollback so the next run does not retry.
+- [ ] Browser: the page shows the Beta notice; the router form needs the notice ticked before saving; "Fetch host key" shows the fingerprint and saving with an unticked fingerprint is refused; the list shows the blocked reason and per-dataset tags with their tooltips; the ACS form, the VLAN / Ports / ACS devices tabs render (empty is fine).
+
+With a real Vigor router (still open):
+
+- [ ] SSH login on the LAN side with a limited account; record the model and firmware the test reports.
+- [ ] Fetch the host key, compare the fingerprint with the router's own, confirm, then sync; regenerate the router's key (or point the address at another device) and confirm collection stops with "host key changed" and the schedule does not retry.
+- [ ] A wrong password: one failure, then the schedule stops retrying until the password is fixed or a manual sync is run.
+- [ ] Each dataset against the router's web UI: VLAN table and member ports (global VLAN off too), ports, LAN subnets and DHCP pools, leases, ARP, Port Redirection / Open Ports / DMZ on the NAT page, WAN. Any dataset shown as "format unknown" means the firmware prints a different layout: save the output as a new fixture.
+- [ ] LAN-to-LAN profiles appear on the VPN tunnels page and the IP topology map; with both ends in jt-ipam (two Vigors, or Vigor and OPNsense) they pair; a disabled profile shows as offline.
+- [ ] The router's own log shows only the query commands from the list.
+
+With a real VigorACS 3 (still open):
+
+- [ ] Inventory and offline list with an API-enabled account; a group name limits the devices; tree type 2 hides disabled devices.
+- [ ] A device missing from the offline list shows "not in offline list", not online; a device removed from the ACS shows "no longer in inventory" and keeps its history.
+- [ ] Reading parameters with a System Administrator account fills model / firmware / WAN address; with a lower account the parameters dataset is "denied" after one try and the inventory still updates.
+
+## 7b3g. FortiGate SD-WAN: **Beta; built from Fortinet documentation, not yet verified on hardware. Whenever the FortiGate SD-WAN sync, the SD-WAN tab or the SD-WAN rules of IP change assessment change**
+
+> No FortiGate with SD-WAN was available when this was written. `backend/tests/fixtures/fortigate_sdwan/health_check.json`
+> is copied verbatim from Fortinet's Administration Guide ("SLA monitoring using the REST API"); `sdwan_config.json` is
+> constructed from the CLI reference shape (see its README). The hardware items stay open until a real device passes.
+
+Without hardware (every release that touches it):
+
+- [ ] `tests/test_fortigate_sdwan.py` passes: the documented health-check sample parses (ADVPN shortcuts as their own rows with a parent, `state_changed` 0 is "never"); `members 0` means all members; quotes around multiple probe targets are removed; an unrecognised settings response is an error, not zero rows.
+- [ ] Unreadable settings keep the previous members / SLA / rules; unreadable state still updates the settings and keeps the last SLA state for that VDOM; a 404 on `cmdb/system/sdwan` falls back to `cmdb/system/virtual-wan-link`; SD-WAN disabled gives zero rows and does not query the state.
+- [ ] `tests/test_fortigate.py`: the connection test lists 12 endpoints, including `sdwan` and `sdwan_health`.
+- [ ] IP change assessment: a member's next-hop gateway is `fw.sdwan_gateway` (critical), its source address `fw.sdwan_source`, a performance SLA probe target `fw.sdwan_health_server` (listed once per health-check, exact address match only); nothing is listed when `sync_sdwan` is off.
+- [ ] Upgrade: after migration 0255, existing FortiGates have `sync_sdwan` on and the next sync fills the SD-WAN tables (or leaves them empty without errors when SD-WAN is off).
+- [ ] Browser: the FortiGate settings form shows the "SD-WAN (Beta)" option; the firewall view has an SD-WAN tab with members (state: all SLAs up is up, any down is down, none reported is "not reported"), performance SLA (latency / jitter / loss, SLA target tags with thresholds, shortcuts shown as ↳), and rules.
+
+With a real FortiGate running SD-WAN (still open):
+
+- [ ] FortiOS 7.x: member fields (`seq-num`, `interface`, `zone`, `gateway`, `priority`, `cost`), health-check `server` / `members` / `sla`, rule `priority-members` / `health-check` match the GUI; zones as priority members show up in rules.
+- [ ] FortiOS 6.2: the `virtual-wan-link` fallback reads members, health-checks and rules.
+- [ ] A read-only API administrator can read both `cmdb/system/sdwan` and `monitor/virtual-wan/health-check`; if the monitor endpoint is denied, only the state is missing and the error says so.
+- [ ] Unplug a member or break its probe: after the next sync the SLA row shows down and the member state turns down; SLA target tags follow `sla_targets_met`.
+- [ ] ADVPN hub-and-spoke with shortcuts: shortcut rows appear under their parent and disappear when the shortcut is torn down.
+- [ ] Multi-VDOM: each VDOM's SD-WAN appears under its own VDOM; the VDOM filter on the view works.
+
 ## 7l. Console jump host (issue #24 phase 1): **whenever a console or the routing changes**
 
 > The failure mode here is not "cannot connect", it is **"connected to someone else"**. Sites that
@@ -1226,6 +1327,118 @@ what a console is allowed to do.
 - [ ] AI chat window top right: action buttons, expand/collapse, then close (close is rightmost, tooltip "Close")
 - [ ] **Full-height graphs never exceed the window** (`frontend/src/composables/__tests__/usePageFill.test.ts`, `frontend/e2e/change-impact.spec.ts`): on a 720 px tall window, open an IP change assessment, scroll down to the evidence, then switch to the relation graph tab; the graph fits the window and the assessed IP is visible and clickable. Same for IP topology
 - [ ] **ARP data quality in anomaly detection** (`backend/tests/test_arp_quality.py`, `backend/tests/test_anomaly_arp_quality.py`, `frontend/e2e/anomaly-arp-quality.spec.ts`; sample data in `tests/seed_e2e.py`): a dual-NIC host whose MACs are both linked to the device appears under "One host on several NICs (ARP flux)" with the NIC of each MAC and the two sysctl lines, not under IP conflicts; MACs spliced from two others and reported by one router show "Likely misread" and do not count; "Subnets sharing one layer 2" lists the subnet pair with ARP and switch MAC table examples; an IP conflict whose second machine has a single source shows confidence "Low"; hovering "N sources" names the devices; the MAC history page shows "1 source" for a spliced MAC. On a site with real data, check the same with `get_ip_history` and `list_anomalies(kind=...)` (items is an array) Also: a dual-NIC host with no device link (the other MAC registered on an address in another subnet that answered there in the same hour) is ARP flux, not an IP conflict, but stays a conflict when that other address was silent; on a fresh install the ARP flux notification is off by default and the old all-anomalies setting does not turn it on Also: a dual-NIC host's address keeps its own MAC when the other NIC answers (the other NIC's MAC is registered in another subnet and the own MAC was seen within 24 hours), but takes the new MAC after a day without the old one; "Device links possibly stale" skips addresses whose current MAC is the device's own; IP conflicts and ARP flux only list addresses in subnets included in the detection scope (unregistered addresses count when inside an included subnet); "Subnets sharing one layer 2" shows the ARP and switch MAC table examples as small tables without duplicates; the exposure tab has no "存活狀態" column Also: a LibreNMS device that is down contributes no new ARP or MAC table rows and its existing rows keep their old time (back up: collected again); on an IP whose MAC moved to another online address (this one last seen around when the MAC appeared there), the detail page shows the "changed address" warning with both times and no apply button, while a gateway that never answered still gets the "Liveness follows its device" hint Also: two NICs of one Proxmox VM (IPs not linked to a device) appear under ARP flux, not IP conflicts; the same address answered by a different MAC on each of three hosts with no IPAM subnet (Docker bridges, one source each) is not a conflict; one host reporting a second MAC only after the first stopped appearing (container recreated) is not a conflict; a MAC seen by one source only, registered and online on another IP while other sources agree on this IP's MAC, shows as a stale entry, unless it is another NIC of the same VM or device (then it stays ARP flux); one router seeing two MACs on one IP is still a conflict
+- [ ] **Circuit detail** (`tests/test_circuit_detail.py`, `frontend/e2e/circuit-detail.spec.ts`, customer wishlist 2026-10-28): a circuit ID in the
+  circuit list opens the detail page; contacts come in "This circuit" and "Provider (name)", picked or created in the dialog, and the four built-in roles
+  (sales, on-site, NOC, billing) cannot be deleted; WAN addresses link a subnet or a single IP (must be registered in IPAM; unregistered, several matches
+  in overlapping subnets and duplicates each explain why), each address shows host name, device, NAT, last seen and signs of use, and "Check signs of
+  use" adds a ping column; "Convert old fields" turns fixed IP / CIDR and gateway into links and does not duplicate on a second click; a subnet you cannot
+  see shows "No permission to view" with no address in the response; non-admins see no add / delete buttons and the API returns 403; the device page's
+  "Lease" fills in the provider from the circuit and the circuit page lists the device; IP change assessment: renumbering a linked IP is "change
+  required", an address merely in the block is "reference only", decommissioning leased equipment says to return it; the AI circuits tool returns WAN
+  addresses, contacts and leased equipment
+- [ ] **Site-to-site VPNs with circuits** (`test_vpn_detail_shows_contacts_and_the_circuit_it_runs_on`, second test in `circuit-detail.spec.ts`): the circuits
+  section's "Site-to-site VPN" tab is the same list as Advanced > Site-to-site VPN and names open the VPN detail; contacts can be added; an endpoint inside a
+  circuit's linked block lists that circuit under "Runs on circuit", names are not matched; the AI VPN tool returns contacts and carrying circuits
+- [ ] **AI tools return what the system knows** (`tests/test_ai_tool_data_gaps.py`, audit 11-03): ask about an address with no IP record (get_ip_detail /
+  search_ip / investigate_ip `unregistered`: sightings, ARP, VMs, DHCP reservations); an IP whose ARP shows a second MAC (`arp_macs` names the VM, marks
+  `is_record_mac`); a MAC (trace_mac `ipam_records`, `device_ports`, `dhcp_reservations`); an IP or device under maintenance (`maintenance`); a hypervisor
+  (get_device `hosted_vms`, `circuits`, `vpn_tunnels`, `lease`); list_subnet_ips `unmanaged`; the search box finds a VM NIC / device port MAC. A partially
+  authorised user gets no VM / ARP / DHCP / circuit / VPN / lease data, and investigate does not show ARP or reservations of an overlapping subnet they cannot see
+- [ ] **Certificate push review fixes** (`tests/test_cert_push_review_fixes.py`, `frontend/e2e/cert-push.spec.ts`, external review 11-03): OPNsense with
+  a chained certificate imports the intermediate as a CA once and sends one certificate; a 403 restart fails; Palo Alto stops when other changes are
+  pending, uses partial commit with "Commit as admin", reverts the candidate when the commit fails, shows "Written, awaiting commit" with commit off;
+  FortiGate rollback errors are reported and both admin and SSL VPN are verified; pfSense restart disconnect is verified; a rollback that does not take
+  effect is "could not confirm"; pushing the same target twice at once gives busy; Palo Alto and OPNsense without a verify address end as "not verified"
+  and are not reverted (the form shows the hint under the verify address), with a verify address a mismatch still reverts; the "Push to devices" tab shows a Beta tag
+ (`tests/test_ai_vm_by_mac.py`, user 11-03): ask the AI who took an IP whose MAC is a Proxmox VM;
+  it names the VM, VMID and node (trace_mac vms, get_ip_detail vms_with_this_mac / vms_reporting_this_ip); a partially authorised user gets no VM data
+ (`frontend/e2e/dashboard-uptime-picker.spec.ts`, customer 11-03): at about 150% text (860 × 500
+  window) with 8 long host names selected, the tags stay on one line, typing in the search works, an exact address is the first option, the
+  dropdown stays on screen, and Save / Cancel are visible
+ (`tests/test_warroom_info_mode.py`, `frontend/e2e/warroom-info-mode.spec.ts`, user 11-03): turn it on in
+  war room settings; the TV menu has 8 topics (no anomalies, collection, availability, AI audit) and their API returns 404; no page shows
+  anomaly / offline / alert / WARNING / failed / expired words or red; overview has no priority list, services shows only the certificate count,
+  statistics only the online row, assets no coverage or change assessment, relations no pending; AI intelligence is a single current-state panel
+  and a model reply with problem words is rewritten; the settings playlist marks the 4 topics and numbers the rest like the TV; turning it off
+  restores everything; alerts and notifications still fire
+ (`tests/test_free_skips_unmanaged.py`, user 11-02): in a subnet whose grid shows "unmanaged" cells, next
+  free, IP request approval, the AI find_free_ip(s) and phpIPAM `first_free` never return those addresses; the AI result lists them in
+  skipped_in_use; a sighting older than 7 days no longer blocks the address
+ (`tests/test_device_relations.py`, `frontend/e2e/relation-chain-ips.spec.ts`, customer 11-02): a device with an OS
+  address and an iDRAC on another subnet shows "1 more IP"; clicking lists both with host name and subnet (not neighbours like .214), picking one opens
+  that IP; a device with one IP opens it directly; a user who cannot see the management subnet sees only the visible IP and no "more"
+ (`tests/test_maintenance.py`, `frontend/e2e/maintenance.spec.ts`): on a device page press "Maintenance" > 1 hour;
+  the button shows "In maintenance until HH:MM" and the top bar "1 in maintenance" right away; extend by 1 hour, then end early. Make a
+  device or scan agent fail during a window: no alert, the detail page lists it under muted alerts; recover before the end: nothing sent; still
+  down at the end: alerted on the next run, and the end notice counts muted and not recovered. A section scope covers sub-sections and unregistered
+  addresses; a rack covers its devices and their primary IPs; an integration is covered when its host is in scope. "Mark only" still alerts.
+  Weekly: crosses midnight, needs an end date, ending early or extending affects only this occurrence. A scope above the threshold needs the
+  confirm tick; longer than the maximum hours is refused. Non-admins can use only objects they can write to (IP range, integration and scan agent
+  are refused) and see only windows covering objects they can see. Anomaly rows in scope show the Maintenance column and are not notified. AI
+  list_maintenance answers "what is under maintenance". Dropdown items all have icons; the custom length offers minutes / hours / days; weekdays start
+  with Sunday; list headers sort, the column picker and export work, and all columns fit at 1440 px; the audit detail shows site-time schedule,
+  scope names and before / after of changed fields only, and the target links to the window
+- [ ] **"Under maintenance" on a phone** (`frontend/e2e/maintenance.spec.ts`): with one active window, open the home page at 390 px: the top bar
+  indicator shows only the icon and the count, and the language, theme, maintenance, notification and account buttons are all fully on screen
+- [ ] **Certificate reissue** (`tests/test_cert_upload_reissue.py`, `tests/test_cert_agent_verify.py`, `tests/test_cert_alert.py`, `e2e/cert-reissue.spec.ts`):
+  "Upload new version" on a certificate that has a version, with only the new certificate and intermediates and no key, becomes the new version and keeps the
+  private key (the downloaded key equals the old one); a certificate for a new key gives the "issued for a new key" error; a first version without a key asks for one;
+  "PFX / P12" with a PFX containing intermediates puts them in the chain, a wrong password says so, and the audit has no password;
+  the certificate list has an Issuer column, the issuer filter keeps only that CA's certificates, and typing the CA name in the text filter finds them;
+  the Linux agent (0.4.175) with `DEPLOY_N_VERIFY=www.example.com:443@127.0.0.1` reports "verified" on a good change; with nginx serving other paths (new files
+  written but not presented) the files are put back, the service reloaded, failed is reported with the fingerprint actually presented, and the "deployment failed"
+  notification carries the reason; a Proxmox host checks 127.0.0.1:8006 without any setting; filling the verify address when generating the config adds a VERIFY line
+- [ ] **Certificate agents check the server** (`tests/test_cert_agent_trust.py`, `e2e/cert-agent-trust.spec.ts`): on an https jt-ipam "New agent" defaults to
+  "Pin this server's certificate"; the command carries `--pinnedpubkey` (Windows: `JT_IPAM_CERT_SHA256`) and no `JT_IPAM_INSECURE`; after running it the config has
+  `PINNED_PUBKEY` and the list shows "Pinned"; a wrong fingerprint in the config makes the agent fail without sending its key; a site with a public certificate
+  defaults to "Verify with system CAs"; an old agent shows "Not verified (old)" and becomes "Pinned" after running the install command again, deployments kept;
+  self-update: a new version with a bad signature logs "SIGNATURE CHECK FAILED" and is not installed; a host without openssl does not auto-update;
+  paste the Windows pinned command into PowerShell 5.1 on a real machine (a manual selection copies multiple lines too): right fingerprint downloads the installer, wrong one fails with "Could not establish trust relationship for the SSL/TLS secure channel"
+- [ ] **Scan and RustDesk agents check the server** (`tests/test_python_agent_trust.py`, `e2e/cert-agent-trust.spec.ts`): on an https jt-ipam the install commands on both
+  pages default to "Pin this server's certificate", with `--pinnedpubkey` and `JT_IPAM_PIN` and no `JT_IPAM_INSECURE=1`; once installed the "Server check" column shows "Pinned";
+  a wrong `JT_IPAM_PIN` in the config makes the agent fail without the server ever receiving its key, and the console relay cannot open either; an old scan agent
+  (`JT_IPAM_INSECURE=1` in its config) runs the "Already installed" command → no key needed, becomes "Pinned", subnets and relay settings kept; re-running with
+  "Verify with system CAs" clears the fingerprint from the config; self-update: a new version with a bad signature logs "SIGNATURE CHECK FAILED" and is not installed
+- [ ] **LaTeX symbols in AI answers** (`frontend/src/utils/__tests__/markdown.test.ts`): `$\rightarrow$`, `$\to$`, `$\times$` from the model show as →, ×; code and plain dollar amounts ($5) are left alone
+- [ ] **AI chat "Go to" buttons** (`tests/test_ui_map.py`, `e2e/chat-page-links.spec.ts`): ask "where are the scan agents" → a "Go to Scan agents" button under the answer opens
+  that page; ask about jump hosts → the button opens the jump hosts tab on the scan agents page; ask about a field that only exists on a detail page → the button opens the
+  list; a regular account asking about an admin-only page gets the location but no button; reopening the conversation from the history shows the buttons again
+- [ ] **Interpretation and audit on other LLM servers** (`tests/test_llm_role_servers.py`, `e2e/llm-role-server.spec.ts`): after an upgrade both cards have the switch off and
+  interpretation and audit still use the chat server; turning on "Use a different LLM server for this" for interpretation and entering another URL → the model list comes from that
+  server and a hint shows while no model is picked; run "AI interpretation" on an unauthorized IP → the request goes to that server and the result names its model; an OpenAI-compatible
+  endpoint with a key → the page only says it is set and the audit log shows REDACTED; audit on another server and a manual run → it uses that server; turning the switch off → back
+  to the basic settings, still off after a reload; the thinking check lists each server; after a system export and import on
+  another host the interpretation and audit keys still work
+- [ ] **Windows agent certificate chain** (`tests/test_cert_agent_win_chain.py`; real Windows host): upload a p12 with root, intermediate and server certificates and deploy it to
+  Windows (iis or store) → the server certificate is in Local Computer › Personal with its key, the intermediate in "Intermediate Certification Authorities", the root not in
+  "Trusted Root" and the sync result says "root … not installed"; a second sync adds nothing twice; with `DEPLOY_<N>_INSTALL_ROOT=true` the root goes to "Trusted Root";
+  the chain check in the sync result: without INSTALL_ROOT "root … came with the certificate but is not installed", with it "chain verified", server certificate only "CHAIN INCOMPLETE" naming the missing issuer
+- [ ] **DNS comparison group exclusions** (`tests/test_dns_compare_exclusions.py`, `e2e/dns-compare-groups.spec.ts`): "Exclude DHCP ranges" is off for a new group;
+  an A record on one server only whose IP is in a DHCP pool is a difference while it is off and disappears right after ticking it and saving (PTR too); ranges with
+  another purpose are unaffected; `*.lab.example.com` in "Names not compared" leaves out the names below it but not lab.example.com itself; a single IP, a CIDR and a
+  `start-end` range in "IPs not compared" all work; an entry that cannot be read (not-an-ip, start above end, IPv4 and IPv6 in one range) is named in the error and
+  nothing is saved; changing exclusions is audited
+- [ ] **Dashboard IP indicator**: with the IP usage card on two rows (4 subnets) the indicator card's content fills it with no blank area below; phone width unchanged
+- [ ] **Several DHCP ranges in one subnet are one pool** (`tests/test_dhcp_pool_multi_range.py`, issue #57): a FortiGate interface with two ip-ranges (or a Kea subnet
+  with two pools), first range full and second mostly free → the war room capacity shows one pool card with each range on its own line, the combined usage and
+  no "almost full"; only when both are nearly full does the notification fire, naming both ranges; the subnet Address ranges page still has two rows;
+  ranges in different subnets get separate cards
+- [ ] **IP change impact checks pfSense NAT** (`tests/test_change_impact_pfsense_nat.py`): with only pfSense (rule sync on) providing port forwards and no other
+  NAT source, renumbering that address lists the NAT translation and no "NAT not configured" gap; pfSense without rule sync is still "not configured"
+- [ ] **Date picker buttons** (`tests/test_date_picker_icons.py`, `frontend/e2e/maintenance.spec.ts`): open the date pickers on maintenance, domains,
+  leased equipment, circuits and IP change assessment; clear / now / confirm have icons and the calendar starts on Sunday
+- [ ] **Domain management** (`tests/test_domains.py`, `frontend/e2e/domains.spec.ts`, customer wishlist): "Advanced > Domains" add (case, trailing
+  - [ ] **Probe** (adding a domain, next to the name): enter example.com and press Probe; registrar, registrar website, DNS hosting, expiry and services fill the empty fields, filled ones are kept and nothing is saved; a TLD without RDAP (.io) shows why and still fills the DNS part; a non-admin calling `GET /domains/probe` gets 403; the registrar website is never the RDAP server address
+  dot, URL and IDN names are normalised; non-domains are rejected), an entered expiry shows "N days left" and "entered" (site time zone, no off-by-one);
+  .com / .tw return registrar, expiry, nameservers and status, .io says "no RDAP"; an unreachable registry keeps the last result; Cloudflare
+  nameservers show "Cloudflare (inferred)" and an entered provider wins; the registrar URL accepts only http / https; adding several skips existing,
+  invalid and duplicate names and looks each up; the detail lists related DNS zones, plus certificates for admins; non-admins see no add / edit / delete
+  and the API returns 403; notifications fire once each at 30 / 14 / 7 / 1 days and on the day and restart after renewal; the tasks page shows "Domain
+  RDAP lookup"; AI list_domains
+- [ ] **Path from the internet on the IP page** (`tests/test_exposure_path.py`, `frontend/e2e/exposure-path.spec.ts`): an IP with a NAT forward shows
+  "Path from the internet": Internet → WAN address:port (the circuit when linked) → firewall ("NAT entered by hand" for manual NAT) → switch port (only when
+  the MAC tables tell) → host:port; the WAN IP page shows the same path with hand-added devices read-only; disabled NAT is not drawn; insert a WAF (device or
+  name), reorder, remove; without subnet write there is no "Insert a device" and the API returns 404; decommissioning a device on a path asks to update it
 - [ ] **Exports show names, not IDs** (`frontend/src/utils/__tests__/tableExport.test.ts`, `frontend/e2e/circuits-export.spec.ts`, issue #50): export the circuits list; provider and type are names, status is translated and bandwidth formatted as on screen; spot-check devices (location / rack / unit) and NAT exports for UUIDs
 - [ ] **Export buttons show they are working** (`frontend/src/composables/__tests__/useExportBusy.test.ts`,
   `frontend/e2e/change-impact.spec.ts`): after picking a format, the export button greys out with a spinner until the file
@@ -1481,6 +1694,230 @@ Every reader of pools (list flag, pool usage, ARP auto-create, grid underline, I
   Kea and the result says `dnsmasq: forbidden`
 - [ ] Technitium and Check Point: excluded addresses show "DHCP excluded" too
 - [ ] Deleting the integration removes its exclusions
+
+## 7b3h. Cloudflare (public DNS, Tunnel, Access, certificates, DNS changes): **Beta; whenever this integration, DNS pulls, exposed services, the tunnel layer of the topology, the external DNS status, the public DNS anomaly category, the DNS rules of IP change assessment or Domains change**
+
+Read only; nothing is changed at Cloudflare. Public records are not compared with IPAM and are not used as host names.
+
+Automated: `backend/tests/test_cloudflare_dns.py` (fake API server: the token only goes in the header, paging, error classes and messages without the token,
+one wait on a rate limit, no half list after a failure, only active zones, record formats, paused zones, the pull, existing data kept when the token fails),
+`test_public_dns.py` (CNAME chains, proxied ports, internal addresses, public names behind NAT, external status, findings, comparison group refusal, change assessment, K8s, AI tools, dossier and triage),
+`test_cloudflare_edge_cases.py` (another account, a dead token, not read for too long, two integrations seeing the same tunnel, IPv6, rotation at the limits, applications with the same name, certificates being replaced, exceptions of the findings),
+`test_model_registry.py`, `test_new_exposure.py`, `test_dns_sync_stale.py`, `test_iface_evidence.py`;
+`frontend/e2e/cloudflare.spec.ts` (the full flow against the simulated API in `scripts/cloudflare-test-target/`: create, connection test, pull, the pages, three languages, phone width).
+
+### Connection and token
+
+- [ ] **Add**: Admin → External integrations → DNS → Add, type Cloudflare: the connection settings are only the name and the API token (plus enabled and sync interval), and the help lists the permissions;
+  no username, TSIG, zones or comparison group; saving without a token → "Cloudflare needs an API token"
+- [ ] **Real account (the user pastes the token in the web page, never in a chat)**: "Zone / Zone / Read" + "Zone / DNS / Read" → Test connection reports the number and names of the domains
+- [ ] Token with Zone:Read only → it sees the domains but cannot read DNS records; token limited to some zones → only those are synced; no "Zone Resources" selected → it cannot see any domain
+- [ ] Mistyped, expired or revoked token → "API token is invalid" with Cloudflare's own text; **the token never appears in an error message, log or audit entry**
+- [ ] Backend cannot get out (443 blocked) → "cannot reach Cloudflare" with the underlying reason; `api_url` set through the API to an internal login page → "not a Cloudflare API reply";
+  `api_url` on a loopback address → blocked by the outbound connection policy (the form has no such field; it always uses `api.cloudflare.com`)
+- [ ] Rate limit (429): one wait and retry, then this run fails; it does not wait a minute per zone
+- [ ] Editing shows an empty token field, never the value; saving it empty keeps the token; the audit log records create, edit and delete without the token
+- [ ] Changing an existing PowerDNS entry to Cloudflare → the old API URL is dropped and the token is never sent to the old server
+- [ ] Changing the Cloudflare entry to an internal DNS type → tunnels, Access applications and zone encryption data are removed at once, the DNS change history stays; the audit log says which type it was and which it is now
+- [ ] A token of another account in the same entry → after the next sync the tunnels and applications of the old account are gone; **nothing is removed when the account list was only partly read**
+- [ ] After the token is revoked → tunnels, sign-in, and encryption and certificates all say "not readable" instead of staying at the last good state
+
+### Pull
+
+- [ ] All active zones arrive; **zones whose name servers do not point to Cloudflare yet (pending), have moved away (moved) or are internal are not synced**, and Test connection lists them
+- [ ] Paused zone: records arrive, none marked as proxied
+- [ ] A, AAAA, CNAME, MX, NS, SRV, TXT and CAA are present; "automatic" TTL shows 300; comments arrive; MX is "priority host", SRV is "priority weight port host"
+- [ ] Turn the cloud from orange to grey, change a comment or value, delete a record at Cloudflare → the next sync follows; deleted records disappear
+- [ ] Remove a whole zone at Cloudflare → the zone and its records disappear here; **zones deleted on other DNS sources (PowerDNS, Technitium, Windows DNS…) disappear too**
+- [ ] Token revoked, connection lost halfway, or the server suddenly reports no zones → no existing record is lost and the last error says why
+- [ ] A TXT longer than 255 characters (DKIM) does not fail the sync; identical records are stored once
+- [ ] A zone with more than ten thousand records: the sync finishes, memory stays bounded, the DNS records page pages normally
+- [ ] Public records never become a host name source, are not in the "DNS only" consistency list and are not "dangling DNS"
+
+### DNS records page
+
+- [ ] Public records show "Proxied"; the type filter has CNAME, MX, TXT and CAA; filter by server, search and lookup by IP find them; exports match the screen
+- [ ] Cloudflare cannot be chosen as a comparison group member; forcing it through the API → "public and internal DNS cannot share a comparison group"
+- [ ] With CAA selected in a comparison group, an internal DNS that has CAA records pulls successfully (the whole pull used to fail)
+- [ ] Edit a BIND9 DNS service: its zones are still there, and saving without changes does not empty them
+
+### Exposed services
+
+- [ ] A public name points to the firewall's public address and the firewall forwards that port → the row's "Public names" lists it
+- [ ] **Several WANs**: two WANs with one public address each and a NAT on WAN2 → only names pointing to the WAN2 address; when the integration reports no interfaces the names are marked "maybe" with an explanation
+- [ ] Proxied names: listed on ports such as 443 and 8443, not on 22 or 3389, not for UDP; the same name without the proxy is listed
+- [ ] Redirect rules on the LAN interface list no public names; disabled NAT does not count; a pass rule and the NAT for the same opening both show the names
+- [ ] A host that uses a public address itself (no NAT) is listed directly
+- [ ] FQDN tab: how it is published, origin, external status; a name that reaches several hosts lists them all; names that are only on the public DNS and match no opening are listed;
+  with too many names the "only part is listed" notice appears; CSV and other exports contain the new columns; no horizontal overflow at phone width
+- [ ] Disable the Cloudflare entry → all public names disappear; enable it → they return
+
+### External DNS status
+
+- [ ] Resolvers only, no public domains → names on the public DNS are queried automatically; no resolver → the page says where to set it
+- [ ] Proxied, origin is ours and has an opening → "Proxied"; origin is ours without an opening → "no path"; origin is not ours → "not ours"
+- [ ] Names for which Cloudflare returns different addresses each time are not "mismatch"; a CNAME to a hosted service → "not ours"
+- [ ] Wildcard names (`*.example.com`) are not queried
+
+### Anomaly detection (public DNS settings)
+
+- [ ] Public records pointing to 10.x, 172.16.x, 192.168.x, 100.64.x or fd00:: → "public record points to an internal address"; public addresses are not reported
+- [ ] One origin with one proxied and one unproxied name → one "origin address leaked" row listing all unproxied names; all proxied or none proxied → nothing; one more name does not notify again
+- [ ] CNAME to a name that does not exist, confirmed by every resolver → "CNAME target does not exist"; one resolver timing out → nothing; proxied names, records starting with `_` (DKIM, ACME) and targets that exist without an A record → nothing
+- [ ] More names than one round of external DNS resolution allows → all are looked up over several rounds, names not yet due keep their last answer, and the total on the page counts every name
+- [ ] MX without SPF, without DMARC, and SPF with `+all` give one entry each; an MX of `0 .` (no mail) gives none; a subdomain uses the DMARC policy of its parent, and a missing DMARC is not reported when the parent domain is not synced; SPF split into two strings is understood
+- [ ] The notification matrix has "Anomaly: public DNS settings" in three languages; the same finding notifies once; the war room has an icon and a name for it
+- [ ] The exported columns match the screen; explanations in three languages
+
+### Newly exposed services (fixed here)
+
+- [ ] **No notification on the first run after the upgrade** (the baseline is rebuilt); then add a NAT rule → notified in the next run and listed for 24 hours, so the notification link shows it
+- [ ] Another port on the same host → notified again; no change → not repeated; a NAT that is removed and added again counts as new
+- [ ] Sites with more openings than the normal list limit do not get repeated notifications because of truncation, and tunnel services are not pushed out by a long NAT list
+
+### IP change assessment
+
+- [ ] Assess an address a public record points to: the name and TTL are listed and it says to change it at Cloudflare; for a proxied name it says to change the origin
+- [ ] Assess an internal host behind NAT: the public names are listed, public DNS does not change, verify from outside afterwards
+- [ ] A user without permission for that DNS sees that part of the result is hidden, not the names
+- [ ] Results for other DNS sources are unchanged
+
+### Cloudflare Tunnel
+
+Automated: `backend/tests/test_cloudflare_tunnel.py` (paging, service URL parsing, sync and retention, missing permission, matching hosts and firewalls),
+`test_cloudflare_tunnel_ui.py` (list, setting the host, topology layer, limited accounts, AI tools),
+`test_cloudflare_tunnel_use.py` (exposed services, inbound paths, anomalies, notifications, maintenance, IP change assessment),
+`frontend/src/utils/__tests__/cloudflareTunnels.test.ts`, and the Tunnel test in `frontend/e2e/cloudflare.spec.ts`.
+
+Permission and sync
+
+- [ ] Token without "Account / Cloudflare Tunnel / Read" → DNS still syncs and the last error is empty; the "Cloudflare Tunnel" tab names the missing permission; Test connection says tunnels cannot be read
+- [ ] Add the permission and sync → the tunnels appear; take it away again → what was read stays and the page says it could not be read this time
+- [ ] **Real account**: all services of tunnels created in the dashboard (remote config) are read; for tunnels configured in a file (local config) whatever can be read while connected is shown, otherwise "the service list cannot be read", never "no services"
+- [ ] A token that sees several accounts but may read only some → the readable ones are listed and the others are named
+- [ ] Delete a tunnel at Cloudflare → gone after the next sync; the host set for other tunnels is kept
+- [ ] The Cloudflare audit log shows no read of a tunnel's secret (`/token`) by jt-ipam
+- [ ] More than one page of tunnels (over 50) → all are listed
+- [ ] More than 200 tunnels → services and connections of 200 are read per run, the next run starts with those read longest ago, and after a few runs all are there
+- [ ] Two integrations whose tokens see the same tunnel → listed once; the host set for it counts on both sides and is cleared on both; an outage notifies once, and disabling one integration does not notify again
+
+"Cloudflare Tunnel" tab
+
+- [ ] Colours and texts of the five states (healthy, degraded, down, never connected, unknown); number of services, attention, host running cloudflared, connected, last sync
+- [ ] Expand a tunnel: services, routes and connections fit the visible width at 1280 px and on a phone without scrolling the table sideways; there is a gap between the internal address and the host name
+- [ ] Service `localhost` → the host running cloudflared; an IP → its IP record; a host name → that host; **the same address in two subnets → "cannot tell which host"**, no guess
+- [ ] Setting the host running cloudflared: administrators only, audited, clearing it returns to automatic, a sync does not overwrite it
+- [ ] Origin certificate not verified, names without a service and unknown connection addresses are marked; search finds service names, internal addresses, hosts and networks; exports match the screen
+- [ ] The "Sign-in" column follows the Access applications; cloudflared checking the login itself counts as sign-in required; when Access cannot be read it says "Not readable", never "No sign-in"
+
+Exposed services, inbound paths, topology
+
+- [ ] Services behind a tunnel are listed under Exposed services; a host with both a NAT and a tunnel lists both; they disappear when the integration is disabled
+- [ ] Inbound path: public name → Cloudflare → host running cloudflared → internal service, with one more hop when the service is on another host
+- [ ] Topology: **sites without tunnels do not see the "Cloudflare Tunnel" checkbox or legend**; on other sites it is off by default; with a subnet or location filter only tunnels that reach something on the map stay
+- [ ] Click a tunnel node: status, services, connection addresses; Cloudflare is at the top; a tunnel that is down is drawn as offline; positions survive saving the layout and reloading
+- [ ] Accounts with a limited scope do not get the layer and the page says a layer is hidden
+
+Anomalies, notifications, assessment
+
+- [ ] One entry each for: a name pointing to a tunnel that does not exist, a tunnel without that service, a tunnel that is down, an unknown connection address, a cloudflared more than a year old; a tunnel that is down is one entry, not one per name
+- [ ] **Stop cloudflared** → one "Cloudflare Tunnel down" notification after two consecutive syncs, listing the unreachable names; start it → "is back"; tunnels that never connected or publish nothing do not notify
+- [ ] Stop the jt-ipam sync for more than a day → the tunnel shows "Unknown"; one that was down does not notify "is back", a healthy one does not notify "down"; after the sync resumes the real state is used
+- [ ] Maintenance window on the host running cloudflared → no notification during it
+- [ ] Move to a new line (the public address changes) → "unknown connection address" appears; register the new address as ours (firewall interface or IPAM) → it disappears
+- [ ] cloudflared connects over IPv6 while jt-ipam only knows our public IPv4 addresses → not called unknown; each family is judged only when we know an address of it
+- [ ] IP change assessment: change the address of a host behind a tunnel → the service to change in the tunnel is listed; a new address outside the routes → the route is listed; the host running cloudflared → the names that go down with it
+- [ ] Ask the AI "which services go through Cloudflare Tunnel" and "how is wiki reached from outside" → the answers match the pages
+
+### Sign-in (Cloudflare Access)
+
+Automated: `backend/tests/test_cloudflare_security.py` (reading, judging policies, wildcards and paths, names that are not proxied, missing permission, stale data, findings, changes, API permissions, AI tool),
+`frontend/src/utils/__tests__/cloudflareAccess.test.ts`, `cloudflareZones.test.ts`,
+and the "encryption, certificates and DNS changes" and Tunnel tests in `frontend/e2e/cloudflare.spec.ts`.
+
+- [ ] Token without "Account / Access: Apps and Policies / Read" → DNS and tunnels work as before; the "Sign-in" column says "Not readable" and a notice on the page names the permission; Test connection lists it among the optional data it cannot read
+- [ ] Add the permission and sync → the column shows the real state; take it away → the old state stays with a notice that it could not be read this time
+- [ ] An account that never enabled Zero Trust → treated as having no applications, not as an error
+- [ ] **Real account**: an application that allows an email domain → "Sign-in required"; opening the same name in a private window really shows the sign-in page
+- [ ] Bypass + Everyone → "Sign-in bypassed"; Allow + Everyone → "Anyone can sign in"; Allow + Everyone with a requirement (country, device) → "Sign-in required"; Service Auth → "Service tokens only"
+- [ ] A Block for everyone before an Allow Everyone → "Sign-in required" and no finding
+- [ ] An application that only protects `app.example.com/admin` → "Some paths only", with the path in the tooltip; the whole site protected and one path bypassed → "Sign-in required" with the exception in the tooltip
+- [ ] An application on `*.example.com` covers `a.example.com` but not `example.com` or `b.a.example.com`; an application that names the host wins over the wildcard
+- [ ] A name with a grey cloud and an application → "Set but not effective"; back to the orange cloud → right again after the next sync
+- [ ] Bookmarks and WARP-only applications do not count as protection
+- [ ] Two applications with the same name (both "Wiki"), one strict and one open → judged separately, and the finding names the open one
+- [ ] No sync for more than a day → the sign-in state says "Not readable" instead of repeating the old "Sign-in required"
+- [ ] The IP view, the FQDN view, the Tunnel tab and the path from the internet in IP details agree on the sign-in state of a name; so do the exports
+- [ ] A token that sees several accounts but reads Access in only some → the others are named and their services say "Not readable"
+
+### Encryption and certificates
+
+- [ ] Remove either of the two permissions → only that part says it cannot be read; without both → the tab names the two permissions instead of an empty table
+- [ ] The five encryption modes (off, flexible, full, full strict, SSL-only origin pull) have the right text and tooltip; off → "No encryption" (also for zones with tunnels only: the visitor side is clear text); flexible with proxied names that reach an origin → "Origin not encrypted", not for zones with tunnels only
+- [ ] Minimum TLS 1.0 / 1.1 has a hint, 1.2 and later has none
+- [ ] Expand a zone: type, covered names, issuer, status and expiry of every certificate; on a **real account** compare with "Edge Certificates" in Cloudflare
+- [ ] 14 days or less left and nothing newer → "Certificate expiring"; a renewed one already issued (both present) → not reported; an expired one says "Expired", not a negative number of days
+- [ ] A certificate being replaced (the old one waits for deletion but is still served) → its names still count as covered, no "Names without a certificate"
+- [ ] A two-level name (`a.b.example.com`) without its own certificate → "Names without a certificate"; names that point to hosted services (Pages, another SaaS) are not reported
+- [ ] More than 60 zones → 60 per run, the next run starts with the ones not read for longest, and after a few runs all are present; the read time is shown as it is; data not read for more than 7 days is not used for findings
+- [ ] Paused zones are not read; a zone seen by two integrations is listed once
+
+### DNS changes
+
+- [ ] The first sync (also when first enabled after an upgrade) records nothing; a site that already synced before the upgrade only lists real changes on its first sync afterwards
+- [ ] Add, delete, change a value or switch the cloud from orange to grey at Cloudflare → one row each; an A record with a new address is one "Changed", not a removal plus an addition; TTL or comment changes do not count
+- [ ] A name with several values of which one changes → one row with all values before and after; no change → no new row
+- [ ] A whole zone added or removed → one "whole zone" row with the number of records, not hundreds of rows
+- [ ] A failed read or a connection cut halfway → no changes recorded
+- [ ] Sort by column title (time, change, name, type, source): the whole list is sorted, not only the current page; a new order goes back to page one
+- [ ] Storage usage in the system diagnosis: the Cloudflare tables count as DNS / DHCP, not as "other"
+- [ ] "Public DNS changed" notification: one per sync with the first five names, and the link opens the "DNS changes" tab; it can be switched off in the notification matrix
+- [ ] `_acme-challenge` records are listed without notifying; a name that already changed three times or more within seven days (dynamic DNS) is still recorded but no longer notifies
+- [ ] Search finds names, old values and new values; `%` and `_` are ordinary characters; paging is right; the export follows the search and says so when only the latest rows are exported
+- [ ] Rows older than 90 days are removed; deleting the Cloudflare entry removes its changes; disabling it hides them
+- [ ] Changes in PowerDNS and other internal DNS servers never appear here
+
+### Findings for Access, certificates and origins
+
+- [ ] SSH, RDP, VNC, SMB, WinRM or Proxmox published by a tunnel without sign-in → "Remote admin without sign-in"; gone after adding Access; not reported when Access cannot be read
+- [ ] One finding each for bypassed sign-in and for allowing everyone, with the application and the public names it covers; one more name does not notify again
+- [ ] An application that names a host which is not proxied → "Name Access cannot protect"; only a `*.example.com` application with VPN or mail names that are deliberately not proxied → not reported
+- [ ] All names proxied while a firewall rule lets any source reach the origin → "Cloudflare can be bypassed"; rule limited to the Cloudflare ranges, or any name on that opening not proxied → not reported
+- [ ] Every finding has its explanation in three languages; exports match the page
+
+### Other pages
+
+- [ ] Ask the AI "which services are reachable from outside without sign-in", "when does the certificate of example.com expire" and "what changed in public DNS recently" → the answers match the pages; what cannot be read is said to be unreadable
+- [ ] The "Encryption and certificates" and "DNS changes" tabs: absent on sites without Cloudflare; no sideways overflow at phone width; look once in three languages; the addresses (`?tab=zones`, `?tab=changes`) open the right tab
+- [ ] "From public DNS" when adding on the Domains page: only domains not yet recorded; no reverse zones; the button is not shown to users who may not create domains
+- [ ] "Names on the internet" in IP details, AI triage, and the AI question "which names reach 192.0.2.10 from outside" give the same names
+- [ ] The AI tool list stays below 50,000 characters; the DNS tools return `proxied`
+- [ ] The Kubernetes Ingress name check only looks at internal DNS; the same name on the public DNS is not a mismatch
+- [ ] Global search finds public records and shows their source
+
+### Permissions, transfer, upgrade
+
+- [ ] Ordinary users: DNS records and exposed services follow the existing permissions; settings, test and sync need an administrator; calling the API directly is 403 as well
+- [ ] Accounts without global read: the tunnel, encryption and DNS change APIs all return 403 and the page shows no empty shells
+- [ ] System export / import: the Cloudflare entry moves with its token, Access applications, zone encryption data and DNS change history, and Test connection works on the new machine; an unencrypted export contains no token
+- [ ] Upgrade (1.0.30 → this version): migrations 0262, 0263 and 0264 finish, existing DNS servers and records are unchanged, firewall addresses carry interfaces after the first sync; `alembic downgrade` removes the Cloudflare entry and its token, and upgrading again works
+- [ ] Run the fresh-install and the upgrade containers once each; `doctor` shows no new warnings
+- [ ] Look once in Chinese, English and Japanese: form help, test results, error messages, anomaly category, export headers
+
+### External side of NAT rules (2026-12-24, found when production was connected to Cloudflare; tests/test_nat_external_side.py)
+
+- [ ] OPNsense: a forward whose external and internal ports differ (18006 to 8006, for example): the NAT page shows source port 18006 and destination port 8006
+- [ ] "External address" column on the NAT page: a literal address is shown as is, an interface address as `wanip`, an alias as a clickable alias (e2e/nat-status.spec.ts)
+- [ ] Two public addresses on one interface with the same port forwarded to different hosts: the public names on the IP page and in exposed services belong to the right host and are not marked "possible"
+- [ ] The external port is an alias (21115:21117, for example): names proxied by Cloudflare are not listed for that host; an alias containing 443: they are
+- [ ] Change impact: changing a public address written in NAT rules lists those rules; an address that merely starts the same is not matched
+- [ ] 1:1 NAT: both the external address and the internal host are matched
+- [ ] Upgrade: migration 0266 completes and existing NAT rules are unchanged; the external address is filled in after the next firewall sync; downgrade and upgrade again leave the column clean
+
+### How to create the Cloudflare token (2026-12-24)
+
+- [ ] DNS → New → Cloudflare: six steps, with Zone and Account permissions listed separately; "Open this page" opens the API tokens page of Cloudflare in a new tab (e2e/cloudflare.spec.ts)
+- [ ] Compare with the current Cloudflare screens: buttons and menu names still match; check all three languages
 
 ## 7b4. RustDesk Server (open source): **whenever this integration, the RustDesk agent or the IP detail change**
 
@@ -1910,6 +2347,70 @@ that touches the agent. They prove what jt-ipam does, **not** that a given vendo
   switch's the MAC table, neighbours and interfaces; devices that already had a target only switch credentials; a
   credential limited to another unit lists each skipped device with the reason
 
+## 7b7. Sunshine remote desktop (0265): **Beta; whenever this feature, the gateway install, permissions, the Connections page, the nginx WebSocket settings or background clean-up change**
+
+Automated tests (all must pass):
+
+- [ ] Backend: `tests/test_sunshine_proto.py` (frame checks and test vectors), `test_sunshine_gateway.py`, `test_sunshine_service.py`, `test_sunshine_sessions.py`,
+  `test_sunshine_api.py`, `test_sunshine_console.py`, `test_sunshine_installer.py`
+- [ ] Frontend: `e2e/sunshine-admin.spec.ts` (system settings, pairing, people, IP card, history, phone width) and the player page's own unit and e2e tests
+- [ ] Containers: `scripts/test-fresh-install.sh` and `scripts/test-upgrade.sh` check that the gateway answers, is bound to 127.0.0.1 only and that its secret is root:jtipam 640
+
+Settings and permissions:
+
+- [ ] **Off by default**: no new button on IPs after an upgrade; nobody can connect before it is turned on in System Settings
+- [ ] **T02 pairing**: a wrong PIN, a timeout, a cancel and the right PIN; mistakes have no effect; restarting the backend and the gateway does not need a new pairing; after unpairing nobody can connect; the PIN is not in the audit or the logs
+- [ ] **T03 permissions**: an ordinary account that is not listed, an administrator who is not listed and somebody with RDP/VNC permission cannot connect; a listed person without read access to the subnet does not see the IP;
+  somebody allowed on PC-A cannot use the ticket on PC-B; a ticket is refused the second time and after 30 seconds
+- [ ] **T04 replaced PC**: when another Sunshine PC takes over the IP, connecting is blocked until it is paired again
+- [ ] **T05 competition**: two accounts open the same PC and the second sees it is busy (only managers see by whom); a second tab of the same person takes over and the old tab says why; a full site is explained
+- [ ] **T06 withdrawal**: sign out during use, take the person off the list, turn off this PC, turn off the main switch, end it as a manager from the history (a reason is needed): it stops within 2 seconds and every held key is released
+- [ ] **T11 audit**: start, end, failure, refusal and forced end show who, when, which PC, how long and why; neither audit nor logs contain keystrokes, sent text, tickets or the gateway secret
+
+On real PCs (at least one Windows and one Linux):
+
+- [ ] **T01 path**: with all traffic from the user's computer to the PC blocked it still works; the browser's developer tools only show connections to jt-ipam
+- [ ] **Picture and sound**: 1080p60, 1440p60, 120 fps; H.264, HEVC, AV1; a lower frame rate on a still desktop is normal; 10 minutes of video stay in sync; resizing, full screen and changing the resolution
+- [ ] **T07 keyboard and mouse**: accurate in all four corners; dragging, wheel, right button; holding Ctrl while switching tabs leaves no stuck key; special keys; sending non-ASCII text; the UAC screen on Windows
+- [ ] **Game mouse**: enter and leave (Ctrl+Alt+Shift+M), turn the view continuously, Esc both in a window and in full screen
+- [ ] **Send text**: send ASCII, Chinese, emoji and several lines 4 times each and compare every character. Windows uses the default way;
+  Linux defaults to "Send letters, digits and symbols as key presses" and shows the reminder to check. One wrong character now and then is
+  acceptable on Linux (a limit of the host's virtual keyboard), extra line breaks or missing passages are not; no key stays down after cancelling
+- [ ] **Pair again right after cancelling**: the second PIN works at once and the PC keeps no old request (also after a timeout or a backend restart)
+- [ ] **Automatic quality**: a busy computer on a good connection does not reconnect over and over; at most 2 automatic reductions, and none after one that did not help
+- [ ] **Gamepads**: press a button first after connecting; every button, the travel of both triggers, both sticks, the d-pad; vibration; swapping A/B and X/Y; two at once; unplug and reconnect while playing;
+  sticks return to centre when the browser loses focus; the PC recognises them (ViGEmBus on Windows, /dev/uinput on Linux)
+- [ ] **Phones and tablets**: touch, on-screen keyboard, portrait and landscape, a Bluetooth gamepad
+- [ ] **Slow line**: limit it below the chosen quality; the quality comes down by itself and the delay does not keep growing; it recovers with the network
+
+Disconnecting, restoring and faults:
+
+- [ ] **T08 faults**: close the tab, unplug the network, sleep and wake, stop Sunshine on the PC, restart the gateway, restart the backend: the audit gives the right reason, reconnecting works and the game is kept as set
+- [ ] **Keep time**: resume the same game within the time; after it jt-ipam ends it; opening another application ends the kept one first
+- [ ] **Idle and maximum time**: a warning appears first; using only the gamepad counts as activity
+- [ ] **Local pointer**: shown by default (also in browsers with saved preferences); once turned off it stays off after a reload; with a static desktop the added transfer delay does not jump to 33 ms
+- [ ] **Enable switch**: on the IP edit page it looks and works like the SSH, RDP and VNC switches (takes effect with that page's Save); turning it off ends the button on the IP page but keeps pairing, applications and people
+- [ ] **Connection history**: every column sorts from its header (also across pages); the audit entry of the end holds the duration; an IP change assessment that readdresses this PC lists that Sunshine must be paired again
+- [ ] **T12 virtual monitor**: connect to an application with a virtual monitor, then leave for now, end and close the program, close the tab, unplug the network, sign out and stop the gateway; every case ends with the original display layout
+- [ ] **Failed restore**: shut the PC down so that ending fails; administrators are told once and it is tried again when the PC is back
+- [ ] **T13 leave others alone**: while another device uses the PC with native Moonlight, jt-ipam shows it as busy and the clean-up does not touch it
+- [ ] **Automatic setup of a Linux PC** (`tests/test_sunshine_pc_setup.py`, plus a real KDE PC): copy the command from "Linux PC: automatic
+  setup" in "Sunshine settings" and run it on the PC; every line is ok or done. A second run does not restart Sunshine; `--check` changes
+  nothing and `--undo` restores. Then restart Sunshine at least 10 times **with nobody touching the PC**: it must accept connections again
+  within 2 minutes every time
+- [ ] **Sound returns to the PC after a Sunshine connection** (`tests/test_sunshine_pc_setup.py`, plus a real KDE PC): connect with the screen
+  of the PC off, turn it on, disconnect; within about 15 seconds the default output is the PC's own device again. During a connection
+  the sound stays with the remote side, and `systemctl --user restart` of Sunshine during a connection does not leave the PC silent
+- [ ] **PC on, Sunshine not running**: check, pairing and connecting all say "answers, but Sunshine is not running" and open the Linux setup
+  command; with the PC off they say it cannot be reached
+- [ ] **T14 headless boot**: cold boot without a monitor, connect, and note whether there is a picture
+
+Deployment and capacity:
+
+- [ ] **T09 capacity**: 10 minutes with one connection and with the maximum; note CPU, memory and network of the gateway and the backend; one more is refused; other pages and consoles stay usable
+- [ ] **T10 regression**: new install, upgrade, offline with `--sunshine-tarball`, failed download (warning only), SSH/RDP/VNC/RustDesk still work when it is off; `doctor` lists the gateway; uninstall removes it
+- [ ] **Texts**: INSTALL, troubleshooting, the API manual and the screens use the same names; Chinese, English and Japanese, dark and light, phone width
+
 ## 7c. Integration sync resilience: **applies to every integration, not just the one you changed**
 
 Real devices are partially readable. A firewall answering "9 of 10 endpoints OK" is the
@@ -1965,6 +2466,13 @@ NAT and address objects from syncing at all, while the UI showed a single error 
   shows "N d ago" on the tag; a name whose short form differs from the one in use (NetBIOS vs DNS) is yellow and the
   tooltip says so, while case or FQDN-vs-short differences are not flagged; the IP investigation lists reporters
   too; a new hostname source must be added to `ORIGIN_MODELS` (guard test)
+- [ ] **A reverse DNS name that does not match says why** (`tests/test_reverse_dns_explain.py`,
+  `e2e/hostname-reverse-dns.spec.ts`): the scan agent's name is labelled "Reverse DNS (scan agent)"; when it differs
+  from the name in use, the line below the tags and the IP investigation name the PTR record, the DNS server, and
+  whether the forward record is missing or points elsewhere; when DNS is already corrected but not looked up again, it
+  says "now points to". No conclusion when both names are right, the domain is not integrated, or it is a subdomain,
+  wildcard, CNAME, empty forward zone or public DNS; IPs set to ignore PTR are not flagged; without global read access
+  the name is visible but the DNS server and record are not
 - [ ] **Several MACs for one IP do not flip** (`test_several_devices_disagreeing_on_a_mac_decide_once_per_sync`,
   `test_mac_run_decides_once_whatever_the_report_order`, `test_two_macs_for_one_ip_in_a_batch_do_not_flip`): three LibreNMS
   devices report A and one reports B -> A, and three rounds log nothing more; a tie that includes the current MAC changes
@@ -2067,9 +2575,15 @@ probes on request inside a customer network. The feature is only as safe as its 
     the name linking to this page; there is **no** update button on Version info
   - the optional dependencies also list **oui** (last update date; an empty OUI table shows "missing" in red and joins
     the warning) and **geoip** (without a MaxMind account it shows "not configured" and is not in the warning; a local
-    database shows the file date, an account alone shows web service); the names link to the OUI page and System settings
+    database shows the file date, an account without a downloaded database still shows "not configured"); the names link to the OUI page and System settings
   - a failed update (GitHub unreachable) leaves the installed release alone and shows the error on the Recog page;
     the system diagnostics warn after three weeks without a successful check
+- [ ] **GeoIP lookups stay on the server** (`tests/test_geoip_local_only.py`; user 2026-12-23: never ask the MaxMind web service)
+  - account entered but no database downloaded: Tools → GeoIP says to download it under Admin → System Settings, the AI tool
+    returns `no_local_db`, and there is no connection to MaxMind at all (`geolite.info` is gone from the backend)
+  - after "Update now": the lookup answers from the local file; a private address says the database has nothing on it
+  - only the paid GeoIP2-ISP database selected: the ASN still comes from that file
+  - the version page counts GeoIP as present only when a database file exists
 - [ ] Printers do not print anything when probed (`tests/test_agent_printer_safe.py`): banner is limited with
   `--script-args banner.ports=...` to FTP/SSH/Telnet/SMTP/POP3/IMAP ports in both the periodic OS detection and
   the IP probe, and nothing passes `--allports`. On a real nmap: a listener on 127.0.0.1:9100 that logs what it
@@ -2130,6 +2644,34 @@ What this section tests is the thing the chain itself cannot catch. Verifying th
   round (the change log must not fill up)
 - [ ] **Addresses not monitored**: asking with a subnet scope answers only for those subnets; an empty scope
   returns empty rather than falling back to global
+
+## 7f-2. Checkmk integration: **whenever the Checkmk sync or the not-monitored list changes**
+
+- [ ] **Both versions on real targets**: `bash scripts/checkmk-test-target/run.sh` starts 2.4 and 2.5; run `tests/test_checkmk_real.py` with the line it prints (a guest automation user sees all 5 hosts, the `0.0.0.0` placeholder is not an address, a wrong secret gives `cmk_auth`, a wrong site `cmk_no_site`)
+- [ ] **URL forms**: `https://host/site`, the whole browser address and a full `api/1.0` / `api/v1` all work; a host without a site is refused on save (`cmk_need_site`)
+- [ ] **Write-only secret**: responses carry only `has_api_secret`; an empty secret on edit keeps the old one
+- [ ] **Existing addresses only**, and no wrong match in overlapping ranges when a scope is set
+- [ ] **Liveness evidence**: only UP stamps `last_seen_checkmk`, with Checkmk's last check time; DOWN, not checked yet and active checks off never do (`tests/test_checkmk.py`)
+- [ ] **Screen** (`E2E_CHECKMK_URL=… e2e/checkmk.spec.ts`): create, test connection (version, site, host count), sync, host list (state, folder, several addresses), addresses not monitored, delete
+
+## 7f-3. Kubernetes integration: **whenever the Kubernetes sync, pools or clashes change**
+
+- [ ] **Two real clusters**: `bash scripts/k8s-test-target/run.sh` starts k3s (MetalLB, bundled Traefik) and kind (upstream Cilium, Gateway API, Calico, Whereabouts and OpenShift Route CRDs); run `tests/test_k8s_real.py` with the line it prints (the read-only account reads nodes, Services, pools and names; every write is 403; a wrong token gives `k8s_auth`, a wrong CA `k8s_tls_failed`; Traefik writes the MetalLB address into the Ingress)
+- [ ] **First-version read-only account**: with the phase-1 ClusterRole (`readonly-phase1.yaml` in the test target) the sync still runs, the newer resources are listed as missing permissions (`resource.group`) and the cluster page shows them, but resources the cluster does not have are not (RBAC answers 403 for them too, so discovery decides); applying the current manifest clears the notice
+- [ ] **Read-only account**: `deploy/k8s/jt-ipam-readonly.yaml` has get / list only, and the integration page hands out the same file
+- [ ] **kubeconfig**: token and client certificate work; exec / auth-provider, local file references and missing credentials give clear error codes
+- [ ] **Matching and liveness**: nodes only mark existing IPs and only Ready stamps `last_seen_k8s`; providerID links existing VMs (`tests/test_k8s.py`)
+- [ ] **Address pools**: pools inside a subnet become Reserved address ranges; the DHCP auto-range reconciliation leaves them alone; they go away when the pool does or the option is turned off
+- [ ] **Clashes**: unregistered, inside DHCP, pools containing addresses in use, overlapping non-routable cluster networks and names that point elsewhere in IPAM DNS all appear under the anomaly category "Kubernetes address clashes"
+- [ ] **Domain names**: Ingress (rules and tls hosts), Gateway listeners, HTTPRoute / GRPCRoute through their parent Gateway, OpenShift Route through `openshift-ingress/router-<name>`; wildcards are kept but not checked against DNS; the IPAM DNS column says match / points elsewhere / no record (CNAMEs followed); exact names appear in the FQDN view of exposed services
+- [ ] **Calico and Whereabouts**: Calico Workload pools become Pod networks (routable only without NAT and encapsulation), LoadBalancer pools become address pools; Whereabouts pools become address ranges and their allocations become Pod addresses (offset from the address written in `range`)
+- [ ] **Clashes between clusters**: the same address in two clusters, overlapping pools, overlapping routable Pod networks show up on both clusters' Clashes tab (detail names the other side) and once in anomaly detection; node addresses inside an IPAM subnet without a record are `node_unregistered`
+- [ ] **Broken optional resource**: an optional resource that answers 5xx (a CRD whose conversion webhook is gone) is skipped, written to the cluster's last error and listed in `optional_errors`; nodes and the rest still sync
+- [ ] **Egress IPs and Multus**: OVN-Kubernetes EgressIP (all spec addresses, node from status), Cilium egress gateway (egressGateway and egressGateways; interface-only policies have no address), Antrea Egress and ExternalIPPool (v1beta2 first, v1beta1 as fallback; use LoadBalancer / Egress); Multus host-local ranges become pools, static addresses become Pod addresses, Whereabouts and broken configs are skipped; an API address that is an IP becomes an `apiserver` row (a host name is not resolved) and gives `virt.k8s_apiserver` (high) in IP change assessment
+- [ ] **Routable Pod networks**: a routable Pod network (Calico, or the cluster switch) is not a clash and shows its overlapping subnets; an IP inside it shows the note on the IP detail card
+- [ ] **IP change assessment**: an address with Ingress / Gateway / Route names gives one `virt.k8s_hostname` finding per cluster listing the names (`tests/test_change_impact_k8s.py`)
+- [ ] **AI**: `list_k8s` by cluster, ip, host and subnet_cidr; `get_ip_detail` carries `kubernetes`; global read only, like the REST views
+- [ ] **Screen** (`E2E_K8S_DIR=… e2e/k8s.spec.ts`): add by token and by kubeconfig, per-item test connection (including the phase-2 rows), tabs after sync (Domain names, pool use, routable column), read-only account download, the routable switch, delete
 
 ## 7g. Evidence contract: **whenever a source is added or changed**
 
@@ -2308,7 +2850,372 @@ happy path of "an upload succeeded" is not enough.
   bug being fixed, easy to read as "still broken" rather than "newly broken". Neither type
   checking nor unit tests can see this.
 
+## 7n. Device groups (stack / HA / cluster): **whenever device groups, IP device links, the rack diagram, topology, change impact or anomaly detection change**
+
+> A customer had two N2048P switches in one stack: there was no way to mark them as one unit, and the
+> stack management IP could only belong to one of them. A group keeps each member as its own device
+> (rack position, ports, serial) and puts the shared IPs on the group, attached to the representative.
+
+- [ ] **Create** (Devices → Groups tab, admin only): name, type (stack / HA active-passive / HA active-active /
+  cluster), members with role and order, representative, shared IPs. A device already in another group is
+  409 with its name; an unknown role or type is 422; non-admins see the list but no create / edit / delete
+  (`tests/test_device_groups.py`, `e2e/device-groups.spec.ts`)
+- [ ] **Shared IP stays on the representative**: the IP's device field shows the representative and is locked in
+  the IP form ("This IP is shared by a group"); setting another device from the IP form, the device form or a
+  device import is refused with 409 `ip_owned_by_group`; a sync or job that writes the device anyway is put
+  back on the representative. Changing the representative moves every shared IP with it; deleting the group
+  leaves the IPs on the last representative
+- [ ] **IP form "Share with group"** (admin): picking a group moves the IP to its representative; clearing it
+  keeps the device. The IP detail shows "Shared by group "X"", the IP lists show "Group shared" next to the device
+- [ ] **Rack diagram**: members in the same rack get one bracket in the group colour with "name here/total";
+  clicking it lists the members (role, order), "N more in rack B" (clicking switches to that rack), "not in any
+  rack" and "on the other side"; hovering highlights the members. SVG / PNG / draw.io export and the public
+  embedded SVG draw the same bracket; a rack without groups exports byte-for-byte as before
+- [ ] **Help** button next to Create (everyone sees it): explains what a group is, when to use each type, the fields, where groups show and the rules
+- [ ] **Member picker / device search**: typing an IP or FQDN finds the device (Devices page too, including a non-primary IP and `/devices?q=<ip>`); an IP you cannot see does not reveal its device; when nothing matches, the picker says members must be devices and a host only under virtualization / IP addresses has to be added first (nothing is created automatically). Switching the type to HA active / passive makes the first member "Primary" and the others "Standby"
+- [ ] **Group labels and other-side hints share a column** (`e2e/device-groups.spec.ts`): with a rear device between two group members, "Rear ×1" stays put and the group label moves to a free spot inside its bracket; they do not overlap, share a left edge, and the hint stays within the bracket width of the rack
+- [ ] **Device list / detail**: the Group column (name, role, order) opens the Groups tab; the detail page has a
+  "Device group" card with the other members, rack positions and the shared IPs
+- [ ] **Topology**: members are joined by an orange line labelled with the group name (legend "Device groups");
+  the layout is unchanged
+- [ ] **Change impact**: maintaining one member does not report the shared IP as affected; maintaining all members does
+- [ ] **Anomaly detection**: a shared IP moving between members' MACs is not MAC flapping and not a stale device link; moving to a MAC outside the group still is
+- [ ] **System transfer**: groups, members and shared IPs come back after export / import (replace and merge)
+- [ ] **AI**: get_device returns the group (members, role, shared IPs), get_ip_detail returns `device_group`
+
+## 7o. Device model library, finding and reserving rack space (0269): **when models, device editing, the rack diagram or U checks change**
+
+Automated: `tests/test_device_library.py`, `test_device_models.py`, `test_rack_space.py`; browser `e2e/rack-models-space.spec.ts`, `e2e/library-browse.spec.ts`, `e2e/rack-faceplates.spec.ts` (creates its own data), drawings `src/faceplate/__tests__/faceplate.test.ts` (seed the data first).
+
+- [ ] After a fresh install and after an upgrade, Devices → Models has over 18,000 models without Internet access, and the system diagnosis has no warning
+- [ ] Run `python -m app.cli.device_library update` against GitHub for real: the second run answers "up_to_date"; delete or damage two or three rows and run it again, and only those are fetched
+- [ ] GitHub answers 403 (60 requests an hour): the reason is printed, the data stays, and the timer tries again an hour later
+- [ ] Offline: `export` on another host, `update --file` here; damaged or unrelated files are refused and the data stays
+- [ ] Add a device with a model: make, model and U height are filled in; with the box ticked an admin gets all ports and power supplies, and no name contains braces
+- [ ] Non-admin with a model: no option to add ports, and saving works
+- [ ] Find models for existing devices: exact matches ticked, similar ones not; virtual machines (Standard PC and the like) are not listed; U heights already entered do not change
+- [ ] A model with an edited specification is marked Custom and keeps it after a library update; "Restore library values" brings it back
+- [ ] "Add from library" lists models as soon as it opens; maker, height and text filters combine; models ticked earlier stay ticked when the filter changes; models already added cannot be ticked
+- [ ] The model field when editing a device, finding space and reserving: options appear without typing and more load on scrolling; a model chosen with "Browse" is filled in
+- [ ] Device drawings: realistic, line drawing and hidden all work, are readable in dark and light, and do not cover the name; the choice survives a reload
+- [ ] Rack ears cover the holes on both sides; turning off "Rack ears" in the device editor leaves only the chassis within the opening; devices on shelves have no such option
+- [ ] Rear view: full-depth devices show their rear panel without ears; if another device is mounted at the rear of the same units, that one is shown instead of overlapping
+- [ ] Drawings of devices taller than 1U are fully visible; the lower half is not covered by the background colour
+- [ ] After changing `models.txt` or the library, `locate.test.ts` still passes: every physical port, power inlet and outlet of a drawn model has a socket (used to attach cables in the physical connection diagram)
+- [ ] After changing the shape rules (`device_shape.py`) or the conversion: raise `FORMAT_VERSION` and rebuild the bundled file; after an upgrade existing sites get the shapes and slots by themselves, and models with edited specifications stay as they are
+- [ ] Outline rules that decide by name alone (`_FIRST`) changed: no need to rebuild the bundled file, installed sites are corrected on upgrade (ensure_bundled knows the fingerprint of the rules); IndigoVision BX400 is a dome camera, IE300-12GP a DIN rail device, BX924 S4 a blade module
+- [ ] Models we add ourselves (`device_models_extra.txt`): every group names its source; they are still there after a weekly update and after an offline import; when the community data gains the same model, that one is used; the Models tab says how many were added
+- [ ] Check one camera, access point, desktop device, NAS, vertical PDU, DIN rail device and chassis: each is recognisable in both the realistic and the line style
+- [ ] "Detect" on the device form: a device with hardware details from LibreNMS, OCS or SNMP gets the right model; a virtual machine is told that nothing matches; without integration data and without a make and model it says what to do
+- [ ] When the members of a device group are full depth and have drawings, the rear view also shows the group bracket and label with the same count as the front; with drawings hidden, the rear shows neither these devices nor the bracket
+- [ ] "Hide names" on the rack diagram removes only the labels on device drawings; the choice survives a reload; the toolbar of a whole room has the same button
+- [ ] Rack colours: with gray, white or black on standard and industrial cabinets, the page (light and dark), the SVG / PNG / draw.io exports and the embedded diagram all change; racks without a choice look as before; shelves do not offer gray
+- [ ] Browsing the library: the list of makers and the list of models are clearly separated; "Front" and "Rear" line up to the left of the drawings
+- [ ] PowerStore, Everpure, QSAN and ThinkSystem DE can be found; chassis of different heights in one series (2U12, 2U24, 4U60) have different drawings
+- [ ] Drawings show the number of drive bays in the specification: 25 on a Dell PowerStore 500T, two rows with 48 in total on a NetApp AFF A800, 12 on the front of a QNAP TS-h1887XU-RP; models with top-loading drawers (PowerVault ME484) show only vents (`faceplate.test.ts`)
+- [ ] Drawings match the specification: network ports and PCIe slots of servers (Dell R650, R740, R750), an empty uplink slot on Catalyst 9300, four fans on Nexus 93180YC-EX, terminal blocks on DC models (Juniper EX3400-24T-DC), and no double Juniper ports (`faceplate.test.ts`)
+- [ ] Automatic layouts: 48 SFP and 8 QSFP on Extreme FabricEngine-7520-48Y-8C, two DC jacks and no fans on the rear of a FortiGate 80F, 24 bays on ASUS RS720-E11-RS24U, network ports of Hikvision DS-7732 on the rear, and punch-down blocks on the rear of copper patch panels (`locate.test.ts`)
+- [ ] When the front and the rear of a patch panel use the same port name, the two positions are kept apart (`locate.test.ts`)
+- [ ] In the rack, FortiGate 70G, EdgeRouter X and Cisco IE-4000 are drawn narrow and centred, without rack ears, no taller than their rack units; Cisco IE-4010 and MikroTik RB2011UiAS-RM stay full width (`faceplate.test.ts`, `test_device_library.py`)
+- [ ] The front of FortiGate 70G and 80F shows only the name and LEDs, with ports and power on the rear; FortiGate 90G has its ports on the front. Cisco ISR2911 has ports and module slots on the rear and the power inlet on the front; ISR4321 has both on the rear (`faceplate.test.ts`)
+- [ ] Large chassis show the power supplies on the documented side: Juniper MX960 and Cisco ASR1006 on the rear, Cisco Nexus 9508 and Catalyst 9410R on the front, Aruba 6405 with four inlets on the rear (`faceplate.test.ts`)
+- [ ] Avocent ACS, Raritan Dominion and Lantronix SLC show their ports on the rear; Opengear CM8100 and IM4200 on the front (`faceplate.test.ts`)
+- [ ] Riverbed CX3070, Luna T7, ATEN KN4116VA, Digi CM, Netgate 8200 and Cisco 1721 show their ports on the rear; Riverbed CX570, Tripp Lite B096 and Yeastar P550 on the front; Lantronix EMG8500 has Ethernet and SFP on the rear and the serial ports on the front (`faceplate.test.ts`)
+- [ ] Juniper EX4400-48T, Cisco Nexus 3048 and Arista 7280SR-48C6 show management and console on the rear, Arista 7280SE-72 and Extreme 5420M on the front; the Aruba 2930M module slot is on the rear, the EX4400 slot next to the ports (`faceplate.test.ts`)
+- [ ] Tripp-Lite PDU1215 shows one outlet on the front and twelve on the rear; no model draws a port on the other side than its name states (`locate.test.ts`)
+- [ ] Juniper QFX5130-48C has the management and console ports on the rear, EX2300-48MP on the front, and QFX5220-32CD shows six fan modules (`faceplate.test.ts`)
+- [ ] Extreme 5420F-48P-4XE shows three fans, one power inlet and one power module (`faceplate.test.ts`)
+- [ ] Palo Alto PA-415 has the power inlets on the front and PA-440 on the rear (`faceplate.test.ts`)
+- [ ] Allied Telesis x530-52GPXm shows two power inlets without power modules, and x950-28XSQ two modules at the left of six fans (`faceplate.test.ts`)
+- [ ] FortiGate 120G shows a power inlet at each end of the rear, 1200D two power supplies at the left bottom, 140E-POE the redundant power connector next to the inlet (`faceplate.test.ts`)
+- [ ] FortiSwitch 224E shows the console port and two inlets on the rear, FortiWeb 4000F two drive bays on the front (`faceplate.test.ts`)
+- [ ] NetApp AFF A250 shows two stacked controllers on the rear, AFF A70 four vertical slots at each side, DS460C fans at both sides and power supplies in the middle (`faceplate.test.ts`)
+- [ ] HPE ProLiant DL380p Gen8 shows its two power supplies one above the other at the right, DL180 G6 at the left with 12 drive bays on the front (`faceplate.test.ts`)
+- [ ] Dell PowerEdge R550 shows both power supplies side by side at the right, R750 and R6715 one at each end; Fujitsu RX2530 M6 and Cisco UCS C220 M3 show them at the left (`faceplate.test.ts`)
+- [ ] Dell PowerVault MD3260 shows fans at both sides, ME4084 five fans between the controllers and the power supplies, IBM FlashSystem 7300 a power supply at each side (`faceplate.test.ts`)
+- [ ] Nexus 9336C-SE1 shows six fan modules and Celestica D4040 five (`faceplate.test.ts`)
+- [ ] Meraki MS210-24 and ProCurve 2824 show one AC inlet and a redundant power connector; on Opengear OM2248 the front USB ports and USB A to H are found on the right side (`faceplate.test.ts`, `locate.test.ts`)
+- [ ] Arista 7160-48YC6 and Nokia 7220 IXR-D3L have one power supply at each end of the rear; Dell N3248TE has management and console on the front and two stacking ports on the rear; Juniper SRX300 is a desktop device with a DC jack; FortiAnalyzer 3100G shows 16 drives (`faceplate.test.ts`)
+- [ ] Desktop devices (TP-Link TL-SG108, Zyxel ATP200, Palo Alto PA-415) have the case colour of the real device, with the ports and the power inlet of the rear in the right place
+- [ ] After the upgrade the Citrix SDX-14000 is 2U, the Inelt SPI-UPS-33-010 0U, the MikroTik RB1200 1U, and the console of the Infoblox TE-1410 a DB9 (`test_device_library.py`)
+- [ ] The drawing of a vertical power strip (Raritan PX3-5516, APC AP8858) shows every outlet with C13 and C19 told apart, and stays readable and inside the model window (`library-kinds.spec.ts`)
+- [ ] Outlets named in a drawing are found by name; both supplies of a Siemens SCALANCE XB216 sit on its one terminal block (`locate.test.ts`)
+- [ ] DIN rail devices (Moxa EDS-G308, PLANET IGS-5225), a blade (Dell PowerEdge M640) and a mainboard (Supermicro X12SCA-5F) show a drawing
+- [ ] A fibre enclosure without a hand-written drawing shows the slots of its specification (`faceplate.test.ts`)
+- [ ] Front bezel: with no setting, the rack diagram draws the bezel of a FlashArray//X70 R5 and not that of an R760; it appears on the R760 after choosing "Fitted" in the device form; models without a bezel have no "Front bezel" field (`test_rack_ears.py`, `faceplate.test.ts`)
+- [ ] Front bezel: "Open bezels" in the toolbar shows all drives, and the choice is kept after a reload; pointing at one device switches only that one; the rear view does not change
+- [ ] Bezel and drive layout: on the models page open the large view of a Dell R740; the drives behind the hexagons of "Front (bezel)" match the front below. Choose 16 × 2.5" at the top: front and bezel both change to upright 2.5" bays (`faceplate.test.ts`, `library-thumbs.spec.ts`)
+- [ ] Planned power: the models page shows numbers in the "Planned power" column; the form says whether the value is stated by the maker or estimated; your own number is not overwritten by library updates (`test_device_library.py`)
+- [ ] Planned power on devices: the maker's figure is copied to the device, an estimate is not, and an existing planned power is left alone
+- [ ] Expansion slots: every slot can be clicked next to the drawing; slots without a position are listed in a row below it and open the card picker as well
+- [ ] Enter `javascript:alert(1)` as the remote management address: the message says what can be entered (three languages)
+- [ ] After an upgrade `devices.front_bezel` is empty and the rack diagram follows the model default (migration 0275)
+- [ ] Each maker has one spelling in the library (GL.iNet, ASRock Rack, DrayTek); a library imported before the upgrade is merged too (`test_device_library.py`)
+- [ ] Series drawings: models of one series with different port counts (Catalyst 2960X with 24 and 48 ports) look the same and each has the right number of ports; ports that the template does not mention are still drawn (`faceplate.test.ts`)
+- [ ] Rack devices whose specification lists no power supply show one power inlet on the rear, patch panels do not (`faceplate.test.ts`)
+- [ ] The maker pane of the library browser has only a background, no line on one side
+- [ ] Two power supplies on the rear of a Synology RS822RP+ and a Huawei S5735; 24 bays on the front and 12 on the rear of a Supermicro 847BE1C4 (`locate.test.ts`)
+- [ ] After an upgrade LANCOM LN-1700 and Extreme AP4020 are 0U and drawn as wireless access points (`test_device_library.py`)
+- [ ] Library corrections: RX1217 is 2U and RS822+ has four 1000base-t ports; a correction is not applied when the hash of the upstream file differs (`test_device_library.py`)
+- [ ] Library corrections: Catalyst 3850-24S shows 24 SFP ports and one module slot on the right; Yamaha SWX2110-16G has 16 ports
+- [ ] Outlets follow their type: eight C13 and one C19 on APC AP4423, ten NEMA outlets on AP4450A, round Schuko outlets on European strips; `locate` still finds every outlet
+- [ ] Multi-node models (Dell C6400) show four nodes on the rear and 24 bays on the front; the blades of FX2 stay on the front; QXS-424 has 24 bays on the front and two controllers on the rear
+- [ ] `locateDrives`: bay 1 is below bay 0 on Dell R540, bay 2 is right of bay 1 on Synology RS2421+, bay 1 is above bay 0 on Supermicro; the rear bays of R740xd are 24 to 27 (`locate.test.ts`)
+- [ ] A tape library (StoreEver MSL2024) has no disk bays on the front and two tape drives on the rear; ML350 Gen10 shows eight upright slots; the ports of Extreme VSP-7254XSQ and A10 Thunder 4440 are on the front
+- [ ] Industrial chassis: RACK-305G can be found in the library and shows three 5.25-inch bays and one 3.5-inch bay on the front and 15 upright slots on the rear; ACP-4360 has exactly six trays; IPC847E shows its network ports on the rear
+- [ ] Models seen from one side only: the other side has the remaining ports and the power inlet, and nothing is drawn twice (all ports of the SonicWall TZ470 are on the rear); both power inlets of the MikroTik CCR1016-12S-1S+ have a place (`locate.test.ts`)
+- [ ] Large chassis: line card slots, fan trays and power supplies of Catalyst 9410R, 6509-E and Nexus 9508 are where they are on the real device, and keep their shape in a 42U rack
+- [ ] Rear of the Arista DCS-7060DX5-32-F has red fan frames and the -R model blue ones; the whole rear of the Extreme 4220 is purple (`faceplate.test.ts`)
+- [ ] The library update asks GitHub only for the list of the model folder; when that list is cut off it asks maker by maker, skips makers that did not change, and leaves the rest for the next run with the data unchanged (`test_device_library.py`)
+- [ ] Library correction: the Catalyst 4503 is 7U
+- [ ] Automatic check of library updates (`test_device_library_review.py`): an update that turns the height into 0U, loses all ports or changes the weight many times over is not taken and the installed data stays; 1U to 2U and a few more ports are taken; nothing undoes our corrections
+- [ ] Second update source (`test_device_library_own.py`): when the jt-ipam list on GitHub is newer, new models appear without an upgrade; when it is older, incomplete or cannot be downloaded, the installed one stays; when one source fails, the other is still updated
+- [ ] After changing `device_models_extra.txt`, run `python -m app.cli.device_library stamp`; a test fails when the revision line was not renewed
+- [ ] With updates turned off, `python -m app.cli.device_library update` prints "disabled" without an error
+- [ ] The Models page links both sources with the date of their data and states "All realistic and line drawings are original work of the jt-ipam project." (`e2e/library-thumbs.spec.ts`)
+- [ ] Clicking a drawing on the Models page or in the library enlarges it with front and rear; a model with an uploaded picture shows that picture; nothing overflows at phone width (`e2e/library-thumbs.spec.ts`)
+- [ ] Pages of devices linked to a model (switch, firewall, server, UPS) show the front and rear drawing; without expansion slots only the drawing; nothing when device drawings are turned off (`e2e/device-drive-layout.spec.ts`)
+- [ ] Drive bays: choosing 12 × 3.5 in for a Dell R750 on the device page changes the drawing at once, stays after a reload and shows in the rack diagram; the edit window offers the same choices; another model goes back to its default; only administrators can change it (`test_rack_ears.py`, `layouts.test.ts`, `e2e/device-drive-layout.spec.ts`)
+- [ ] Remote management address: an IP address, host name, URL with a port and IPv6 can be saved and open in a new tab from the device page; `javascript:`, `ftp://` and URLs with credentials are refused; clearing it removes the link (`test_device_mgmt_link.py`, `e2e/device-mgmt-link.spec.ts`)
+- [ ] Remote management found automatically: IPs named `<device>-idrac`, `idrac-<service tag>` or `ILO<serial>`, or with the MAC address of the iLO port, are listed; those of other devices and of networks the user cannot see are not; one equal to the entered address is not listed twice (`test_device_mgmt_link.py`)
+- [ ] The remote management address can be imported and exported, the AI tool get_device returns it, and the IP change assessment lists devices that hold the old address (`test_device_mgmt_link.py`, `test_device_import.py`)
+- [ ] Room view (one card) and dashboard: the name is centred over the rack body, also with group labels, rear labels, another zoom and a long name (`e2e/rack-room-align.spec.ts`)
+- [ ] The rack thumbnail at the top right of a device page is complete, without a scroll bar, for an 80 cm rack, a 42U rack and shelving (`e2e/device-drive-layout.spec.ts`)
+- [ ] In the library browser type a maker on the left, choose it, then clear the text: the list returns to all makers (`e2e/library-thumbs.spec.ts`)
+- [ ] Tall devices (VigorAP 903, a desktop NAS, Vigor2926ac) show front and rear side by side at one scale in the large view; rack devices one below the
+  other; narrow screens wrap (`e2e/library-thumbs.spec.ts`)
+- [ ] Models with power inlets do not show "-" as power; check the CASwell CAR-6011 and Dell MD3200, and that a device with the model gets its power ports
+  (`test_device_library.py`)
+- [ ] Clicking the device count on the Models page opens the device list with only that model and the same number, with a tag naming the model; closing the tag shows all devices again; only devices the user can see are listed (`test_device_lifecycle.py`, `e2e/library-thumbs.spec.ts`)
+- [ ] Switching between list and thumbnails in the library keeps the ticked models, paging and filters work, and the choice is remembered (`e2e/library-thumbs.spec.ts`)
+- [ ] Drawings with measured positions: coordinates are not mistaken for macro names, and models with slots or fans in their specification are drawn as written (`faceplate.test.ts`)
+- [ ] Held updates are not downloaded again every week and a moved file does not remove the model; they are checked again when the library or the rules change; a mass removal is not followed
+- [ ] The Models page shows the number of held updates and lists model, type and reason (Chinese, English, Japanese); nothing is shown when there are none
+- [ ] The bundled library passes the single-entry checks; after changing a limit, run a real GitHub update and look at what is held
+- [ ] Library corrections: the ASA 5585-X is 2U and the IE-4010 1U; the Meraki MS130-12X has 12 RJ-45 ports; the HPE 1920S-48G has 48 RJ-45 and 4 SFP; the uplinks of the Juniper QFX3500 are 40G; the HPE external LTO drive cannot take a rack unit
+- [ ] 48-port switches (Extreme 5320-48P-8XE, Meraki MS390-48P, UniFi Switch 48 Gen1) show sockets of the same size as other models, not squeezed to a line
+- [ ] Low desktop devices (Ubiquiti ER-X, Netgear GS108, MikroTik hEX S) show square RJ-45 sockets, not flat ones, both in the library and in a rack
+- [ ] Fibre panels: ghipsystems GS5108-1471-E shows eight blue couplers under coloured wavelength labels, NETWORK left and EXTENSION right; the ADVA F7/48CSM shows 2 x 24 blue couplers
+- [ ] Library corrections: Check Point QLS250 and Certa C400R are 2U; the APC BN450M is a desktop unit with six outlets; Aten PE6108 and PE8108 have a C20 inlet; LAN 3 of the Buffalo TS5420 is the 10GbE port
+- [ ] The notice about device drawings (our own, not manufacturer images) is in the library window, the model editor and the version page, and in the README, the installation guide and the website
+- [ ] Removable power supplies: add a device and choose the Dell PowerEdge R740; it shows 2 power supplies and the "Power ports" number. By default PSU-1 and PSU-2 are created, 1 creates only the first and 0 none; applying again does not make it four (`test_device_models.py`, `e2e/power-slots.spec.ts`)
+- [ ] A model that lists its power supplies (R640) follows the list and has no "Power ports" number; an account that is not an administrator does not see the number
+- [ ] Editing the R740 model: the power field is empty and the note below says that 2 power supply slots are used; the model list shows 2 power supplies, and sorting the library by power matches the numbers shown
+- [ ] After the upgrade (0276) the Models page shows the number of expansion cards and power modules (over two thousand) without network access; empty `module_library` by hand and run `device_library update --bundled` to get them back
+- [ ] A model with an edited specification keeps its ports and power supplies after the upgrade and only gets the slots; a PATCH from an old page that sends only ports does not clear the slots (`test_device_library.py`, `test_device_models.py`)
+- [ ] Online update: only changed cards are downloaded; when the list of cards is missing or cut off, models are still updated and the installed cards stay (`test_device_library.py`)
+- [ ] Offline: a file from the previous version (format 2) is accepted, its slots get a key and a kind, and the installed cards stay; after an export and import with this version the number of cards is the same
+- [ ] Drawings do not change with the upgrade: slots stored as names and slots with details are drawn the same (`locate.test.ts`)
+- [ ] An uploaded picture takes precedence over the drawing, and deleting it brings the drawing back; choosing a model downloads no picture from GitHub
+- [ ] Find space: units taken by a device or a reservation are not free; incomplete power data shows "Unknown"; a hint appears when a device in the rack has no U position
+- [ ] Reserve: hatching and name on the diagram; dragging another device there or entering that U in the device dialog is refused and names the reservation
+- [ ] An expired reservation no longer holds the space; placing a device from a reservation ends it and the device is in that position
+- [ ] Read-only account: sees reservations of the racks it can see, without reserve, place or delete buttons, and the API refuses too
+- [ ] System export and import: site models, reservations and the link from devices are all there; uploaded picture files are not part of the export; after an import the drawing is shown and nothing reports an error
+- [ ] Expansion cards: the page of an R740 shows "Expansion slots (0 / 9)"; choosing 2 x SFP+ for PCIe3 lists PCIe3-1 and PCIe3-2 first, and cancelling writes nothing; mapping the second socket to an existing port creates only one port and the existing port keeps its name and id (`test_device_cards.py`, `e2e/device-cards.spec.ts`)
+- [ ] Moving a card with a connected port: ids and cables stay, default names follow the slot (PCIe3-1 becomes PCIe1-1), renamed and imported ports keep their names; when the new name is in use the old name stays and is reported
+- [ ] Replacing a card: cables stay with the same socket; a different connector is reported; when the new card has fewer sockets the remaining ports follow the rules of removal
+- [ ] Removing a card: connected ports and their cables stay by default; they are deleted only with "Delete the cables too", and the port at the other end stays; imported and user made ports are only unlinked
+- [ ] A full height card does not fit a low profile slot, an OCP card does not fit a PCIe slot, and an occupied slot refuses another card; when two people install into one slot only one succeeds; the messages name the slot
+- [ ] Accounts that are not administrators see the slots of devices they can read, but no buttons to install or remove, and the API returns 403; devices they cannot read return 403 or 404
+- [ ] The ports of a card survive the LibreNMS reconciliation, the pseudo interface filter, removing an integration, the Hyper-V sync and cable inference; LibreNMS does not claim ports created by a card (`test_device_cards.py`)
+- [ ] Drawings: on the R640, R740, R750, DL380 Gen10 and C9300 every socket of a card is inside its slot and none overlap, in the realistic and the line style and in racks; pointing at a socket shows the port name (`cards.test.ts`)
+- [ ] After changing the model or deleting a slot, slots that still have a card are listed last, marked "Not in the model", and the card can be moved or removed
+- [ ] "Expansion slots" in the model editor: changing only this field leaves the ports alone; cards stay in slots whose name did not change
+- [ ] After a system export and import (replace and merge) the relation between cards, slots and ports is the same; the audit log names the slot, the card and the ports and cables added or removed
+- [ ] An empty slot in the drawing can be clicked to install a card (admins); the R750 has a BOSS slot that takes a BOSS card; the table sorts by slot, card and number of ports
+- [ ] When the far end is a device the user cannot read, the cable is shown but not the name of that device or port (`test_device_cards.py`)
+- [ ] Phone: the slot table and the install dialog can be used, the page does not scroll sideways and the drawing scrolls in its own frame; text is readable in the dark theme
+
+## 7p. Relay nodes (0271): **when the node program, its installer, RDP/VNC/Sunshine tickets or connection pages, the CSP or the nginx files change**
+
+Automated: `tests/test_relay_nodes.py`, `test_relay_node_program.py`, `test_relay_sunshine.py`, `test_relay_package.py`, `test_relay_gateway_launcher.py`, `test_spa_serving.py`;
+browser: `e2e/relay-node.spec.ts` (needs a clean systemd container as the node, and the pages served with the shipped `deploy/nginx/jt-ipam.conf`).
+
+- [ ] **Without a node nothing changes**: RDP, VNC and Sunshine tickets have no `relay` (or null) and connections go through jt-ipam; nothing has to be configured after an upgrade
+- [ ] **Fresh installation of a node**: paste the command on a clean Debian and a clean RHEL-family host; the service starts and reports every 2 seconds. It refuses to run on a jt-ipam server. A used or expired registration code does not work; running it again on the same host replaces the key
+- [ ] **Updates**: sign a new package and run `systemctl start jt-ipam-relay-update.service`; the node switches to it, waiting while someone is connected. Lists with a wrong signature or an older serial are not installed
+- [ ] **Made-up tickets never reach jt-ipam**: while someone who is not signed in sends the node many false first messages, empty fragments or huge messages, open connections are not affected
+- [ ] A node host without internet access at first: the node itself is installed and says which component is missing, and adds it within an hour once the network works; a minimal Rocky 9 does not reinstall every 5 minutes
+- [ ] A changed `.deps` list of guacd is refused, on nodes and on the jt-ipam server
+- [ ] Settings survive being written and read back unchanged (the `=` at the end of the fingerprint was lost once, and the node could never update again)
+- [ ] **Checklist**: an expired certificate, a wrong name, a self-signed certificate or a component that does not run are listed with the reason, and the node cannot be enabled until everything passes; a new address needs a new test
+- [ ] **Test from the browser**: page not served, blocked by the CSP, node unreachable and refused by the node each have their own explanation that says where to look
+- [ ] RDP and VNC through a node show a picture and accept input, and the toolbar says "Via relay node"; a password typed by the user never appears in what is sent to jt-ipam
+- [ ] **Sunshine through a node**: picture, sound and input work and the "where is it slow" panel works; leaving, ending the application, idling, taking over from another device and an administrator's disconnect are explained as with a direct connection; the application on the PC ends at the configured time
+- [ ] Disabling the account, signing out, withdrawing the permission and "Disconnect" by an administrator end the connection on the node within seconds, with the reason
+- [ ] Stop the node's service: its connections end, the list shows the problem, new connections use another node or jt-ipam (or are refused with the reason), and a notification is sent after 90 seconds. When jt-ipam is down for more than 15 seconds the node ends its connections too
+- [ ] With two nodes the less busy one is used; a node for selected subnets comes before a node for all of them
+- [ ] Replace the certificate under certificate distribution: the node uses the new one within 5 minutes and open connections continue
+- [ ] **nginx**: after an upgrade the CSP of pages such as `/rdp/<id>` lists the enabled nodes, every security header appears once, and other pages keep their CSP; the block is not added twice; `nginx -t` passes
+- [ ] **IP change assessment**: when the address of a node is written with an IP, assessing that IP lists the relay node and links to its page
+- [ ] After `setup.sh uninstall` the services, the user and the files are gone
+
+## 7q. Asset lifecycle (0273): **when device fields, the device list, the device import or expiry notices change**
+
+Automated: `tests/test_device_lifecycle.py`, `test_device_import.py`, `src/utils/__tests__/deviceLifecycle.test.ts`; browser `e2e/device-lifecycle.spec.ts`.
+
+- [ ] After an upgrade every existing device is "in use" and the other fields are empty; an integration sync does not change them
+- [ ] Editing a device: status, asset tag and the three dates can be saved and cleared; at phone width each date has its own row
+- [ ] List filters "ends within 90 days", "ended" and "no dates": retired devices are left out, the date columns appear next to the name, and the export matches the filter
+- [ ] In stock, planned and retired devices are marked next to the name; "n days left" and "ended n days ago" agree with today's date
+- [ ] Set in bulk: only ticked fields change, a ticked empty date is cleared; devices without write permission are listed and the others are changed
+- [ ] Export, edit, import: the status is understood in three languages; dates as 2027-03-31, 2027/3/31 or an Excel date cell; 31/03/2027 is refused, not guessed
+- [ ] Notices: one for a whole batch, once at 90, 30 and 7 days and on the day; clicking it opens the filtered list; switched off in the notification settings nothing is sent; a changed date is announced again
+
 ## 8. Recent feature spot-checks
+
+- [ ] **Encrypted Sunshine pairing data** (`tests/test_sunshine_gateway.py`, `tests/test_relay_gateway_launcher.py`; migration 0270): after upgrading from 1.0.32 the PC connects without pairing again and `/var/lib/jt-ipam-sunshine-gateway/server/data.json` is gone; during a connection `/run/jt-ipam-sunshine-gateway/pc` holds only that PC's data and is empty 90 seconds after it ends; after a system export to another host no pairing is needed; pairing again and unpairing still work
+
+- [ ] **Sunshine: which part is slow** (`src/sunweb/__tests__/trace.test.ts`, `tests/test_sunshine_trace.py`, `e2e/sunshine-player.spec.ts`): with a real PC, click the fps figure; with the PC's CPU fully used it says the PC is slow; a still desktop is never reported as slow; the closed panel does not affect smoothness; readable at phone width;
+  with the browser and the server on the same machine and that machine kept busy (software decoding, load 20) it may only blame the browser, decoding or display, **never the network**, even though the round trip grows too; with a throttled network and an idle computer it says network, and an occasional busy moment does not change that or make it flip back and forth; when quality is lowered automatically the notice says "lowered automatically" and does not blame the connection
+
+- [ ] **Sunshine site-wide frame rate limit** (`tests/test_sunshine_service.py`, `e2e/sunshine-admin.spec.ts`): with 30 for the site and 120 for the PC, the menu in the player ends at 30 and asking for 120 through the API still gives 30; the PC's settings window points out the site limit; it is 30 when it was never set
+
+- [ ] **DNS grants per server and zone, and global data** (`tests/test_rbac_dns_objects.py`, `e2e/dns-permissions.spec.ts`; migration 0267):
+  - An account granted one zone: DNS records, type counts, the source drop-down, search, Investigate and the four MCP DNS tools contain only that zone; Cloudflare tunnels are not shown
+  - An account granted one DNS server (or Cloudflare account): all its zones and tunnels; internal hosts without permission read "No permission to view"
+  - A new account with only "all subnets": NAT, firewalls, DNS and VPN answer 403 and are not in the menu; they appear after granting "Global data"
+  - Upgrade: accounts and groups that could see global data see the same afterwards; a grant on all IPs is not extended. Importing an export older than 0267 does the same, but gives nothing to accounts that were already on this server
+  - Write or admin cannot be granted on these three types; deleting a DNS server, or a zone that disappears, also deletes the grants on it
+  - With more than 500 subnets or devices, the ones after the first 500 can still be chosen in Permissions
+
+- [ ] **Grants per firewall and per virtualization cluster** (`tests/test_rbac_firewall_virt_objects.py`, `e2e/firewall-virt-permissions.spec.ts`; migration 0268):
+  - An account granted one firewall: its rules and objects, plus the NAT rules and VPNs synced from it; opening another firewall by ID answers 403 and its NAT rules answer 404; VLAN, VRF, circuits and virtualization stay 403
+  - An account granted one cluster: its VMs, network cards and PVE firewall (states, rules, groups, IP sets and counts of that cluster only)
+  - "All firewalls": every device, but not the NAT rules and VPNs created by hand
+  - IP records and devices without permission: the address text is shown without a link; the VPN detail page hides contacts and circuits
+  - The menu lists only integration pages with something to see; search and the firewall and VM tools in AI chat and MCP filter the same way, and `check_ip_exposure`, which spans all firewalls, still needs global data
+  - Deleting an integration or cluster also deletes the grants on it; a non-admin with only "Global data" can open the virtualization page
+
+- [ ] **Kubernetes integration** (`tests/test_k8s.py`, `tests/test_k8s_real.py`, `e2e/k8s.spec.ts`): run every item of "7f-3. Kubernetes integration"; both the k3s and kind targets must pass
+
+- [ ] **One "certificate renewed" notice per batch** (`tests/test_cert_deploy_digest.py`): agent reports and push successes are not sent right away but recorded in cert_deploy_notices; after 10 quiet minutes for that certificate version (or an hour after the first one) the scheduler sends one notice listing every target; a target reported twice counts once; push failures are still sent immediately
+
+- [ ] **SBOM** (`tests/test_sbom.py`, `scripts/tests/test_jt_ipam_cli.sh`, `e2e/sbom-download.spec.ts`): the Admin > Version Info download and `jt-ipam.sh sbom` are CycloneDX 1.5 and pass the official strict schema validation; Python versions are the installed ones and jt-ipam itself is not a component; the frontend lists only bundled packages (no vitest or playwright); non-admins get 403; after pushing a version tag, the GitHub Release carries `jt-ipam-VERSION.sbom.cdx.json` and its `.sha256`
+
+- [ ] **Checkmk integration** (`tests/test_checkmk.py`, `tests/test_checkmk_real.py`, `e2e/checkmk.spec.ts`): run every item of "7f-2. Checkmk integration"; both the 2.4 and 2.5 targets must pass
+- [ ] **Uptime bar carries forward Wazuh / Zabbix / Checkmk** (`tests/test_ip_uptime.py`): a day only those sources proved online is carried forward into the following days without observations
+
+- [ ] **Roles manage rooms, racks and devices** (`tests/test_role_based_writes.py`, `e2e/role-based-writes.spec.ts`): a non-admin account in the System administrator role can add racks and devices; Network operator can add devices but not racks; for Read-only viewer, Add rack is disabled and says which permission is missing
+- [ ] **LDAP admin groups** (`tests/test_ldap_admin_groups.py`, `tests/test_ldap_real_directory.py` against Samba AD): a setting can be a DN or a group name; membership through a nested group counts; Test auth shows the match and the groups the directory returned
+
+- [ ] **Unmanaged note on the IP addresses page** (`e2e/unmanaged-hint.spec.ts`, `tests/test_unmanaged_summary.py`): with unrecorded sightings it shows the count, subnets and where the setting is; non-admins get no agent settings; once closed it stays closed
+
+- [ ] **Striped table rows** (`e2e/striped-rows.spec.ts`, `src/stores/__tests__/stripedRows.test.ts`): from the theme menu, even rows get a tint including the fixed action column; it survives a reload; turning it off restores; check the dark theme too
+
+- [ ] **Accounts without email sign in; the default admin email saves** (`tests/test_user_email_optional.py`): an account with no email signs in and /me is 200; editing admin (email admin@localhost) to change only the password saves
+
+- [ ] **Saving an edited NAT rule** (#59, `tests/test_nat_update_type.py`, `e2e/nat-edit-save.spec.ts`): opening the edit form and saving without changes works; changing the type and saving changes it; an invalid type, or an empty name / type / protocol, gets 422
+- [ ] **NAT IP / device pickers beyond one page** (#58, `e2e/nat-ip-picker.spec.ts`, `tests/test_nat_list_names.py`): with over 500 addresses, typing finds ones beyond the first page; editing shows the selected address; the table shows addresses and device names, not IDs
+
+- [ ] **Windows certificate agent on Chinese Windows** (`tests/test_powershell_agents.py`): .ps1 files are plain ASCII; one real run on Traditional Chinese Windows (PowerShell 5.1): pins by itself, follows a signed certificate change, refuses forged ones
+
+- [ ] **IP topology minimap** (`e2e/topology-minimap.spec.ts`): every mode has it; hidden nodes are left out; clicking it moves the view; the relation graph minimap still works
+
+- [ ] **AI asks about device groups** (`tests/test_mcp_device_groups.py`): "which device groups exist" uses `group="*"`, a group's members use its name; the tool list stays within its budget
+
+- [ ] **Certificate push progress and unreachable reasons** (`tests/test_cert_push_progress.py`, `e2e/cert-push.spec.ts`): while pushing, the background tasks panel shows finished steps and "Now: …"; a verify address without DNS shows the DNS failure and the pre-push step is ⚠
+
+- [ ] **AI chat keeps the question** (`tests/test_ai_question_kept.py`): the system prompt carries the current question; oversized tool results are shortened (largest first) and the answer says so; on a real num_ctx 16384 model, "who uses <IP>" answers about that IP
+
+- [ ] **iPad layout** (`e2e/viewport-height.spec.ts`, `e2e/ipad-labels.spec.ts`): the layout fills the window and follows it when it grows; subnet details use two pairs per row at 1000px with unwrapped labels; source names under "Last seen by source" do not overflow
+
+- [ ] **Agents verify jt-ipam automatically** (`tests/test_agent_trust_bundle.py`, `test_cert_agent_auto_pin.py`, `test_python_agent_auto_pin.py`, `test_powershell_agents.py`): an unverified agent switches after updating (CA first, else pin, only once it connects, no key sent); not when switched off in System settings or behind a load balancer; follows a jt-ipam certificate change only when signed by the identity key; audit has `agent_tls_verified`
+- [ ] **Windows certificate agent runs** (`tests/test_powershell_agents.py`): every .ps1 parses with pwsh; one scheduled run on a real Windows host logs no ParserError
+
+- [ ] **Topology: bonded dual-homed hosts** (`tests/test_topology_fdb.py`, `e2e/topology-dual-homed.spec.ts`): the same MAC alone on a port of each of two switches → two links, dual-homed group, ports marked as a bonded NIC; not when the other port also carries other MACs
+
+- [ ] **Push table toolbar and the "Not verified" entry** (`e2e/cert-push.spec.ts`, `e2e/cert-agent-trust.spec.ts`): push to devices has filter, columns and export; the "Not verified" / "Not verified (old)" tag on agent lists is clickable and opens that agent's install command
+
+- [ ] **Push step warnings and OPNsense soft check** (`tests/test_cert_push_review_fixes.py`, `e2e/cert-push.spec.ts`): without a check address, "Connect and check" shows a warning with the reason (no tick); OPNsense with the web GUI restart and no check address: new certificate on the API URL = confirmed, old = warning and nothing restored; form help text sits right under its field (`tests/test_form_hint_spacing.py`)
+
+- [ ] **Embedding model on another server** (`tests/test_llm_role_servers.py`, `e2e/llm-role-server.spec.ts`): the embedding URL sits above the embedding model picker; with another server's URL the picker lists that server's models (`GET /system/llm/models?role=embedding`), clearing it goes back to the chat server
+
+- [ ] **Interpretation / audit: provider before URL** (`tests/test_llm_role_servers.py`, `e2e/llm-role-server.spec.ts`): turn on "Use a different LLM server", choose OpenAI-compatible first; it stays after save and reload, the chat server is still used until a URL is entered, and turning the switch off clears provider and key
+
+- [ ] **Custom field values** (`tests/test_custom_field_values.py`, `e2e/custom-field-inputs.spec.ts`): defined fields appear in the subnet, IP (add and edit) and device forms by type with required marks; values are saved and come back when editing; a missing required value gets 400, an undefined key 400, a value outside the choices 400; an update replaces the whole set; a date field uses the shared date picker (Clear / Now / OK buttons with icons, `tests/test_date_picker_icons.py`) and the chosen date is stored
+- [ ] **Editing contact assignments** (`e2e/contact-assignment-edit.spec.ts`, `e2e/circuit-detail.spec.ts`): an assigned contact's role and priority can be changed from its row; the add dialog sets the priority; the list is ordered by priority
+- [ ] **Advanced form fields** (`tests/test_group_parent_cycle.py`, `e2e/advanced-form-fields.spec.ts`): providers save ASN / portal / NOC and the table shows them; contacts save job title / address / tenant; group parent lists leave out the group and its children; a looping parent gets 422 `parent_cycle`
+- [ ] **Adding a cable** (`e2e/cable-create-fields.spec.ts`): the add dialog has the same fields as edit (type, label, color, length, status, description) and stores them; both device pickers search beyond the first page
+- [ ] **Clearing and hidden fields** (`src/__tests__/clearableDescription.test.ts`, `e2e/form-field-gaps.spec.ts`): emptying a device's vendor saves null; no edit form sends `x: form.value.x || undefined`; a rack set to the rear default face opens its diagram on the rear; a port's order is saved
+- [ ] **Adding an IP keeps the form** (`tests/test_ip_create_keeps_form_fields.py`, `e2e/ip-create-keeps-fields.spec.ts`): switches (SSH, PTR skip…), skipped probes and the console exit chosen in the add dialog are stored; skipping ICMP also sets "no ping"; a jump host plus a relay agent together gets 422
+- [ ] **Advanced dialog titles** (`src/__tests__/advancedCreateTitles.test.ts`): every resource kind of the Advanced page has `advanced.create_<kind>` in all three languages (the key is built at run time, so the i18n checks cannot see it)
+- [ ] **Wireless links and SSIDs** (`tests/test_wireless_ui_api.py`, `e2e/wireless-links.spec.ts`): the Wireless links tab adds, edits (both devices come back with their names) and deletes links, with searchable device pickers and the distance in metres; both ends cannot be the same device (422); the SSID form sets authentication, VLAN and tenant and the table shows them
+- [ ] **Site-to-site VPN add / edit / delete** (`tests/test_vpn_tunnel_crud.py`, `e2e/vpn-tunnel-crud.spec.ts`): the VPN page and Advanced > Circuits > Site-to-site VPN both have Add; editing brings back both devices by name, clearing side B really clears it, setting Offline updates the table; delete is audited; tunnels synced from a firewall have edit and delete disabled (API 409 `vpn_tunnel_synced`); a wrong type gets 422, a duplicate name 409; the VPN page and the Power page each have a single Refresh button
+- [ ] **Panel pairs, port and outlet double use, data check** (`tests/test_port_peer_and_occupancy.py`, `tests/test_physical_check.py`, `e2e/port-pair-occupancy.spec.ts`): after re-pairing F1 from R1 to R2, R1 no longer points at F1; pairing with R3 (already F3's) asks first and then clears F3; a pair across devices gets 422; a second connected cable on a port gets 409 and leaves no half cable, planned cables do not occupy and switching to connected checks again; a second supply on one outlet gets 409; of two concurrent requests one succeeds; the Cabling page's Data check lists old outlet-to-device links and other existing problems and changes nothing
+- [ ] **Location details and effective placement** (`tests/test_location_summary.py`, `e2e/location-detail.spec.ts`): clicking a location's name or map marker opens the detail page, and Edit returns to the list with the edit dialog open; a device whose rack is in Tokyo but whose location says Osaka counts once in Tokyo and is listed as a conflict in both; an unracked device counts in its own location; a device in a rack with no location counts nowhere; the list's device count matches the detail page; related IPs count by record id (the same address in two subnets counts twice); room power includes unracked devices and feeds show this room's and the whole feed's share; cabling splits in the room / to another room / other end unknown and leaves planned cables out; an account with only a location grant cannot see other rooms, and power and cabling need global read
+- [ ] **Floor plan revision check** (`tests/test_floorplan_revision.py`, `e2e/floorplan-revision.spec.ts`): with the plan open, someone else saves first → saving here says the layout was just changed, their positions stay and these are not written; an old client without a revision still saves; replacing the image changes the revision; leaving with unsaved moves asks first and "Stay on this page" stays; replacing an image when racks are placed asks keep or clear, and clear sends every rack back to the tray
+- [ ] **End-to-end trace and cable filters** (`tests/test_port_trace.py`, `e2e/cable-trace.spec.ts`): switch → A01-01 → panel F1 ↔ R1 → A01-02 → host gives 2 cables and 1 panel pass-through both ways, never via F2/R2, with labels on the right segments; tracing from side B still starts with the selected cable; removing the F1↔R1 pair stops at F1 with the reason; a planned second cable does not reach the host; two connected cables on one port stop with the candidates listed; loop, the 64-segment cap, an external end and a bridge (not a cable); a hidden far end returns no name; a first cable not on the port gets 422; each list row has port, rack and effective location per end; opening `?q=` or `?nolabel=1&rack=` applies the filters; connected reads 已接線 / Connected (recorded); the AI tool cable_trace uses the same trace (first segment = that cable) and returns stop_reasons per side
+- [ ] **Physical cabling on the IP page** (`tests/test_ip_trace_candidates.py`, `e2e/ip-trace.spec.ts`): an IP whose MAC matches a device NIC lists that NIC; an FDB switch port that matches a jt-ipam device and port is listed; an IP only linked to a device lets you pick one of its ports and the trace reaches the switch; with no link it says not mapped yet; devices you cannot see are not listed
+- [ ] **Patch panel port grid** (`tests/test_port_trace.py`, `e2e/cable-trace.spec.ts`): the port list shows each port's cable label (with both a planned and a connected cable on one port, the connected one is shown); only devices with front / rear ports get the "List / Panel ports" switch; picking F1 highlights R1 and shows both labels and "Registered"; no pair shows not registered, a one-sided pointer shows a mismatch; "Trace full path" runs from the far end of the front cable through the panel to the far end of the rear cable; devices without front / rear ports get no switch
+- [ ] **Feed failure simulation** (`tests/test_power_failure_preview.py`, `e2e/power-failure.spec.ts`): a single supply on a failed feed loses power; two supplies on the same feed lose power (not redundant); dual feeds confirmed to run on one supply transfer the whole load to the other feed; a feed taking over past its planning capacity gives not enough capacity; unconfirmed, unknown load, three or more supplies, custom mode, a half-wired second supply or only an old direct outlet link give cannot tell; a failed supply with a 0% share keeps running; surviving feeds show before / after and usage, "at least" when anything cannot be told and never "below warning"; no planning capacity shows not set; failing both feeds takes the dual device down too and leaves no surviving feed; an unknown feed gets 404 and no feed 422; nothing changes in the data
+- [ ] **Location summary and failure simulation in AI chat** (`tests/test_ai_power_location_tools.py`): a rack in Tokyo holding a device set to Osaka counts in Tokyo in the AI location list; asking about one location gives the same unracked and conflict numbers as the location page; asking about a feed failure gives the same result as "Simulate failure", with the feed given by id, name or "panel / name"; a name shared by several feeds is reported as ambiguous with the full names, never picked; an unknown feed says not found; a location you cannot see gives no summary; the tool list stays within 50,000 characters
+- [ ] **Publication checks** (`tests/test_publish_preflight.py`, `scripts/publish/`): files not on `PUBLISH.txt` are not published (`docs/SPEC*`, new top-level files); without the private denylist nothing is published; denylisted names, domains (subdomains too), address prefixes and MAC prefixes are refused and the public exceptions are not; a key needs key material to count; only example and public mailboxes pass; session links and words that close an issue are refused; screenshots with metadata are refused; binary files that cannot be read are refused; `sync.sh` copies only files git tracks and the allowlist lists, without rewriting; pre-push checks the identity, message and changed files of every commit and tag being pushed
+- [ ] **Sorting and export on the location and power tables** (`tests/test_location_summary.py`, `tests/test_table_sorting.py`, `e2e/location-detail.spec.ts`): every table on the location page tabs, the rack power card and the failure simulation sorts by its header and exports; the location device list sorts by name / rack / status / IP correctly across pages (unracked and no IP last) and exports every page; location cable ends read "device@port" with a green @ and a device link; trace paths, the IP page's cabling card and the data check show ports as "device@port" too; in the Advanced menu Circuits, ASN, Cabling and Power are next to each other (Cabling and Power under Advanced) with distinct icons; a new screen with a table but no sorting fails the guard test
+- [ ] **Every table sorts by its header** (`tests/test_table_sorting.py`, `tests/test_change_impact_api.py`, `tests/test_change_impact_services_api.py`): API tokens, permissions, IP change assessment, the service list, the integration admin pages, network tools, maintenance, migration, system transfer, sessions and the other tables sort by clicking a header, by what the column shows; the IP change assessment list (title, scenario, status, window, created) and the service list (name, criticality by rank, status, groups, updated) sort on the server and stay right across pages, keeping their default order when no column is chosen; input cells (such as the share percentage) do not sort
+- [ ] **Notification event names and cross-origin download names** (`tests/test_notify_event_labels.py`, `tests/test_cors_custom_headers.py`, `e2e/notify-matrix-health.spec.ts`, `e2e/sbom-download.spec.ts`): every notification event (Kubernetes address conflicts included) has a name in all three languages; with the web page and the API on different origins, SBOM and certificate downloads keep their versioned / certificate file names
+- [ ] **Test targets and install gates leave no volumes behind** (`scripts/*-test-target/`, `scripts/test-fresh-install.sh`, `scripts/test-upgrade.sh`): after a run is torn down, `docker volume ls -qf dangling=true` shows no new anonymous volume (k3s left 0.6–1.2G each; about 5.9G was cleared when the dev machine's disk filled up on 2026-11-24)
+- [ ] **Detection intensity: endpoint-protection friendly** (`tests/test_scan_intensity.py`, 0249): subnets default to normal; set to friendly, the agent's poll response carries `intensity: gentle`, and normal carries nothing; in friendly mode the agent's nmap has no `-O` / `--osscan-guess`, uses `-T2`, scans only the dozen or so device-type ports and runs no smb-os-discovery, and the no-data fallback does not add `-O` back; normal is exactly as before; a host queued by two subnets uses friendly if either is friendly; the subnet form shows the option only when OS or port detection is ticked and explains the difference; live check: one friendly round against a Windows host running SEP raises no warning and no block
+- [ ] **SMTP certificate verification and self-signed relays** (`tests/test_smtp_tls_verify.py`, `e2e/smtp-tls-verify.spec.ts`): STARTTLS and SMTPS hand smtplib a context that checks the certificate and the host name (database settings and `SMTP_*` environment settings); against a real TLS SMTP server with a self-signed certificate, sending is refused by default with the code `smtp_cert_verify_failed`, succeeds once that certificate is pasted as the CA, is still refused when the pasted certificate does not match the host name (code `smtp_cert_name_mismatch`, listing the certificate's names), and succeeds with verification off; a non-PEM paste is refused with `smtp_ca_invalid` (no cryptography URL in the message), a valid one shows "Currently trusted: CN=…", and clearing it returns to the system trust store; old sites with no stored value verify; the page shows the switch only for STARTTLS / SMTPS and the CA field only while verifying, and turning verification off shows the risk in orange; live check: send a test mail through a real relay with a self-signed certificate, first refused, then delivered after pasting its certificate
+- [ ] **LibreNMS monitoring coverage gap and list parameters** (`tests/test_librenms_coverage_gap.py`, `src/api/__tests__/client.test.ts`, `e2e/librenms-coverage-gap.spec.ts`): an IP with a hostname is in the gap unless it is a LibreNMS device's primary IP, the LibreNMS hostname is that IP, or its device is linked to a LibreNMS device of this instance; IPs without a hostname are never listed; another instance's devices do not count; a subnet scope limits the list and an empty scope returns nothing; an unknown instance is 404; the web page sends `subnet_ids=a&subnet_ids=b` (no `[]`), so the Zabbix and Checkmk gap lists also follow the scope; live check: open the gap list for the LibreNMS integration on the production site and spot-check two listed IPs are really absent from LibreNMS
+- [ ] **Cable inference** (`tests/test_cable_inference.py`, `tests/test_cable_inference_api.py`, `e2e/cable-inference.spec.ts`, migration 0250): a switch port seeing one MAC that belongs to one device is cabled to that device's NIC, and a second round only refreshes it; a bridge sharing the NIC's MAC is skipped for the physical port; bond members sharing a MAC, two devices on one port, a MAC on two ports of one switch and FDB entries older than 24 hours are not cabled; a device known only by its IP record gets an `auto:cabling` NIC port; a manual cable on either port is never changed and becomes a `conflict_manual` suggestion, and one matching the evidence causes nothing; a moved device moves its auto cable; an auto cable without evidence stays until 14 days, then it and its auto NIC port are removed; a deleted auto cable is recorded as dismissed and not recreated until restored; LLDP from SNMP neighbours (matched by system name) and LibreNMS CDP links are cabled port to port, and a neighbour beats FDB on the same port; a port seeing only a host and its VMs is cabled to the host; a switch-to-switch FDB pair is only an `fdb_uplink` suggestion; the setting defaults on and the sync step skips when off; the API lists `source` / `evidence` / `verified_at` and filters by source, PATCH turns an auto cable manual, accepting a suggestion creates a manual cable and is refused with 409 on an occupied port, `replace=true` removes the occupying cable (audited as a delete) and connects, dismiss and restore work, non-admins get 403, automatic changes are audited without an actor; the trace hop carries `source` and evidence; the page shows the Source column with the evidence tooltip, the source filter in the address, and the drawer's switch, Run now, suggestions and dismissed tabs; live check on the production site: run once and spot-check that each new auto cable matches the switch port the device really uses
+- [ ] **Certificate push to NetScaler ADC / WAF** (`tests/test_cert_push_netscaler.py`, `tests/test_cert_push_netscaler_real.py`, `e2e/cert-push-netscaler.spec.ts`, `scripts/netscaler-test-target`): the certkey content is replaced and its bindings stay; files that already exist (1642), an existing CA under another name (273 "Contents, <name>") and an existing link (273) are not failures, so a re-push succeeds; the chain is linked again after every update; an HA peer gets `hafiles sync ssl` before the update; the configuration is saved only when there were no unsaved changes before the push (otherwise a warning) and not at all with `save_config` false; a missing certkey is created and rolled back by removing it; a device error stops at that step without saving; the verify endpoints are the bound virtual servers' IP:port, or the verify address when given; the device certificate list shows only certkeys with a key, with the bound flag and dates; NITRO user / password headers; live check: `bash scripts/netscaler-test-target/run.sh` and the printed pytest line pass on CPX 13.1 and 14.1 (push, served fingerprint matches, re-push, rollback restores the old one, an unrelated chain is refused and rolled back), and the e2e spec pushes from the page with "pushed and verified"
+- [ ] **Object-level customer grants and custom field columns** (`tests/test_customer_object_grant_access.py`, `e2e/customer-object-grant.spec.ts`, `src/composables/__tests__/useCustomFieldColumns.test.ts`, `e2e/custom-field-columns.spec.ts`): `/auth/me` `visible_types` has customer for a customer grant and is empty without grants; the grantee lists only that customer, reads and edits it, and cannot read another; the menu shows Customers and the page opens for the grantee with Create disabled, while an account without the grant sees no menu item and is sent back from the URL; custom fields appear in the Columns menu of the subnet, IP and device lists and the subnet page's IP table, hidden by default, show their values when ticked, follow reorder and reset, are sortable except in the server-sorted IP list; live check with an account that has only a customer grant
+- [ ] **SNMP reachable ARP label** (`src/utils/__tests__/snmp.test.ts`): on the IP page "Last seen by source" and the liveness source settings, `arp:snmp_live` reads "ARP 表（SNMP，可達）" in Chinese and "到達可能" in Japanese; English stays "reachable"
+- [ ] **DrayTek Vigor and VigorACS integration** (Beta, built from docs; `tests/test_draytek_cli.py`, `tests/test_draytek.py`, `tests/test_draytek_acs.py`, migration 0254): see section 7b3; the no-hardware items there pass, the hardware items stay open until a Vigor / ACS is available
+- [ ] **FortiGate SD-WAN** (Beta, built from docs; `tests/test_fortigate_sdwan.py`, migration 0255): see section 7b3g; the no-hardware items there pass, the hardware items stay open until a FortiGate with SD-WAN is available
+- [ ] **VyOS and OpenWrt integrations** (`tests/test_vyos.py`, `tests/test_openwrt.py`, `tests/test_vyos_real.py`, `tests/test_openwrt_real.py`, `e2e/vyos-openwrt.spec.ts`, `scripts/router-test-targets`): VyOS show tables are cut by the dash line and empty cells do not swallow the next column; 1.3 and 1.4+ firewall trees and DHCP options are read; an empty config path (400 "Configuration under specified path is empty") is not an error; a wrong key reports `vyos_bad_key`; only /retrieve, /show and /info are called; OpenWrt ubus calls only read methods and file exec only runs `ip -4 neigh show`, accepting both BusyBox and ip-full neighbour formats; DHCP ranges are computed from the interface network and clipped to it; a read-only account missing one ACL item fails only that section with Access denied; for both: rules (VyOS by rule set and number, OpenWrt in order), groups / ipsets, destination NAT linked to IP records, DHCP ranges, static leases and leases (expired ones ignored), ARP liveness only for REACHABLE, VyOS IPsec peers and state; deleting the integration removes its NAT, VPN and DHCP rows; the IP page firewall lookup finds addresses inside groups and ipsets; reordering OpenWrt anonymous sections is not a rule change; live check: `bash scripts/router-test-targets/run.sh up`, then run the printed pytest and e2e commands (every Test item readable, sync without "partial failure")
+- [ ] **Sophos Firewall integration** (`tests/test_sophos.py`, `tests/sophos_mock.py`, `e2e/sophos.spec.ts`): creating without a password is refused, responses never include the password, renaming without a password keeps it; a password with `<` or `&` is escaped in the request; "Test" logs in then reports each item (rules, NAT, IP Host, IP Host Group, FQDN Host, ARP, IPsec), with 532 saying the API is off, 534 that the address is not allowed, wrong credentials a login failure and an HTML reply that it is not the Sophos API; sync keeps rules in match order with disabled ones marked, all three host object kinds, NAT only with a translated destination and object names resolved to addresses linked to IP records (no SNAT), ARP evidence `arp:sophos` only for REACHABLE (STALE only fills the MAC, PERMANENT untouched), IPsec only site-to-site; one unreadable item records only that section's error; when host objects cannot be read NAT is left as is that round; rules and NAT removed on the firewall disappear on the next sync; deleting the integration removes its NAT and VPN rows; non-admins cannot manage it and a read-all viewer sees the rules; the IP page firewall lookup lists Sophos rules and host objects and the link opens the Sophos page on that tab showing only that row; rule-change detection and IP change assessment cover Sophos; live check: run the e2e spec with `E2E_SOPHOS_URL` pointing at a Home Edition test VM and confirm the real ARP and IPsec tags with "Test"
+- [ ] **Certificate delivery on IP and device pages** (`tests/test_cert_delivery_on_host.py`, `tests/test_change_impact_more_refs.py`, `e2e/cert-delivery-on-host.spec.ts`): an agent whose last report came from the IP is listed in the IP page's "Certificate delivery" section ("Source address") with version, server verification, last check-in, and each deployed certificate's current flag and days left; an agent linked to the device appears on the device card and on every IP of that device ("Linked device"), even when the device has no IP records; an agent linked to another device that only reports through NAT from this address is not listed there; a push target whose API or verify address is the IP or its host name (case, trailing dot and port do not matter) is listed with the last push and current flag; nothing matched → no section; an account granted only the subnet sees neither agents nor push targets, a read-all viewer sees agents but not push targets; "Last seen by source" has a "Certificate agent" row marked "Not counted" whose time jumps to the device card; the agent name opens the Certificates page on the agents tab (`?tab=agents`) and push targets on the push tab; IP change assessment lists an agent reporting from the address (reference, admin only); live check: open the IP and device pages of a host with a delivery agent
+- [ ] **Switch port VLAN settings** (vlans tests in `tests/test_agent_snmp.py`, port VLAN tests in `tests/test_snmp_collector.py`, ifVlan in `tests/test_device_ports_reconcile.py`, bridge VLAN in `tests/test_mikrotik_phase2.py`, `tests/test_port_vlans.py`): live checks on a Q-BRIDGE switch (access / trunk, PVID, tagged list), classic Cisco IOS (vmVlan and vlanTrunkPortTable) and a MikroTik with bridge VLAN filtering; the VLAN column in the device ports table and "Configured ports" on the VLAN page; the IP page warning when the port's VLAN differs from the subnet's; the IP change assessment finding for the switch port when an address moves to another VLAN
+- [ ] **Install works with an invalid default locale** (`scripts/tests/test_redis_locale.sh`; `PRE_INSTALL='echo LANG=zh_TW.UTF-8 > /etc/default/locale && echo LANG=zh_TW.UTF-8 > /etc/locale.conf && systemctl daemon-reexec' scripts/test-fresh-install.sh ubuntu:26.04`): Redis has the `jt-ipam-locale.conf` drop-in (LC_ALL=C) and install passes every check (before the fix: Redis 8 `Failed to configure LOCALE`); upgrade adds the drop-in and restarts only when it is new and Redis is down; when Redis does not start, install prints who holds the port, Redis's log and a foreground start
+- [ ] **nginx HTTP/2 form follows the nginx version** (`scripts/tests/test_nginx_http2.sh`): on nginx 1.25.1 or later, `nginx -t` after install and after upgrade no longer warns about `listen ... http2`, the site file has one `http2 on;`, and `curl --http2` reports HTTP/2; on Debian 12 and Ubuntu 24.04 the file keeps the old form and nginx starts; a second upgrade changes nothing.
+- [ ] **Install works on a host without IPv6** (`scripts/tests/test_no_ipv6.sh`; `PRE_INSTALL='sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 net.ipv6.conf.lo.disable_ipv6=1' scripts/test-fresh-install.sh ubuntu:26.04`): Redis binds `127.0.0.1 -::1` and install passes every check with IPv6 off (before the fix: redis-server.service failed); Redis's log is printed when it does not start; live check: on a host booted with `ipv6.disable=1` the nginx site has no `listen [::]` and nginx starts
+- [ ] **Install completes when PostgreSQL has no cluster** (`scripts/tests/test_pg_ready.sh`; `PRE_INSTALL='apt-get install -y -qq postgresql-18 && pg_dropcluster --stop 18 main' scripts/test-fresh-install.sh ubuntu:26.04`): with the packages present but no cluster, install creates one and every check passes (before the fix: `.s.PGSQL.5432` No such file or directory); a stopped cluster is started; a cluster given 5433 stops with the name of the one holding 5432; normal fresh installs still pass
+- [ ] **Availability bars do not merge at any zoom** (`e2e/uptime-cells-pixels.spec.ts`, `src/utils/__tests__/pixelCells.test.ts`): 1920 wide at 50%–175% zoom and 1366 / 1600 wide, each row paints exactly 90 cells with at least one device pixel between neighbours; live check: switch zoom with Ctrl + / Ctrl - in Chrome and Edge, the dashboard "Availability tracking" card and the IP detail bar never stick cells together and hovering a cell still shows its date and state
+- [ ] **2026-12-02 Python dependency floors** (authlib, dnspython, pyasn1, joserfc, opentelemetry-api, dev-only filelock and msgpack): `pip-audit` finds nothing; OIDC login, BIND zone transfer / nsupdate, LDAP login and MCP server tests still pass (`tests/test_oidc*`, `tests/test_dns*`, `tests/test_ldap*`, `tests/test_mcp*`)
+- [ ] **OIDC token request** (`tests/test_oidc_id_token_verify.py`): every field is encoded and a client secret containing `&`, `=`, `+`, `%` arrives unchanged; one sign-in against a real IdP (e.g. Keycloak) succeeds
+- [ ] **Upgrade updates Python dependencies** (`tests/test_upgrade_deps_eager.py`, `scripts/test-upgrade.sh`): the upgrade's backend install uses `--upgrade --upgrade-strategy eager`; live check: after upgrading the production site, `pip list` shows the dependencies at the versions a fresh install gets and `pip-audit` on the installed environment finds nothing
+- [ ] **Docker image runs unprivileged and builds** (`tests/test_docker_nonroot.py`): the backend stage ends with `USER jtipam` before ENTRYPOINT with no RUN after it, and `/var/lib/jt-ipam` is owned by jtipam; the frontend stage installs with `pnpm install --frozen-lockfile`; live check: `docker build --target backend` succeeds, the container's `id` is uid 10001, migrations run, uvicorn listens, `/var/lib/jt-ipam/uploads` is writable and `/app` is not, and one `jt-ipam-sync.py` run exits 0
+- [ ] **SMTP "not required" encryption** (`tests/test_smtp_tls_verify.py`, `e2e/smtp-tls-verify.spec.ts`): with the mode "Not required", a server offering STARTTLS is upgraded with the verifying context (or the unverified one when verification is off), and against a real STARTTLS server the mail arrives encrypted; a server without STARTTLS gets the mail without login, and with a username and password set sending is refused with `smtp_plaintext_auth_refused` (no login, no mail); SSL/TLS with a username still logs in; the page shows the "Not required" hint, the verify switch and the CA field in this mode
+- [ ] **Outbound HTTPS trusts the system certificate store** (`tests/test_safe_http_system_trust.py`): an HTTPS server whose certificate is signed by an internal CA is refused until that CA is in the system store, then accepted (the LLM model list included); the public CAs of the built-in list stay trusted; the context is cached per HTTP/2 setting and rebuilt within 5 minutes; `verify=False` stays unverified; live check: on a jt-ipam host put an internal CA in the system store (`update-ca-certificates` / `update-ca-trust`) and, without restarting, the LLM settings list the models of a LiteLLM behind nginx with that CA's certificate
+- [ ] **Table columns keyed by an id sort by what they show** (`src/composables/__tests__/useTableSort.spec.ts`, `e2e/nat-sort.spec.ts`, GitHub issue #64): on the NAT page, clicking "Destination IP" orders the six seeded rules numerically (198.51.100.3, .8, .44, .120, .201, .222) and a second click reverses it; Source IP sorts by IP or alias, Device by device name; empty values go last; the guard fails for a new `*_id` column with a render and no `sortValue` / `sorter`; spot check: Advanced (tenant group, circuit provider), Physical (rack, panel), Virtualization (cluster) sort by the names shown
+- [ ] **Source code scanning scope stays consistent** (`backend/tests/test_scan_exclusions.py`): `sonar-project.properties`, `.semgrepignore`, `.snyk` and the three SECURITY.md files list exactly the same exclusions, Sonar marks the test code as tests, every excluded path exists, no product path (backend/app, backend/alembic, frontend/src outside `__tests__` and `vendor`, agent, deploy, the install / upgrade scripts, `.github/workflows`) is excluded, Bandit excludes only `tests`, `.gitattributes` marks vendored / documentation / generated; mutation check: deleting one line from any of these files turns the test red
+- [ ] **SSH host key fetch uses the compatibility algorithms** (`tests/test_ssh_legacy_algs.py`): against an SSH server that only has a DSA host key, group1 / group14-sha1 key exchange and CBC ciphers (like DrayTek DrayOS), "Fetch host key" returns an `ssh-dss` key and a login with that key pinned runs a command; `LEGACY_SSH_ALGS` includes `ssh-dss`; the SSH console's host key check passes the key exchange algorithms as arguments too; live check: a DrayTek Vigor on current firmware with LAN SSH on port 22 returns its host key and collects data
+- [ ] **Slow or unreachable SSH devices show the real reason** (`frontend/src/api/__tests__/client.spec.ts`, `tests/test_draytek.py`): DrayTek "Fetch host key" gives the router 30 seconds and the page waits 60; against a port that accepts and stays silent, the page shows "key exchange not completed within 30 seconds" after about 30 seconds, and against an unroutable address the network error text; a request the browser gives up on says "timeout", a server error without a message shows its HTTP status
+- [ ] **DrayTek uses the compact SSH algorithm list** (`tests/test_ssh_legacy_algs.py`): behind a proxy that stops forwarding a client first packet over 2 KB (like DraySSH_2.0), the default list times out and `COMPACT_SSH_ALGS` fetches the `ssh-dss` host key and logs in; the compact list covers DraySSH's offer and stays under 600 bytes; live check: a Vigor (DraySSH_2.0) returns its host key within a few seconds and collects
+- [ ] **DrayTek real-router layouts and raw output** (`tests/test_draytek_cli.py`, `tests/test_draytek.py`, fixtures `real_2952_*` / `real_2962_*`): both per-line `port status` layouts parse (2-SFP / 2-RJ45 / WAN1 names, "1 Gbps" / "1000 Mbps", "----" as empty), the upper-case `show lan` header parses with pools, VLAN and DHCP still parse; a "format unknown" dataset keeps up to 8,000 characters of raw output, which disappears once it parses; on the DrayTek page clicking that tag shows the output with a copy button; live check: on a Vigor 2952 / 2962 the ports and LAN subnets come in after a sync
+- [ ] **Saved topology layouts** (`tests/test_topology_layouts.py`, `src/utils/__tests__/topologyLayout.test.ts` placeSaved, `e2e/topology-layouts.spec.ts`, migration 0258 up / down / up): a personal layout is invisible and 404 to other accounts; only administrators create, change or delete site layouts and set the site default, which must be a site layout; the personal default wins over the site default and clearing it falls back to the site default; deleting a layout clears its defaults; views are listed separately; bad input (view, empty or long name, malformed or huge positions) is 422 and the per-view limit gives `topology_layout_limit`; zero-visibility accounts get 403; create / update / set_default / delete are audited; in the browser a layout set as my default is applied on reload and "Save current layout" sends exactly those positions; another view opens with the automatic layout; new nodes go next to their neighbours and nodes from another graph are ignored
+- [ ] **DrayTek router device** (`tests/test_draytek.py` router device tests): a router without a device gets one (router, DrayTek, model from sys version) linked to its management IP record, and its VPN tunnels get it as the local device; a second sync creates no duplicate; an existing same-name device is reused with its fields kept and only empty ones filled; the device linked to the management IP is used when it exists; live check: the customer's branch and head-office tunnels pair after a sync
+- [ ] **Several VPN tunnels between the same two routers** (`tests/test_topology.py` merge tests, `e2e/topology-vpn-multi.spec.ts`): still one line on the topology; its status is "active" when any tunnel is active (all offline stays offline); the line and the panel title show the type and "×2" for two tunnels (the larger count of the two ends' profiles); a missing endpoint is filled from the other end's profile; the panel lists every profile with its remote name and status, and clicking one opens that VPN.
+- [ ] **LibreNMS FDB `vlan` field** (GitHub issue #65, `tests/test_librenms_fdb_vlan_field.py`): the 26.11+ `vlan` field is the VLAN number (two VLANs on one MAC and port stay two entries, no row-id translation), the old `vlan_id` still maps through the VLAN table, 0 / out of range / null are empty, and empty-VLAN entries are removed when the same MAC and port come back with a VLAN; live check: on a LibreNMS 26.11+ instance the FDB entries carry VLAN numbers again after a sync
+- [ ] **VPN pairing by networks** (`tests/test_vpn_subnet_pairing.py`, migration 0259 up / down / up): a dial-in tunnel without a peer address pairs with the tunnel whose networks are the mirror of its own ("subnet_match"), while the other side keeps "ipsec_endpoint"; half a match, two candidates, 0.0.0.0/0 and the same device do not pair; host-style network spelling and order are normalised; changing the networks undoes the pairing; a DrayTek sync stores the networks; the VPN detail page shows both ends' networks and the pairing method in words
+- [ ] **DrayTek SSH key exchange fallback** (`tests/test_draytek.py` kex tests): a router that hangs unless group 1 is first is retried once with group 1 first and remembered (the next login goes straight to it); a wrong password is not retried; "Fetch host key" retries the same way, 30 seconds per try, and the page waits 75 seconds
+- [ ] **Garbled DrayTek peer address** (`tests/test_draytek.py::test_garbled_peer_address_is_not_stored`): `198.51.100.2200000000000000000` from the dial-in settings and a garbled dial-out server are not stored; valid IPs and host names are
+- [ ] **Two Vigors of one site-to-site VPN are paired** (`tests/test_draytek.py::test_two_vigors_of_one_site_to_site_tunnel_are_paired`, `test_pairing_finds_the_peer_on_any_of_its_wan_addresses`): A dial-in with the remote gateway set to B's WAN and B dial-out to A's WAN link both tunnels to each other's device (ipsec_endpoint); a VPN over B's WAN2 pairs too; live check: the customer's 2962 pair (to-branch / to-hq) shows one tunnel between the two routers on the topology
+- [ ] **DrayTek LAN-to-LAN profiles from `vpn list`** (`tests/test_draytek_cli.py` vpn_list / dial-in, `tests/test_draytek.py::test_vpn_profiles_from_the_summary_with_dial_in_and_live_status`, fixtures `real_29x2_vpn_list*.txt`): both list layouts parse (4.4.x with live status, 3.9.x without), a list shorter than its "Max." is incomplete; only profiles in use are read, profile 150 is read, dial-in profiles read `in` and not `out`; the dial-in type comes from the allowed types (one type mapped, several stay "other"), the peer from "Allow Dial-in from"; on 4.4.x an enabled but not online profile is "offline"; no username, password or PSK from the dial-in settings reaches the database or dataset status; an unrecognised list falls back to profiles 1 to 32; commands up to `vpn list 200 in` are allowed, 201 and `all` are not
+- [ ] **VPN remote site names** (`tests/test_topology.py::test_vpn_site_label_prefers_the_remote_name`, migration 0257 up / down / up): a site is labelled by the remote name, then the peer address, then the full tunnel name; a DrayTek sync stores the LAN-to-LAN profile name as the remote name, and the VPN list (under the name) and detail page show it (`tests/test_vpn_tunnel_crud.py::test_list_and_detail_carry_the_remote_name`); live check: on the customer's topology the dial-in sites of the 2952 and 2962 show their profile names and no "same name" tags
+- [ ] **DrayTek Port Redirection from `srv nat portmap table`** (`tests/test_draytek_cli.py`, `tests/test_draytek.py`, fixtures `real_29x2_srv_nat_*`): service names with spaces, numbers and IPs parse, "Disabled" rules keep their ports with protocol unknown, empty slots are skipped; a sync uses the table's ports and protocol (R01 tcp 25, R09 tcp 8080, R10 udp 3478) with the WAN address and enabled flag from showall, and the description reads `smtp 142 10.0.0.17 (DrayTek R01)`; when the table is unreadable the R rules keep no ports and the NAT dataset is "partial" with the raw output; live check: on the customer's 2952 / 2962 the NAT page and exposed services show 25 / 587 / 80 / 443 and the service names
+- [ ] **DrayTek Open Ports groups with several ports** (`tests/test_draytek.py::test_open_ports_group_with_several_ports_syncs`): `O01 UDP 53` / `O01 TCP 25` / `O01 TCP 110` become `O01`, `O01#2`, `O01#3` with their own protocol and port; a port removed from the group disappears on the next sync; an entry with port 0 is skipped; live check: the customer's third Vigor syncs without `nat_origin_external_unique`
+- [ ] **NAT sources named everywhere** (`tests/test_nat_sources.py`): every integration that writes NAT rules is registered in `nat_sources.SOURCES`; with two DrayTek routers, exposed services shows each rule's router name ("2952 hq" / "2962 hq") in the firewall column, and the NAT page source column still reads "DrayTek: <name>"
+- [ ] **Server SSL certificate swap, helper** (`tests/test_tls_apply_helper.py`): a confirmed swap keeps the new files (key keeps root:jtipam 640), deletes the staged key and keeps a backup; every rollback path puts the old files back and restarts: restart fails, the server does not present the new fingerprint (and if the old one cannot be verified either, the result is `rollback_failed`, not success), not confirmed in time, admin "Roll back now", a reboot while waiting (rolled back at boot once past the deadline) and a crash mid-apply; a confirmation for another id is ignored; nginx mode, a key that does not match, the same certificate, an oversized file and symlinked request or key files are refused without touching anything; a rolled-back apply drops its own backup, and "restore previous" takes the newest backup that differs from the certificate in use (found on a real install: after a rollback it used to restore the same certificate and was refused); backups are pruned to 5 and listed in `backups.json`; state is not world-readable; the helper imports only the standard library
+- [ ] **Server SSL certificate swap, backend and API** (`tests/test_server_cert.py`): leaf put first and the root left out of the served chain, missing intermediates are a warning (or filled from the system trust store), host mismatch / self-signed / expiring soon are warnings, expired / not yet valid / RSA below 2048 / Ed25519 / a mismatched key are refused, an encrypted key needs its password and is stored decrypted; staged files are 0700 / 0600; a second apply while one is pending is `tls_apply_busy`; confirm only works for the id awaiting confirmation; the API is admin only, never returns the key, refuses uploads in nginx mode (409), takes PEM, PFX and a certificate from Certificates, and audits upload, apply, confirm and the helper's result once
+- [ ] **Server SSL certificate swap, real install** (`INSTALL_ARGS='--tls-mode direct' scripts/test-fresh-install.sh debian:12`, check 7): `jt-ipam-tls-apply.path` is active and the helper is root-owned 755; a staged certificate is served after the swap, stays when confirmed, an unconfirmed one is rolled back within the time limit, a mismatched key is refused; the backend answers afterwards. Upgrade of an existing site installs the units too (`doctor` shows `jt-ipam-tls-apply.path enabled`)
+- [ ] **Server SSL certificate page** (System settings): in nginx mode the card only explains certificate distribution and links to Certificates; in direct mode it shows subject, domains, issuer, validity, fingerprint and file paths; Replace certificate (file, paste, PFX, from Certificates) → Check shows the findings and warnings → Apply with a confirmation limit → the page survives the backend restart, counts down and offers Keep (green) and Roll back now (red); leaving it unconfirmed rolls back and says why; Restore previous certificate appears only when a backup differs from the certificate in use; phone width has no horizontal scroll
+- [ ] **Edit account password field** (`views/Users.vue`): the label reads "New password (only to change it; at least 12 characters)", leaving it empty keeps the password, a new password shorter than 12 characters shows "at least 12 characters" and is not saved
+- [ ] **Docker image installs no OS packages** (`tests/test_docker_nonroot.py`): no `apt-get` / `apk` / `dnf` install in any stage, the backend installs with `pip install --only-binary=:all:` and its entrypoint waits for PostgreSQL with asyncpg (no `pg_isready`), the web stage is the Debian `nginx:stable` that ships openssl; live check: both targets build, `docker compose up` from `gen-env.sh` comes up healthy, the web container generates its self-signed certificate on first start, `https://localhost` answers and the admin from `.env` logs in
+- [ ] **CORS preflight with separate origins** (`tests/test_cors_custom_headers.py`): every custom header the web page sends (`Idempotency-Key`, `X-Warroom-Token`) is allowed; creating an IP change assessment works in the e2e setup
+- [ ] **Customer display name** (`e2e/customer-title.spec.ts`): the customer form has a Display name field; the list shows it in its own column and the customer page shows it
+- [ ] **Section edit form** (`tests/test_section_parent_cycle.py`, `e2e/section-edit-form.spec.ts`): the Sections list and the section page show the same fields (name, description, parent, customer, order, strict mode); the parent list leaves out the section and its children and loads every section; a parent that is the section itself or a child gets 422 `section_parent_cycle`
+- [ ] **Planning power** (#54, `tests/test_power_planning.py`, `e2e/rack-power.spec.ts`): two 800 W supplies on a 500 W device count 500 W, 250 W per feed with 50 / 50 shares and 500 W on one feed when both are on it; a null load is unknown and 0 is zero; shares not set give "shares not set" instead of an even split, one supply is 100%; unconnected load is listed and known total = assigned + unconnected + shares unknown; a device in another rack counts in its own rack while the feed shows both racks; incomplete data never shows "below warning" and no capacity shows "no planning capacity"; passive patch panels and excluded devices are left out with a reason; the power-profile save is refused on a stale revision, shares over 100%, another device's port or an exclusion without a reason; old ratings show "Old value, please confirm" and confirming keeps the value; deleting a used outlet, a feed with outlets or a panel with feeds gets 409; the outlet list shows the location path and who uses it
+- [ ] **Every button has an icon** (`tests/test_button_icons.py`): Cancel / Save / Confirm in the power, cabling, SFTP, RustDesk and rack dialogs have icons; the guard lists the exemptions (symbol buttons, toggle groups, link-style buttons)
+
+- [ ] **Assigning agent subnets does not silently take another agent's** (`tests/test_scan_agent_subnet_list.py`, `e2e/scan-agent-subnet-list.spec.ts`): the picker says "scanned by X"; saving asks for confirmation listing the subnets and their current agent, Cancel changes nothing, confirming moves them; the API without `move_from_other_agents` returns 409 `scan_agent_subnets_taken`; the audit diff has `moved`
+- [ ] **Topology pinned-subnet filter** (`e2e/topology-pinned-filter.spec.ts`): with pinned subnets the filter shows the CIDR (not just "+1"), a note says only pinned subnets are drawn, and "Show all subnets" clears it
+- [ ] **Stale pinned subnets are skipped** (`tests/test_pinned_subnets_cleanup.py`, `e2e/topology-pinned-filter.spec.ts`): deleted, archived or invisible subnets in the pinned list are not returned by `GET /me/preferences` and are dropped on save; the topology filter shows CIDRs only, never an ID, and the map draws
+- [ ] **Settings cards and system export hints** (`e2e/settings-cards-and-transfer.spec.ts`): the change assessment and maintenance cards use one setting per row; system export shows that it is counting (retry on failure) and why the button is disabled (counting, no category, short or mismatched passphrase); import says when the file or passphrase is missing
+- [ ] **Every card on the device page has a title icon** (`tests/test_page_header_icons.py`), including the rack diagram card
 
 - [ ] **OCS card shows OCS's own hardware** (device detail): manufacturer / model / serial come from OCS,
   not from device fields another source filled (a Windows device created by LibreNMS once showed
@@ -2352,6 +3259,17 @@ happy path of "an upload succeeded" is not enough.
   is being called); a base URL already ending in `/v1` is not doubled; chat and semantic search both work.
   Switching back to Ollama restores the `/api/tags` list. `select value from system_settings where key='llm'`
   must show **no plaintext key**, only `api_key_enc`; the settings page never returns the key itself.
+- [ ] **Wrong LLM provider** (`tests/test_llm_wrong_provider.py`, `e2e/llm-wrong-provider.spec.ts`): provider Ollama with the URL of a LiteLLM or vLLM server → load models, **Check
+  dimension**, **Thinking check**, AI chat and AI interpretation all say this is an OpenAI-compatible service and which option to choose; the other way round too.
+  Look at it once in each language.
+  - Right provider, wrong model name: the server's own words stay, never "wrong provider" (Ollama also answers 404 for a missing model)
+  - LiteLLM without a key (`/v1/models` answers 401) is recognised; the request that checks for the other API carries no `Authorization` (see the server's access log)
+  - A separate embedding URL with the other kind of API: the message is about the embedding server, not the chat server
+- [ ] **Embedding model asked for shorter vectors** (`tests/test_embedding_dimensions.py`): choose Qwen3-Embedding on an OpenAI-compatible server → **Check dimension**
+  is green and says the model normally returns longer vectors; a reindex reports `failed: 0` and semantic search finds things. For a model that already returns 768 the
+  requests in the server log have no `dimensions`; a model that cannot shorten still reports the mismatch; Ollama is never asked to shorten
+- [ ] **Backend restart time** (`tests/test_backend_graceful_shutdown.py`): with an SSH console and an AI chat open and at least one agent long polling, run
+  `systemctl restart jt-ipam-backend` → it stops within about 10 seconds and `journalctl -u jt-ipam-backend` shows no `State 'stop-sigterm' timed out` (one python3 helper process being killed is normal); agents and consoles reconnect. Try direct TLS mode once too
 - [ ] **Embedding dimension** (Admin → LLM / AI): the **Check dimension** button reports the model's actual
   dimension against the column size. After changing the embedding model, a reindex must report
   `failed: 0`, and if it reports `0 indexed` the failure count and reason must be visible, never a bare
@@ -2542,6 +3460,16 @@ happy path of "an upload succeeded" is not enough.
   scope limits MAC matching (empty = global) and "IPs without an agent" lists only the union of the enabled
   integrations' scopes; the list filters by section / subnet / unit and export follows the filter; a container
   whose old agent (2.4.2 or earlier) marks every NIC virtual still matches its IP
+- [ ] **OCS 3.x** (`tests/test_ocs_v3.py`, `e2e/ocs-v3.spec.ts`): "OCS version" 3.x hides the time zone, shows the
+  web interface URL and requires credentials; switching the version clears the inventory the integration wrote;
+  an integration set to 2.x against a 3.x server says so instead of "404"; the last-error column wraps a long URL
+  and stays inside the table
+- [ ] **OCS sync count**: `matched_ips` in the sync log equals the number of IP records with OCS data from that server, also when
+  cards report IPv4 and IPv6 rows (`tests/test_ocs_integration.py::test_full_sync_pages_and_applies`)
+- [ ] **OCS 3.x on a real server**: `bash scripts/ocs-test-target/run.sh` starts the official 3.1.0 backend, one 2.x
+  agent report and one real 3.x agent; run `tests/test_ocs3_real.py` with the line it prints (a view-only account
+  matches both computers; wrong password `ocs_auth_required`, no permission `ocs_v3_forbidden`, 2.x setting
+  `ocs_is_v3`); `run.sh down` removes it
 - [ ] **Consoles**: when the remote host ends an RDP / VNC session the console says so, and an RDP session that
   ends before any screen lists the server-side causes (`tests/test_rdp_remote_ended.py`); the FreeRDP engine
   leaves no `xfreerdp` / `Xvfb` behind after 20 connect / disconnect cycles (`ps` before and after); where aardwolf
@@ -2775,6 +3703,24 @@ happy path of "an upload succeeded" is not enough.
   unregistered address → the IP list has a row with a dashed orange marker, an Unmanaged tag, MAC and vendor and "seen by scan agent ·
   N minutes ago", not folded into a free range; clicking the grid cell or the row opens the address page with Probe (admins), Add and Back
   at the top right; after adding, it switches to the new record's IP page and the grid and list show it as a normal registered address
+- [ ] **Floor plan redesign** (`tests/test_floor_layout.py`, `src/utils/__tests__/floorplan.test.ts`, `src/utils/__tests__/floorStyle.test.ts`, `e2e/floorplan-editor.spec.ts`, `e2e/rack-floorplan-tray.spec.ts`):
+  - A location with no image and no size shows "No layout yet"; "Set up the layout" with 9 × 6 m shows the floor grid, the rulers and the unplaced racks at the side
+  - Arrange: the preview matches the result, front to front, and the room grows when the racks do not fit; with a background image it does not grow and says so
+  - Dragging snaps and shows centimetres; Shift selection and box selection, align, distribute, line up, R turns 90°, arrow keys, Delete, Ctrl+Z, Ctrl+Shift+Z; overlapping racks have a red outline
+  - After saving and reloading, positions, angles, room size and objects are the same; a layout someone else just saved is not overwritten; leaving with unsaved changes asks first
+  - Plans that had an image before the upgrade: racks are where they were, without a grid; after filling in the room size they stay at the same spot on the image at their real size; removing the image keeps the positions
+  - The location form also has the room width and depth, and cannot be saved with only one of them; enlarging a room without an image keeps the racks at their real position
+  - Colour by space, power, problems and type all have a legend; non-administrators do not see alert counts, read-only users have no edit button and the save endpoint refuses them
+  - Searching for a device name lights up its rack and fades the others; clicking a rack shows the summary, and "Open rack" goes to the Racks page
+  - PNG, SVG and print have a title and a legend, with a light background from the dark theme too; exports are audited
+  - Phone (390 wide): two-finger zoom, the summary is below the plan, racks can be placed and rotated, no horizontal scrollbar; checked in dark and light
+- [ ] **Rack toolbar, outline on hover and slot summary** (`e2e/rack-toolbar.spec.ts`, `src/utils/__tests__/rackGroupExport.test.ts`, `tests/test_device_cards.py`):
+  - "Hide groups" removes the brackets and labels on the right, survives a reload and applies to exported drawings; racks without groups have no such button
+  - Names on the left, centered or on the right apply at once and in exports; without a choice the system setting applies
+  - Pointing at a device draws one outline around the whole device (also over several U), with realistic drawings, line drawings and no drawings
+  - The rack thumbnail on the device page keeps its size and does not shrink and jump back, also on macOS with scroll bars always shown
+  - On the dashboard the outline of a rack has all four sides; names of narrow racks are not cut off and there is no extra scroll bar below them
+  - Pointing at an empty expansion slot shows how many kinds of cards fit in total and by type, and the numbers add up; low profile slots leave out full height cards; the install window has a line between list and preview (above and below each other on a phone)
 
 ---
 

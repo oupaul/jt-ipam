@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, HttpUrl, field_validator
 
 from app.schemas.base import StrictModel
 
-DNSServerType = Literal["powerdns", "bind9", "unbound_opnsense", "windows_dns", "univention_ucs", "technitium"]
+DNSServerType = Literal["powerdns", "bind9", "unbound_opnsense", "windows_dns", "univention_ucs", "technitium",
+                        "cloudflare"]
 
 
 class DNSServerCreate(StrictModel):
@@ -61,6 +62,8 @@ class DNSServerRead(StrictModel):
     compare_group_id: uuid.UUID | None = None
     last_sync_at: datetime | None
     last_error: str | None
+    #: 這個來源的各項選用資料讀不讀得到（Cloudflare：tunnel、access、zone_tls）；其他類型為 null
+    feature_status: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -73,6 +76,7 @@ class DNSZoneRead(StrictModel):
     managed: bool
     associated_subnet_ids: list[uuid.UUID]
     last_sync_at: datetime | None
+    server_name: str | None = None
 
 
 class DNSRecordRead(StrictModel):
@@ -88,12 +92,21 @@ class DNSRecordRead(StrictModel):
     last_seen_at: datetime | None
     # 依「IP 值」實查 ip_addresses 是否有對應位址（A/AAAA）；非 sync 的 hostname 比對結果
     matched_ip_id: uuid.UUID | None = None
+    #: 指到的位址有登錄，但這個帳號看不到它是哪一台（不可以說成沒有對應）
+    target_hidden: bool = False
     # 此記錄來自哪台整合 DNS 伺服器（來源欄顯示用）
     server_id: uuid.UUID | None = None
     server_name: str | None = None
     # merge=true 時：同一個比對群組裡相同的紀錄合併成這一筆，列出哪幾台都有
     servers: list[str] | None = None
     compare_group_name: str | None = None
+    #: 公開 DNS（Cloudflare）：網際網路看到的紀錄，不是內部 DNS
+    public: bool = False
+    #: 經過 Cloudflare 代理（橘色雲朵）；其他來源為 null
+    proxied: bool | None = None
+    comment: str | None = None
+    #: 公開 DNS 的 A／AAAA 指向我方哪個公網位址（防火牆名稱與介面）；不是我方的為 null
+    target_owner: str | None = None
 
 
 class DNSRecordTypeCount(StrictModel):
@@ -143,6 +156,10 @@ class DNSCompareGroupCreate(StrictModel):
     excluded_zones: Annotated[list[Annotated[str, Field(max_length=253)]], Field(max_length=500)] = []
     #: 比對哪些紀錄類型（預設 A、AAAA、PTR；可另選 CNAME、MX、TXT、NS、SRV、CAA）
     compare_types: Annotated[list[Annotated[str, Field(max_length=8)]], Field(max_length=20)] = ["A", "AAAA", "PTR"]
+    #: 排除 DHCP 範圍（預設不勾）、不比對的 FQDN（可用 *.example.com）、不比對的 IP／CIDR／起-迄
+    exclude_dhcp_ranges: bool = False
+    excluded_names: Annotated[list[Annotated[str, Field(max_length=255)]], Field(max_length=1000)] = []
+    excluded_ips: Annotated[list[Annotated[str, Field(max_length=100)]], Field(max_length=1000)] = []
 
     @field_validator("compare_types")
     @classmethod
@@ -159,6 +176,9 @@ class DNSCompareGroupUpdate(StrictModel):
     server_ids: list[uuid.UUID] | None = None
     excluded_zones: Annotated[list[Annotated[str, Field(max_length=253)]] | None, Field(max_length=500)] = None
     compare_types: Annotated[list[Annotated[str, Field(max_length=8)]] | None, Field(max_length=20)] = None
+    exclude_dhcp_ranges: bool | None = None
+    excluded_names: Annotated[list[Annotated[str, Field(max_length=255)]] | None, Field(max_length=1000)] = None
+    excluded_ips: Annotated[list[Annotated[str, Field(max_length=100)]] | None, Field(max_length=1000)] = None
 
     @field_validator("compare_types")
     @classmethod
@@ -191,6 +211,9 @@ class DNSCompareGroupRead(StrictModel):
     diff_count: int = 0
     excluded_zones: list[str] = []
     compare_types: list[str] = ["A", "AAAA", "PTR"]
+    exclude_dhcp_ranges: bool = False
+    excluded_names: list[str] = []
+    excluded_ips: list[str] = []
     #: 成員拉回來的 zone（正規化、排序）：給「不比對的 zone」選單用
     zones: list[str] = []
 

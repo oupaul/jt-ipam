@@ -24,7 +24,13 @@ from app.models.address import IPAddress
 from app.models.subnet import Subnet
 from app.models.user import User
 from app.models.vlan import VLAN
-from app.services.permission import filter_visible
+from app.services.permission import (
+    dns_zone_scope,
+    filter_visible,
+    firewall_data_scope,
+    firewall_origins,
+    virt_scope,
+)
 
 ResultType = Literal[
     "section", "subnet", "ip_address", "device", "vlan", "vm", "vm_record",
@@ -237,6 +243,63 @@ async def _search_mac(
     ]
 
 
+async def _search_mac_vm_and_ports(
+    session: AsyncSession, *, user: User, mac: str, limit: int
+) -> list[SearchHit]:
+    """MAC 也比對 VM 網卡與裝置自己的連接埠（2026-11-03：以前只比對 IP 記錄的 MAC，
+    VM 沒有 IP 記錄、或 MAC 只記在裝置連接埠上時，搜尋框與 AI 都說找不到）。
+
+    VM：主要 IP 看得到就導到那個 IP（type=vm），否則到虛擬化頁（type=vm_record，看得到那個叢集才有）。
+    連接埠：type=device，照裝置可見性。完整 MAC 用去掉分隔符號的比對（連接埠的 MAC 寫法各來源不一）。"""
+    from app.models.device import Device
+    from app.models.physical import DevicePort
+    from app.models.virt import VirtCluster, VirtualMachine, VMInterface
+    from app.services.mac_history import _hex_of, normalize_mac
+    from app.services.permission import visible_ids
+
+    full = normalize_mac(mac)
+    cleaned = mac.lower().replace("-", ":")
+    hits: list[SearchHit] = []
+
+    clusters = await virt_scope(session, user)
+    vm_cond = (VMInterface.mac == full) if full else cast(VMInterface.mac, String).ilike(f"%{cleaned}%")
+    vm_rows = (await session.execute(
+        select(VirtualMachine.id, VirtualMachine.name, VirtualMachine.kind, VirtualMachine.primary_ip_id,
+               VirtCluster.type, VirtCluster.name, VMInterface.mac, VirtCluster.id)
+        .join(VirtualMachine, VirtualMachine.id == VMInterface.vm_id)
+        .join(VirtCluster, VirtCluster.id == VirtualMachine.cluster_id)
+        .where(vm_cond).order_by(VirtualMachine.name).limit(limit))).all()
+    ip_ids = [r[3] for r in vm_rows if r[3]]
+    ips = {ip.id: ip for ip in (await session.execute(
+        select(IPAddress).where(IPAddress.id.in_(ip_ids))  # bounded: one page of search hits
+    )).scalars().all()} if ip_ids else {}
+    vis = set(await filter_visible(session, user=user, object_type="subnet",
+                                   object_ids=[ip.subnet_id for ip in ips.values()], required="read"))
+    for vid, name, kind, pip, platform, cluster, imac, cid in vm_rows:
+        kindlabel = "CT" if kind == "ct" else "VM"
+        ip = ips.get(pip) if pip else None
+        if ip is not None and ip.subnet_id in vis:
+            hits.append(SearchHit(type="vm", id=str(ip.id), label=name,
+                                  sublabel=f"{kindlabel} · {cluster} · {imac}", score=0.95))
+        elif clusters is None or cid in clusters:
+            hits.append(SearchHit(type="vm_record", id=f"{platform}.{vid}", label=name,
+                                  sublabel=f"{kindlabel} · {cluster} · {imac}", score=0.95))
+
+    port_cond = (_hex_of(DevicePort.mac_address) == full.replace(":", "")) if full \
+        else DevicePort.mac_address.ilike(f"%{cleaned}%")
+    port_rows = (await session.execute(
+        select(Device.id, Device.name, DevicePort.name, DevicePort.mac_address)
+        .join(Device, Device.id == DevicePort.device_id)
+        .where(port_cond).order_by(Device.name, DevicePort.name).limit(limit))).all()
+    vis_dev = await visible_ids(session, user=user, object_type="device") if port_rows else None
+    for did, dname, pname, pmac in port_rows:
+        if vis_dev is not None and did not in vis_dev:
+            continue
+        hits.append(SearchHit(type="device", id=str(did), label=dname,
+                              sublabel=f"{pname} · {pmac}", score=0.95))
+    return hits
+
+
 async def _search_vlan_number(
     session: AsyncSession, *, _user: User, number: int, limit: int
 ) -> list[SearchHit]:
@@ -315,6 +378,7 @@ async def _simple_block(
     session: AsyncSession, *, q: str, qlike: str, fuzzy: bool, limit: int,
     table: str, fields: set[str], mapping: dict[str, str], extra_cols: str = "",
     fuzzy_col: str | None = "name", fuzzy_min: float = 0.3, where_extra: str = "",
+    params: dict[str, Any] | None = None,
 ) -> list[Any]:
     """只比對名稱一類欄位的區塊：先排真的包含查詢字的（sub），再排相似度。
     以前只依相似度排，長名稱相似度低，被不含查詢字的短名稱擠出 LIMIT（issue #55）。"""
@@ -332,7 +396,7 @@ async def _simple_block(
          LIMIT :limit
         """  # noqa: S608
     sql = text(sql_str)
-    return list((await session.execute(sql, {"q": q, "qlike": qlike, "fuzzy": fuzzy, "limit": limit})).all())
+    return list((await session.execute(sql, {"q": q, "qlike": qlike, "fuzzy": fuzzy, "limit": limit, **(params or {})})).all())
 
 
 def _why(q: str, label: str | None, values: list[tuple[str | None, bool]]) -> list[str]:
@@ -478,25 +542,31 @@ async def _search_text_trgm(
     dev_f = F.get("device", set())
     for r in await _simple_block(
             session, q=q, qlike=qlike, fuzzy=fuzzy, limit=limit, table="devices", fields=dev_f,
-            mapping={"name": "name", "serial": "serial", "description": "description"},
-            extra_cols=", name, vendor, model, serial, description"):
-        why = _why(q, r.name, [(r.serial, "serial" in dev_f), (r.description, "description" in dev_f)])
+            mapping={"name": "name", "serial": "serial", "asset_tag": "asset_tag", "description": "description"},
+            extra_cols=", name, vendor, model, serial, asset_tag, description"):
+        why = _why(q, r.name, [(r.serial, "serial" in dev_f), (r.asset_tag, "asset_tag" in dev_f),
+                              (r.description, "description" in dev_f)])
         out.append(SearchHit(type="device", id=str(r.id), label=r.name,
                              sublabel=" · ".join(x for x in [" ".join(filter(None, [r.vendor, r.model])), *why] if x)
                              or None, score=min(float(r.score or 0), 1.0), substr=bool(r.sub)))
 
     # 虛擬機（名稱）—— 以前只有查詢是純數字時比對 VMID，沒有 IP 記錄的 VM 用名字搜不到（issue #55）
     if on("vm", "name"):
+        clusters = await virt_scope(session, user)
+        # 只看得到某幾個叢集的帳號：在取前幾筆之前就要過濾（有 IP 記錄的下面再看子網路權限）
+        vm_where = "" if clusters is None else \
+            " AND (v.primary_ip_id IS NOT NULL OR v.cluster_id = ANY(CAST(:clusters AS uuid[])))"
+        vm_params = params if clusters is None else {**params, "clusters": [str(c) for c in clusters]}
         vm_rows = (await session.execute(text(
-            """
-            SELECT v.id, v.name, v.kind, v.legacy_vmid, v.primary_ip_id, c.type AS platform, c.name AS cluster,
+            f"""
+            SELECT v.id, v.cluster_id, v.name, v.kind, v.legacy_vmid, v.primary_ip_id, c.type AS platform, c.name AS cluster,
                    similarity(v.name, :q) AS score, (v.name ILIKE :qlike) AS sub
               FROM virtual_machines v JOIN virt_clusters c ON c.id = v.cluster_id
-             WHERE v.name ILIKE :qlike OR (:fuzzy AND similarity(v.name, :q) > 0.3)
+             WHERE (v.name ILIKE :qlike OR (:fuzzy AND similarity(v.name, :q) > 0.3)){vm_where}
              ORDER BY sub DESC, score DESC
              LIMIT :limit
-            """
-        ), params)).all()
+            """  # noqa: S608 -- vm_where is one of two constants; values are bound
+        ), vm_params)).all()
         ip_ids = [r.primary_ip_id for r in vm_rows if r.primary_ip_id]
         ips = {ip.id: ip for ip in (await session.execute(
             select(IPAddress).where(IPAddress.id.in_(ip_ids))  # bounded: one page of search hits
@@ -512,16 +582,20 @@ async def _search_text_trgm(
                 out.append(SearchHit(type="vm", id=str(ip.id), label=r.name,
                                      sublabel=f"{kindlabel} · {r.cluster} · {str(ip.ip).split('/')[0]}",
                                      score=score, substr=bool(r.sub)))
-            else:
-                # 沒有（或看不到）IP 記錄：導到虛擬化頁（要全域讀取權限，search() 最後會濾）
+            elif clusters is None or r.cluster_id in clusters:
+                # 沒有（或看不到）IP 記錄：導到虛擬化頁（要看得到那個叢集）
                 out.append(SearchHit(type="vm_record", id=f"{r.platform}.{r.id}", label=r.name,
                                      sublabel=f"{kindlabel} · {r.cluster}", score=score, substr=bool(r.sub)))
 
     # VPN tunnels（名稱 / 對端）
-    vpn_f = F.get("vpn", set())
+    fw_scope = await firewall_data_scope(session, user)
+    origin_extra = "" if fw_scope is None else "AND source_origin = ANY(CAST(:origins AS text[]))"
+    origin_params = {} if fw_scope is None else {"origins": sorted(firewall_origins(fw_scope))}
+    vpn_f = F.get("vpn", set()) if fw_scope is None or fw_scope else set()
     for r in await _simple_block(
             session, q=q, qlike=qlike, fuzzy=fuzzy, limit=limit, table="vpn_tunnels", fields=vpn_f,
-            mapping={"name": "name", "peer": "b_endpoint"}, extra_cols=", name, type, status, b_endpoint"):
+            mapping={"name": "name", "peer": "b_endpoint"}, extra_cols=", name, type, status, b_endpoint",
+            where_extra=origin_extra, params=origin_params):
         why = _why(q, r.name, [(r.b_endpoint, "peer" in vpn_f)])
         out.append(SearchHit(type="vpn", id=str(r.id), label=r.name,
                              sublabel=" · ".join(x for x in [" ".join(filter(None, [r.type, r.status])), *why] if x)
@@ -541,16 +615,21 @@ async def _search_text_trgm(
                                 ("firewall", "opnsense_firewalls", ", name")):
         for r in await _simple_block(
                 session, q=q, qlike=qlike, fuzzy=fuzzy, limit=limit, table=table,
-                fields=F.get(rtype, set()), mapping={"name": "name"}, extra_cols=extra):
+                fields=F.get(rtype, set()), mapping={"name": "name"}, extra_cols=extra,
+                where_extra=origin_extra if rtype == "nat" else "",
+                params=origin_params if rtype == "nat" else {}):
             out.append(SearchHit(type=rtype, id=str(r.id), label=r.name,  # type: ignore[arg-type]
                                  sublabel=getattr(r, "type", None) if rtype == "nat" else None,
                                  score=min(float(r.score or 0), 1.0), substr=bool(r.sub)))
 
-    # DNS 紀錄（名稱 / 值）
+    # DNS 紀錄（名稱 / 值）：可以逐網域授權，在取前幾筆之前就要過濾
+    zones = await dns_zone_scope(session, user)
     for r in await _simple_block(
             session, q=q, qlike=qlike, fuzzy=fuzzy, limit=limit, table="dns_records",
-            fields=F.get("dns_record", set()), mapping={"name": "name", "value": "value"},
-            extra_cols=", name, type, value"):
+            fields=F.get("dns_record", set()) if zones is None or zones else set(),
+            mapping={"name": "name", "value": "value"}, extra_cols=", name, type, value",
+            where_extra="" if zones is None else "AND zone_id = ANY(CAST(:zones AS uuid[]))",
+            params={} if zones is None else {"zones": [str(z) for z in zones]}):
         out.append(SearchHit(type="dns_record", id=str(r.id), label=r.name,
                              sublabel=" ".join(filter(None, [r.type, r.value])) or None,
                              score=min(float(r.score or 0), 1.0), substr=bool(r.sub)))
@@ -647,8 +726,11 @@ async def search(
                     type="subnet", id=str(r.id), label=r.cidr,
                     sublabel=r.description, score=0.9,
                 ))
-    if kind == "mac" and on("ip_address", "mac"):
-        hits.extend(await _search_mac(session, user=user, mac=q, limit=limit_per_type))
+    if kind == "mac":
+        if on("ip_address", "mac"):
+            hits.extend(await _search_mac(session, user=user, mac=q, limit=limit_per_type))
+        # VM 網卡、裝置連接埠（類型關掉的，下面一起濾掉）
+        hits.extend(await _search_mac_vm_and_ports(session, user=user, mac=q, limit=limit_per_type))
     elif kind == "number":
         n = int(q)
         if 1 <= n <= 4094 and on("vlan", "number"):
@@ -671,18 +753,13 @@ async def search(
 
     final = sorted(best.values(), key=lambda h: h.score, reverse=True)
 
-    # RBAC：全域基礎設施類結果（VLAN / NAT / 防火牆 / 站對站 VPN / DNS / IP 申請）
-    # 只有管理員或具萬用讀取權限者可見；只被指派特定物件的帳號不得從搜尋窺見。
-    from app.services.permission import visible_ids as _vis
-    is_global = user.is_admin
+    # RBAC：全域基礎設施類結果（VLAN / 防火牆整合 / IP 申請；DNS、NAT、站對站 VPN、VM 在查詢時就依授權過濾，
+    # 防火牆整合那一類導到管理員的設定頁，逐台授權的人打不開，所以不列）
+    # 只有管理員或有「全域資料」授權者可見；只被指派特定物件的帳號不得從搜尋窺見。
+    from app.services.permission import has_global_read
+    is_global = await has_global_read(session, user)
     if not is_global:
-        for ot in ("subnet", "device", "customer", "section", "rack", "location"):
-            if await _vis(session, user=user, object_type=ot) is None:
-                is_global = True
-                break
-    if not is_global:
-        # 沒有 IP 記錄的 VM 要到虛擬化頁才看得到，而虛擬化頁要全域讀取權限
-        _global_types = {"vlan", "nat", "firewall", "vpn", "dns_record", "ip_request", "vm_record"}
+        _global_types = {"vlan", "firewall", "ip_request"}
         final = [h for h in final if h.type not in _global_types]
 
     return {

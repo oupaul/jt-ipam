@@ -20,7 +20,7 @@ import {
 } from "@/api/phase3";
 import {
   AiAuditIcon, AnomalyIcon, DownloadIcon, ExportIcon, EyeIcon, EyeOffIcon, IdentifyIcon, InfoIcon, PendingIcon, SettingsIcon,
-  TestIcon, renderIcon,
+  TestIcon, renderIcon, CancelIcon, PlusIcon, SaveIcon,
 } from "@/icons";
 import { useAuthStore } from "@/stores/auth";
 import { renderMarkdown } from "@/utils/markdown";
@@ -168,12 +168,13 @@ async function doIgnore(ipId: string, category: string) {
 
 const CATEGORY_KEYS = [
   "ip_conflicts", "arp_flux", "l2_subnet_bleed", "mac_drifts", "ghost_ips", "unauthorized_ips", "rogue_dhcp",
-  "external_exposure", "dangling_dns", "dns_compare_mismatch", "duplicate_ip_records", "suspicious_changes",
+  "external_exposure", "dangling_dns", "public_dns", "dns_compare_mismatch", "duplicate_ip_records", "suspicious_changes",
   "fw_rule_rot",
   "arp_only_liveness",
   "stale_device_links",
   "mac_flapping",
   "identity_changes",
+  "k8s_conflicts",
 ];
 const route = useRoute();
 const router = useRouter();
@@ -183,13 +184,14 @@ const activeTab = ref(
   CATEGORY_KEYS.includes(String(route.query.tab)) ? String(route.query.tab) : "ip_conflicts");
 
 type CatKey = "ip_conflicts" | "arp_flux" | "l2_subnet_bleed" | "mac_drifts" | "ghost_ips" | "unauthorized_ips"
-  | "rogue_dhcp" | "external_exposure" | "dangling_dns" | "dns_compare_mismatch" | "duplicate_ip_records"
+  | "rogue_dhcp" | "external_exposure" | "dangling_dns" | "public_dns" | "dns_compare_mismatch" | "duplicate_ip_records"
   | "suspicious_changes"
   | "fw_rule_rot"
   | "arp_only_liveness"
   | "stale_device_links"
   | "mac_flapping"
-  | "identity_changes";
+  | "identity_changes"
+  | "k8s_conflicts";
 const CATEGORIES: { key: CatKey; label: () => string }[] = [
   { key: "ip_conflicts", label: () => t("anomaly.ip_conflicts") },
   // 2026-10-09：同一台主機多張網卡（從 IP 衝突分出來）、兩個子網段混在同一個二層
@@ -201,6 +203,7 @@ const CATEGORIES: { key: CatKey; label: () => string }[] = [
   { key: "rogue_dhcp", label: () => t("anomaly.rogue_dhcp") },
   { key: "external_exposure", label: () => t("anomaly.exposure") },
   { key: "dangling_dns", label: () => t("anomaly.dangling_dns") },
+  { key: "public_dns", label: () => t("anomaly.public_dns") },
   // 2026-10-10：DNS 比對群組各台不一樣（持續超過寬限時間的才列）
   { key: "dns_compare_mismatch", label: () => t("anomaly.dns_compare_mismatch") },
   { key: "duplicate_ip_records", label: () => t("anomaly.dup_ip") },
@@ -210,6 +213,8 @@ const CATEGORIES: { key: CatKey; label: () => string }[] = [
   { key: "stale_device_links", label: () => t("anomaly.stale_link") },
   { key: "mac_flapping", label: () => t("anomaly.mac_flapping") },
   { key: "identity_changes", label: () => t("anomaly.identity_changes") },
+  // 2026-11-18：Kubernetes 佔用的位址跟 IPAM 打架（沒有設定叢集就是空的）
+  { key: "k8s_conflicts", label: () => t("anomaly.k8s_conflicts") },
 ];
 
 const rogueTitle = computed(() =>
@@ -233,13 +238,14 @@ const anyFindings = computed(() => {
   return !!r && (r.ip_conflicts.length + r.mac_drifts.length + r.ghost_ips.length
     + r.unauthorized_ips.length + (r.rogue_dhcp?.length ?? 0)
     + (r.external_exposure?.length ?? 0) + (r.dangling_dns?.length ?? 0)
-    + (r.dns_compare_mismatch?.length ?? 0)
+    + (r.public_dns?.length ?? 0) + (r.dns_compare_mismatch?.length ?? 0)
     + (r.duplicate_ip_records?.length ?? 0) + (r.suspicious_changes?.length ?? 0)
     + (r.fw_rule_rot?.length ?? 0)
     + (r.arp_only_liveness?.length ?? 0)
     + (r.stale_device_links?.length ?? 0)
     + (r.mac_flapping?.length ?? 0)
     + (r.identity_changes?.length ?? 0)
+    + (r.k8s_conflicts?.length ?? 0)
     + (r.arp_flux?.length ?? 0) + (r.l2_subnet_bleed?.length ?? 0)
     + (r.mac_drift_reference?.length ?? 0)) > 0;
 });
@@ -350,6 +356,8 @@ const CAT_KEYS: Record<CatKey, string[]> = {
                       "names", "owner", "rules", "ip_address_id"],
   // 同一個比對群組裡相同的紀錄合成一筆：server 會列出哪幾台都有，compare_group 是哪一組
   dangling_dns: ["name", "value", "live", "type", "zone", "server", "compare_group"],
+  // 公開 DNS 的設定問題：origin_exposed 一個來源站一列，names 是查得到來源站的那些名稱
+  public_dns: ["kind", "name", "type", "value", "names", "zone", "server", "detail"],
   // 哪一組、哪個 zone 的哪筆紀錄，哪幾台有、哪幾台沒有、從什麼時候開始
   dns_compare_mismatch: ["group", "zone", "name", "type", "value", "present_on", "missing_on", "first_seen_at"],
   duplicate_ip_records: ["ip", "live", "records"],
@@ -367,7 +375,8 @@ const CAT_KEYS: Record<CatKey, string[]> = {
                        "mac_changed_at", "ip_id"],
   // 類型或 OS 突變：哪個 IP、從什麼變成什麼，再看現在判讀出的型號與 OS
   identity_changes: ["ip", "live", "hostname", "device_kind", "shifts", "device_model", "os_guess", "last_at",
-                     "ip_id"],
+                     "ip_id"],  // 哪一類衝突、哪個位址（集區是起訖、網段是 CIDR）、哪個叢集的什麼物件、跟 IPAM 的哪裡打架
+  k8s_conflicts: ["kind", "ip", "live", "cluster", "what", "detail", "ip_address_id"],
 };
 // 設備類型（IP 記錄上掃描代理判讀出的類型）：各頁都可以在「欄位」勾選；只有「類型或 OS 突變」預設顯示
 const CAT_HIDDEN: Partial<Record<CatKey, string[]>> = {
@@ -378,6 +387,7 @@ const CAT_HIDDEN: Partial<Record<CatKey, string[]>> = {
   mac_drifts: ["locations"],
   mac_flapping: ["ip_id", "days", "device_kind"],
   identity_changes: ["ip_id"],
+  k8s_conflicts: ["ip_address_id"],
   ghost_ips: ["ip_address_id", "device_kind"],
   arp_only_liveness: ["device_kind"],
   stale_device_links: ["device_kind", "ip_id"],
@@ -404,7 +414,7 @@ function pretty(k: string, val: any): string {
   // kind 是分類代碼（exposed_unmonitored…），要翻成看得懂的字，不能把 enum 直接印給人看
   // kind 橫跨三類（對外曝險 exp_*、可疑變更 chg_*、防火牆規則劣化 rotk_*），找得到才翻，找不到就原樣顯示
   if (k === "kind") {
-    for (const p of ["anomaly.exp_", "anomaly.chg_", "anomaly.rotk_"]) {
+    for (const p of ["anomaly.exp_", "anomaly.chg_", "anomaly.rotk_", "anomaly.k8sk_", "anomaly.pdnsk_"]) {
       const key = `${p}${val}`;
       if (te(key)) return t(key);
     }
@@ -447,7 +457,7 @@ function renderLocation(o: Record<string, any>) {
   ]);
 }
 const SEEN_VENDOR: Record<string, string> = {
-  opnsense: "OPNsense", pfsense: "pfSense", fortigate: "FortiGate", paloalto: "Palo Alto", checkpoint: "Check Point",
+  opnsense: "OPNsense", pfsense: "pfSense", fortigate: "FortiGate", paloalto: "Palo Alto", sophos: "Sophos", vyos: "VyOS", openwrt: "OpenWrt", draytek: "DrayTek", checkpoint: "Check Point",
   mikrotik: "MikroTik", librenms: "LibreNMS", adguard: "AdGuard", proxmox: "Proxmox",
   windows_dhcp: "Windows DHCP", kea_dhcp: "Kea DHCP", isc_dhcp: "ISC DHCP", technitium: "Technitium DHCP",
 };
@@ -784,6 +794,16 @@ function catCols(key: CatKey): DataTableColumns<any> {
         ]),
     } as any);
   }
+  // 維護排程範圍內的發現（2026-11-01）：前面多一欄「維護中」，滑過看是哪個維護；只靜音的不會發通知
+  if (shownRows(key).some((r) => r.maintenance)) {
+    cols.unshift({
+      title: t("maint.col"), key: "maintenance", width: 96,
+      render: (r: any) => (r.maintenance
+        ? h(NTag, { size: "small", bordered: false, type: "warning", title: r.maintenance.title },
+            () => (r.maintenance.behavior === "mute" ? t("maint.tag_muted") : t("maint.tag_marked")))
+        : null),
+    } as any);
+  }
   return cols;
 }
 /** 表格總寬：欄位加總，超過畫面時左右捲動（原本寫死 600，欄位一多就擠在一起） */
@@ -1047,8 +1067,8 @@ onMounted(() => { void loadIgnorable(); void loadLast(); });
                 :placeholder="t('anomaly.scope_none')" />
       <template #footer>
         <n-space justify="end">
-          <n-button @click="scopeShow = false">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" :loading="scopeSaving" @click="saveScope">
+          <n-button @click="scopeShow = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" :loading="scopeSaving" @click="saveScope"><template #icon><n-icon><SaveIcon /></n-icon></template>
             {{ t("common.save") }}
           </n-button>
         </n-space>
@@ -1107,8 +1127,8 @@ onMounted(() => { void loadIgnorable(); void loadLast(); });
                         @click="removeSchedTime(i)">✕</n-button>
             </div>
             <n-button size="small" quaternary :disabled="!sched.schedule_enabled"
-                      @click="patchSched({ times: [...sched.times, '12:00'] })">
-              + {{ t("anomaly.sched_add_time") }}
+                      @click="patchSched({ times: [...sched.times, '12:00'] })"><template #icon><n-icon><PlusIcon /></n-icon></template>
+              {{ t("anomaly.sched_add_time") }}
             </n-button>
           </div>
           <p class="sched-hint">{{ t("anomaly.sched_times_hint") }}</p>
@@ -1120,7 +1140,7 @@ onMounted(() => { void loadIgnorable(); void loadLast(); });
       </n-space>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="schedShow = false">{{ t("common.close") }}</n-button>
+          <n-button @click="schedShow = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.close") }}</n-button>
         </n-space>
       </template>
     </n-modal>

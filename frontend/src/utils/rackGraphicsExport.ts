@@ -14,6 +14,7 @@ import { RACK_OTHER_COLOR, rackTypeColor as colorFor } from "@/utils/rackColors"
 import { boardList } from "@/utils/rackSlots";
 import { finishColors, normalizeFinish, PLY_COLOR, ANGLE_HOLE_PITCH_PX, ANGLE_PLY_PX } from "@/utils/rackFinish";
 import { saveBlob } from "@/utils/saveFile";
+import { groupBrackets } from "@/utils/rackGroups";
 
 export type RackNameAlign = "left" | "center" | "right";
 
@@ -170,6 +171,33 @@ export function deviceBox(
   };
 }
 
+/**
+ * 裝置群組的括線（與畫面 RackDiagram.vue 的群組軌同一套規則，見 utils/rackGroups.ts）。
+ * 匯出圖不分正背面，兩面的裝置都畫，所以兩面的成員都框進來。座標相對於機櫃頂端。
+ */
+const GROUP_LANE_PX = 10;
+const GROUP_LABEL_PX = 130;
+interface GroupMark { id: string; color: string; label: string; lane: number; y: number; h: number; ticks: number[] }
+function groupMarks(d: ExportDiagram, colW: number): { marks: GroupMark[]; lanes: number } {
+  const devs = (d.devices || []).map((x: any) => ({ ...x, rack_face: "front" as const }));
+  const marks: GroupMark[] = [];
+  for (const b of groupBrackets(devs, "front")) {
+    const boxes = b.members.map((m) => deviceBox(d, m, colW)).filter((x): x is NonNullable<typeof x> => !!x);
+    if (!boxes.length) continue;
+    const y = Math.min(...boxes.map((x) => x.y));
+    const bottom = Math.max(...boxes.map((x) => x.y + x.h));
+    const name = b.name.length > 16 ? `${b.name.slice(0, 15)}…` : b.name;
+    marks.push({ id: b.id, color: b.color, label: `${name} ${b.here}/${b.total}`, lane: b.lane, y,
+                 h: Math.max(10, bottom - y), ticks: boxes.map((x) => x.y + x.h / 2 - y) });
+  }
+  return { marks, lanes: marks.reduce((a, m) => Math.max(a, m.lane + 1), 0) };
+}
+/** 有群組的機櫃右側要多留的寬度（括線軌道＋標籤） */
+function groupRailW(d: ExportDiagram): number {
+  const { lanes } = groupMarks(d, colWidth(d));
+  return lanes ? lanes * GROUP_LANE_PX + GROUP_LABEL_PX : 0;
+}
+
 /** 並排版面：每台機櫃的左緣與頂端 y（底部對齊）。 */
 function layout(diagrams: ExportDiagram[], alignToPx: number) {
   const { gutter, pad, headerH } = GEO;
@@ -180,7 +208,7 @@ function layout(diagrams: ExportDiagram[], alignToPx: number) {
     const colW = colWidth(d);
     const side = sidePx(d);
     const rackLeft = x + gutter + side;          // rackLeft＝19 吋設備區的左緣
-    x += gutter + side * 2 + colW + COL_GAP;
+    x += gutter + side * 2 + colW + COL_GAP + groupRailW(d);
     return { d, rackLeft, colW, side, top: headerH + pad + (maxH - heights[i]), h: heights[i] };
   });
   return { blocks, W: x - COL_GAP + pad, H: headerH + pad * 2 + maxH };
@@ -253,6 +281,9 @@ function newKindSvg(d: ExportDiagram, rows: RowBox[], rackLeft: number, colW: nu
   return [under, over];
 }
 
+/** 有外殼的機櫃（顏色套在外殼、立柱與頂底板） */
+const CABINET = new Set(["rack", "industrial"]);
+
 function boardColor(kind: string | null | undefined): string {
   if (kind === "wood_shelf") return "#b5813f";
   if (kind === "wire_shelf") return "#b9bfc5";
@@ -287,25 +318,26 @@ export function buildRacksSvg(
     p.push(`<text x="${rackLeft - sw - side}" y="${pad + 16}" font-size="14" font-weight="bold">${esc(d.name)} (${esc(label)})</text>`);
     const [under, over] = fresh ? newKindSvg(d, rows, rackLeft, colW, side, top, h, defs) : [[], []];
     p.push(...under);
+    const cab = CABINET.has(kind) ? finishColors(kind, d.finish) : finishColors("rack", null);
 
     // 機櫃是箱體、層架只有兩支側架 + 層板
     if (!shelf && !fresh) {
       if (side > 0) {
         // 櫃體外殼＋兩側走線空間（刻線＝理線槽），與畫面的 --rd-side 同一個值
         const x0 = rackLeft - sw - side;
-        p.push(`<rect x="${x0}" y="${top}" width="${colW + 2 * sw + 2 * side}" height="${h}" fill="#f7f8f9" stroke="#888" stroke-width="1.5"/>`);
+        p.push(`<rect x="${x0}" y="${top}" width="${colW + 2 * sw + 2 * side}" height="${h}" fill="${cab.shell}" stroke="${cab.edge}" stroke-width="1.5"/>`);
         for (const cx of [x0, rackLeft + colW + sw]) {
-          p.push(`<rect class="rack-channel" x="${cx}" y="${top}" width="${side}" height="${h}" fill="#eceef0"/>`);
+          p.push(`<rect class="rack-channel" x="${cx}" y="${top}" width="${side}" height="${h}" fill="${cab.side}"/>`);
           for (let ty = top + 7; ty < top + h; ty += 14) {
-            p.push(`<line x1="${cx + 2}" y1="${ty}" x2="${cx + side - 2}" y2="${ty}" stroke="#c4c9cf" stroke-width="1.5"/>`);
+            p.push(`<line x1="${cx + 2}" y1="${ty}" x2="${cx + side - 2}" y2="${ty}" stroke="${cab.tick}" stroke-width="1.5"/>`);
           }
         }
       }
-      p.push(`<rect x="${rackLeft}" y="${top}" width="${colW}" height="${h}" fill="#f5f5f5" stroke="#888" stroke-width="1.5"/>`);
+      p.push(`<rect x="${rackLeft}" y="${top}" width="${colW}" height="${h}" fill="${cab.inner}" stroke="${cab.edge}" stroke-width="1.5"/>`);
       // 頂板與底座：整個櫃寬的實心板（與畫面、嵌入圖同一組尺寸：頂 50mm、底 75mm）
       const roof = Number(d.render_top_px ?? 0) || 0;
       const base = rows[rows.length - 1]?.board ?? 0;
-      const [fill, line] = kind === "industrial" ? ["#8a9098", "#5a5f69"] : ["#cdd2d8", "#888"];
+      const { panel: fill, line } = cab;
       const x0 = rackLeft - sw - side;
       const fw = colW + 2 * sw + 2 * side;
       if (roof > 0) p.push(`<rect class="rack-roof" x="${x0}" y="${top}" width="${fw}" height="${roof}" fill="${fill}" stroke="${line}" stroke-width="1"/>`);
@@ -313,7 +345,7 @@ export function buildRacksSvg(
     }
     const post = postSpan(d);
     for (const px of (fresh ? [] : [rackLeft - sw, rackLeft + colW])) {
-      p.push(`<rect x="${px}" y="${top + post.y}" width="${sw}" height="${post.h}" fill="${postColor(kind)}" stroke="#8a8f95" stroke-width="0.5"/>`);
+      p.push(`<rect x="${px}" y="${top + post.y}" width="${sw}" height="${post.h}" fill="${CABINET.has(kind) ? cab.post : postColor(kind)}" stroke="#8a8f95" stroke-width="0.5"/>`);
     }
 
     for (const r of rows) {
@@ -357,6 +389,22 @@ export function buildRacksSvg(
       }
     }
     p.push(...over);
+    // 裝置群組：機櫃右側（側板外）一條同色括線，開口朝機櫃，每台成員一個刻度，標籤在所有軌道右邊
+    const { marks, lanes } = groupMarks(d, colW);
+    const railX = rackLeft + colW + sw + side + 6;
+    for (const m of marks) {
+      const bx = railX + m.lane * GROUP_LANE_PX;
+      const y0 = top + m.y;
+      const path = `M${bx} ${y0} H${bx + 6} V${y0 + m.h} H${bx}`;
+      const ticks = m.ticks.map((ty) => `<line x1="${bx}" y1="${y0 + ty}" x2="${bx + 6}" y2="${y0 + ty}" stroke="${m.color}" stroke-width="2"/>`).join("");
+      const lx = railX + lanes * GROUP_LANE_PX + 4;
+      const lw = Math.min(GROUP_LABEL_PX - 8, m.label.length * 6.4 + 12);
+      const ly = y0 + m.h / 2;
+      p.push(`<g class="rack-group"><path d="${path}" fill="none" stroke="${m.color}" stroke-width="2"/>${ticks}`
+        // 外框樣式（同畫面）：群組色邊框＋淡底、深色字
+        + `<rect x="${lx}" y="${ly - 9}" width="${lw}" height="18" rx="4" fill="${m.color}" fill-opacity="0.15" stroke="${m.color}"/>`
+        + `<text x="${lx + 6}" y="${ly + 4}" font-size="11" font-weight="bold" fill="#1f2937">${esc(m.label)}</text></g>`);
+    }
   }
   if (defs.size) p.splice(defsAt, 0, `<defs>${[...defs].join("")}</defs>`);
   p.push(`</svg>`);
@@ -422,26 +470,28 @@ export function buildRacksDrawio(
       }
     }
     cells.push(`<mxCell id="t${n++}" value="${esc(`${d.name} (${label})`)}" style="text;html=1;align=left;verticalAlign=middle;fontStyle=1;fontSize=14;" vertex="1" parent="1"><mxGeometry x="${rackLeft - sw - side}" y="${pad}" width="${colW + 2 * side}" height="20" as="geometry"/></mxCell>`);
+    // draw.io 只認六位數的色碼
+    const cab = Object.fromEntries(Object.entries(finishColors(CABINET.has(kind) ? kind : "rack", CABINET.has(kind) ? d.finish : null)).map(([k, v]) => [k, v.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3")]));
     if (!shelf && !fresh && side > 0) {
       // 櫃體外殼＋兩側走線空間
       const x0 = rackLeft - sw - side;
-      cells.push(`<mxCell id="c${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f7f8f9;strokeColor=#888888;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="${x0}" y="${top}" width="${colW + 2 * sw + 2 * side}" height="${h}" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="c${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${cab.shell};strokeColor=${cab.edge};strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="${x0}" y="${top}" width="${colW + 2 * sw + 2 * side}" height="${h}" as="geometry"/></mxCell>`);
       for (const cx of [x0, rackLeft + colW + sw]) {
-        cells.push(`<mxCell id="m${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#eceef0;strokeColor=#c4c9cf;dashed=1;" vertex="1" parent="1"><mxGeometry x="${cx}" y="${top}" width="${side}" height="${h}" as="geometry"/></mxCell>`);
+        cells.push(`<mxCell id="m${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${cab.side};strokeColor=${cab.tick};dashed=1;" vertex="1" parent="1"><mxGeometry x="${cx}" y="${top}" width="${side}" height="${h}" as="geometry"/></mxCell>`);
       }
     }
     if (!shelf && !fresh) {
-      cells.push(`<mxCell id="r${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#888888;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="${rackLeft}" y="${top}" width="${colW}" height="${h}" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="r${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${cab.inner};strokeColor=${cab.edge};strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="${rackLeft}" y="${top}" width="${colW}" height="${h}" as="geometry"/></mxCell>`);
       const roof = Number(d.render_top_px ?? 0) || 0;
       const base = rows[rows.length - 1]?.board ?? 0;
-      const [fill, line] = kind === "industrial" ? ["#8a9098", "#5a5f69"] : ["#cdd2d8", "#888888"];
+      const { panel: fill, line } = cab;
       const x0 = rackLeft - sw - side;
       if (roof > 0) box("rr", x0, top, colW + 2 * sw + 2 * side, roof, `fillColor=${fill};strokeColor=${line};`);
       if (base > 0) box("rb", x0, top + h - base, colW + 2 * sw + 2 * side, base, `fillColor=${fill};strokeColor=${line};`);
     }
     const post = postSpan(d);
     for (const px of (fresh ? [] : [rackLeft - sw, rackLeft + colW])) {
-      cells.push(`<mxCell id="p${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${postColor(kind)};strokeColor=#8a8f95;" vertex="1" parent="1"><mxGeometry x="${px}" y="${top + post.y}" width="${sw}" height="${post.h}" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="p${n++}" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${CABINET.has(kind) ? cab.post : postColor(kind)};strokeColor=#8a8f95;" vertex="1" parent="1"><mxGeometry x="${px}" y="${top + post.y}" width="${sw}" height="${post.h}" as="geometry"/></mxCell>`);
     }
     for (const r of rows) {
       const y = top + r.y;
@@ -458,6 +508,13 @@ export function buildRacksDrawio(
       cells.push(`<mxCell id="dev${n++}" value="${esc(dev.name ?? "")}" style="rounded=0;whiteSpace=wrap;html=1;fillColor=${colorFor(dev.type)};strokeColor=#000000;fontColor=#ffffff;fontStyle=1;align=${align};spacingLeft=6;spacingRight=6;" vertex="1" parent="1"><mxGeometry x="${rackLeft + b.x + 1}" y="${top + b.y + 1}" width="${Math.max(1, b.w - 2)}" height="${Math.max(1, b.h - 2)}" as="geometry"/></mxCell>`);
     }
     for (const f of kallaxOver) f();
+    // 裝置群組：右開的括線（只畫上、右、下三邊）＋標籤
+    const { marks, lanes } = groupMarks(d, colW);
+    const railX = rackLeft + colW + sw + side + 6;
+    for (const m of marks) {
+      cells.push(`<mxCell id="grp${n++}" value="" style="shape=partialRectangle;whiteSpace=wrap;html=1;left=0;top=1;right=1;bottom=1;fillColor=none;strokeColor=${m.color};strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="${railX + m.lane * GROUP_LANE_PX}" y="${top + m.y}" width="6" height="${m.h}" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="gl${n++}" value="${esc(m.label)}" style="rounded=1;whiteSpace=wrap;html=1;fillColor=${m.color};fillOpacity=15;strokeColor=${m.color};fontColor=#1f2937;fontStyle=1;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1"><mxGeometry x="${railX + lanes * GROUP_LANE_PX + 4}" y="${top + m.y + m.h / 2 - 9}" width="${GROUP_LABEL_PX - 8}" height="18" as="geometry"/></mxCell>`);
+    }
   }
   return (
     `<mxfile host="jt-ipam"><diagram name="${esc(title)}">` +

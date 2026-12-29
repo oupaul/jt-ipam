@@ -5,7 +5,9 @@
  *
  * 預設 read-only 顯示完整欄位；按「編輯」進 edit 模式才能改。
  */
+import CertDeliveryPanel from "@/components/CertDeliveryPanel.vue";
 import { computed, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { formatVlanList } from "@/utils/vlanList";
 import { useI18n } from "vue-i18n";
 import {
   NModal, NCard, NSpace, NButton, NDescriptions, NDescriptionsItem,
@@ -18,6 +20,7 @@ import {
 import { useAuthStore } from "@/stores/auth";
 import { apiClient, apiErrMsg } from "@/api/client";
 import type { IPAddress } from "@/types";
+import type { CertDeliveryAgent } from "@/api/certificates";
 import {
   getAddress, updateAddress, deleteAddress, createAddress, getDeviceSuggestion, applyDeviceSuggestion,
   getSameMacAddresses, type IPAddressUpdate, type DeviceSuggestion,
@@ -29,8 +32,13 @@ import { rangeContaining } from "@/utils/ipColumns";
 import { getAddressHistory, getAddressSwitchPort, type HistoryFacet, type IPChangeLog,
   type SwitchPortInfo } from "@/api/ip_history";
 import { clearHostnameSource, getHostnameSources, type HostnameSources } from "@/api/hostname";
-import { EditIcon, SaveIcon, CancelIcon, DeleteIcon, PlusIcon, LinkIcon, TerminalIcon, DisplayIcon, VncIcon, NoVncIcon, SearchIcon, FilesIcon, IdentifyIcon, RustDeskIcon, ChevronDownIcon, ChangeImpactIcon, CheckIcon } from "@/icons";
+import { EditIcon, SaveIcon, CancelIcon, DeleteIcon, PlusIcon, LinkIcon, TerminalIcon, DisplayIcon, VncIcon, NoVncIcon, SearchIcon, FilesIcon, IdentifyIcon, RustDeskIcon, ChevronDownIcon, ChangeImpactIcon, CheckIcon, SunshineIcon } from "@/icons";
 import CopyButton from "@/components/CopyButton.vue";
+import { Sunshine, type SunshineHost } from "@/api/sunshineAdmin";
+import { sunshineForm } from "@/utils/sunshine";
+import SunshineConnectButton from "@/components/SunshineConnectButton.vue";
+import SunshineSetupModal from "@/components/SunshineSetupModal.vue";
+import MaintenanceQuickButton from "@/components/MaintenanceQuickButton.vue";
 import InvestigateModal from "@/components/InvestigateModal.vue";
 import ChangeImpactWizard from "@/components/ChangeImpactWizard.vue";
 import { useChangeImpact } from "@/composables/useChangeImpact";
@@ -41,13 +49,15 @@ import { ArrowLeft as ArrowLeftIcon } from "@iconoir/vue";
 import { fmtDateTime, fmtRelative } from "@/utils/datetime";
 import { rustdeskOs } from "@/utils/rustdeskOs";
 import { sourceLabel } from "@/utils/sourceLabel";
-import { daysSince, differsFrom, reporterLabel } from "@/utils/hostnameReports";
+import { daysSince, differsFrom, hostnameSourceLabel, reporterLabel, reverseDnsProblem } from "@/utils/hostnameReports";
 import { useCustomers } from "@/composables/useCustomers";
 import ConsoleEgressSelect from "@/components/ConsoleEgressSelect.vue";
+import CustomFieldInputs from "@/components/CustomFieldInputs.vue";
 import { virtTagText } from "@/utils/virt";
 import { useChangeLogDim } from "@/composables/useChangeLogDim";
 import { useRouter, type RouteLocationRaw } from "vue-router";
 import { getDevice, listDevices, type Device } from "@/api/basic";
+import { listDeviceGroups } from "@/api/deviceGroups";
 import { getAddressRelations, type RelationNode } from "@/api/relations";
 import { listDhcpRanges } from "@/api/integrations";
 import { logRustDeskLocalOpen } from "@/api/rustdeskWeb";
@@ -89,6 +99,18 @@ function deviceLabel(id: string | null | undefined): string {
 }
 const deviceOptions = computed(() =>
   devices.value.map((d) => ({ label: d.name, value: d.id })));
+
+// 共用給裝置群組的選項：只有管理員看得到這個欄位，所以只有管理員才去載
+const groupOptions = ref<{ label: string; value: string }[]>([]);
+let groupsLoaded = false;
+async function ensureGroupsLoaded() {
+  if (groupsLoaded || !auth.me?.is_admin) return;
+  groupsLoaded = true;
+  try {
+    groupOptions.value = (await listDeviceGroups()).map((g) => ({
+      label: `${g.name} · ${t(`device_groups.kind_${g.kind}`)}`, value: g.id }));
+  } catch { groupsLoaded = false; }
+}
 
 // DHCP 發放範圍：標示本 IP 是否落在某 DHCP 主機的動態集區內
 interface DhcpInfo { server: string; source: string; start: string; end: string; }
@@ -154,7 +176,9 @@ async function loadRelations() {
 
 // 此 IP 被哪些 NAT 規則引用（src/dst）
 const relatedNat = ref<{ id: string; name: string; type: string; src_interface: string | null;
-  src_port: number | null; dst_port: number | null; source_label: string | null;
+  src_port: number | null; dst_port: number | null; src_port_to?: number | null; dst_port_to?: number | null;
+  src_ip?: string | null; ext_address?: string | null; dst_ip?: string | null; protocol?: string; redirect_alias?: string | null;
+  source_label: string | null;
   source_kind: string | null; source_firewall_id: string | null;
   source_firewall_name?: string | null; disabled?: boolean }[]>([]);
 async function loadRelatedNat() {
@@ -210,6 +234,9 @@ const FW_PAGES: Record<string, { route: string; rules?: string; aliases?: string
   pfsense: { route: "pfsense_fw", rules: "rules", aliases: "aliases" },
   fortigate: { route: "fortigate_fw" },
   paloalto: { route: "paloalto_fw" },
+  sophos: { route: "sophos", rules: "rules", aliases: "hosts" },
+  vyos: { route: "vyos", rules: "rules", aliases: "groups" },
+  openwrt: { route: "openwrt", rules: "rules", aliases: "ipsets" },
   checkpoint: { route: "checkpoint", rules: "rules", aliases: "objects" },
   mikrotik: { route: "mikrotik_fw", rules: "rules", aliases: "lists" },
 };
@@ -222,6 +249,22 @@ function fwLink(kind: "rules" | "aliases", x: any): RouteLocationRaw | null {
   // 沒權限進的頁就不要做成可點（點了只會被導回首頁）
   if (router.resolve(loc).meta.admin && !auth.me?.is_admin) return null;
   return loc;
+}
+// 「外部 IP:埠 → 內部 IP:埠」：外部沒有位址時寫介面（例如 wan），內部是別名時寫別名名稱
+const addrText = computed(() => String(props.address?.ip ?? "").split("/")[0]);
+function natPorts(a: number | null | undefined, b: number | null | undefined): string {
+  if (!a) return "";
+  return b && b !== a ? `:${a}-${b}` : `:${a}`;
+}
+function natSide(ip: string | null | undefined, fallback: string | null | undefined,
+                 port: number | null | undefined, portTo: number | null | undefined): string {
+  return `${ip || fallback || "—"}${natPorts(port, portTo)}`;
+}
+function natExternal(n: (typeof relatedNat.value)[number]): string {
+  return natSide(n.ext_address || n.src_ip, n.src_interface, n.src_port, n.src_port_to);
+}
+function natInternal(n: (typeof relatedNat.value)[number]): string {
+  return natSide(n.dst_ip, n.redirect_alias, n.dst_port, n.dst_port_to);
 }
 function natLink(n: { id: string }): RouteLocationRaw | null {
   return props.address?.id ? { name: "nat", query: { ip: props.address.id, focus: n.id } } : null;
@@ -272,6 +315,8 @@ function labelEffective(v: string | null | undefined): string {
 const effectiveDisplay = computed(() => {
   const a = props.address;
   const v = a?.effective_status;
+  // 有在掃描、卻從來沒有來源看到過：燈是紅的（離線），這裡不可以寫「未知」（客戶 2026-12-26）
+  if (a && (!v || /^unknown/i.test(v)) && classifyAddressLiveness(a) === "offline") return t("addresses.effective_never");
   if (!v) return "—";
   const noProbe = !!a?.exclude_from_ping || a?.subnet_scan_enabled === false
     || (!!a?.liveness_from_device && !a?.device_id);
@@ -287,6 +332,12 @@ const props = defineProps<{
   // inline：當成獨立頁面內容渲染（不包 n-modal）；給 IPDetail 頁用
   inline?: boolean;
 }>();
+// 自訂欄位：定義沒載到就不送（不清掉既有的值）
+const cfRef = ref<InstanceType<typeof CustomFieldInputs> | null>(null);
+function cfPart(): { custom_fields?: Record<string, unknown> } {
+  const cf = cfRef.value?.payload();
+  return cf === undefined ? {} : { custom_fields: cf };
+}
 
 const emit = defineEmits<{
   (e: "update:show", v: boolean): void;
@@ -307,6 +358,7 @@ const emit = defineEmits<{
   (e: "bmc-popout"): void;
   (e: "rustdesk-open"): void;
   (e: "rustdesk-files-open"): void;
+  (e: "sunshine-changed"): void;
 }>();
 
 // RustDesk 分割按鈕的下拉：用本機的 RustDesk 客戶端軟體開啟（rustdesk:// 網址，不帶密碼）。
@@ -352,6 +404,34 @@ const { catalog } = useScanProbes();
 const excludedProbes = ref<string[]>([]);
 
 const editMode = ref(false);
+
+// Sunshine：進入編輯時才問（這台能不能管、配對了沒）
+const sunshineHost = ref<SunshineHost | null>(null);
+const sunshineSetup = ref(false);
+/** 「啟用」開關：跟其他主控台一樣，按這一頁的儲存才生效 */
+const sunshineOn = ref(false);
+watch(() => [editMode.value, props.show, props.address?.id] as const, async ([editing, show, id]) => {
+  sunshineHost.value = null;
+  if (!editing || !show || !id) return;
+  try {
+    const h = await Sunshine.host(id);
+    if (props.address?.id === id) { sunshineHost.value = h; sunshineOn.value = h.config?.enabled ?? false; }
+  } catch { /* 查不到就不顯示這一列 */ }
+});
+
+/** 設定視窗改過：還沒按儲存的開關保留，沒動過的跟著最新設定 */
+function sunshineUpdated(h: SunshineHost) {
+  const untouched = !sunshineHost.value?.config || sunshineOn.value === sunshineHost.value.config.enabled;
+  sunshineHost.value = h;
+  if (untouched) sunshineOn.value = h.config?.enabled ?? false;
+  emit("sunshine-changed");
+}
+async function saveSunshine(id: string) {
+  const h = sunshineHost.value;
+  if (!h?.can_manage || sunshineOn.value === (h.config?.enabled ?? false)) return;
+  sunshineUpdated(await Sunshine.saveHost(id, { ...sunshineForm(h.config), enabled: sunshineOn.value }));
+}
+
 const saving = ref(false);
 const deleting = ref(false);
 
@@ -363,6 +443,7 @@ onMounted(() => {
   void loadSuggestion();
   void loadSameMac();
   void ensureDeviceLoaded(props.address?.device_id);
+  void ensureGroupsLoaded();
   const el = (rootEl.value?.$el ?? rootEl.value) as HTMLElement | undefined;
   if (el instanceof HTMLElement) {
     cro = new ResizeObserver(() => { consoleCompact.value = el.clientWidth < 900; });
@@ -389,6 +470,8 @@ interface FormState {
   jump_host_id: string | null;
   console_agent_id: string | null;
   device_id: string | null;
+  /** 共用給裝置群組（堆疊管理 IP、HA 虛擬 IP）：設了之後裝置欄跟著群組的代表裝置，不能在這裡改 */
+  device_group_id: string | null;
   hostname_source_pin: string;  // "" = 自動 (跟全域優先序)
   ssh_enabled: boolean;
   sftp_enabled: boolean;
@@ -426,6 +509,7 @@ function emptyForm(): FormState {
     jump_host_id: null,
     console_agent_id: null,
     device_id: null,
+    device_group_id: null,
     hostname_source_pin: "",
     ssh_enabled: false,
     sftp_enabled: false,
@@ -529,6 +613,7 @@ function fromAddress(a: IPAddress): FormState {
     jump_host_id: a.jump_host_id ?? null,
     console_agent_id: a.console_agent_id ?? null,
     device_id: (a as any).device_id ?? null,
+    device_group_id: a.device_group_id ?? null,
     hostname_source_pin: a.hostname_source_pin ?? "",
     ssh_enabled: !!a.ssh_enabled,
     sftp_enabled: !!a.sftp_enabled,
@@ -668,12 +753,23 @@ const seenRows = computed<SeenRow[]>(() => {
     jump: "wazuh", live: ["wazuh"], why: t("addresses.seen_why_wazuh") });
   if (a.last_seen_zabbix) rows.push({ key: "zabbix", label: "Zabbix", at: a.last_seen_zabbix, live: ["zabbix"],
     why: t("addresses.seen_why_zabbix") });
+  if (a.last_seen_checkmk) rows.push({ key: "checkmk", label: "Checkmk", at: a.last_seen_checkmk, live: ["checkmk"],
+    why: t("addresses.seen_why_checkmk") });
+  if (a.last_seen_k8s) rows.push({ key: "k8s", label: "Kubernetes", at: a.last_seen_k8s, live: ["k8s"],
+    why: t("addresses.seen_why_k8s") });
   if (a.last_seen_ocs) rows.push({ key: "ocs", label: t("addresses.seen_src_ocs"), at: a.last_seen_ocs,
     jump: "ocs", live: ["ocs"], why: t("addresses.seen_why_ocs") });
   // RustDesk 客戶端的最後心跳（沒有心跳過的用 jt-ipam 最後看到它上線的時間）。不列入上線判定
   const rd = a.rustdesk;
   if (rd && (rd.last_heartbeat_at || rd.last_online_at)) rows.push({ key: "rustdesk", label: t("addresses.seen_src_rustdesk"),
     at: rd.last_heartbeat_at || rd.last_online_at, live: ["rustdesk"], why: t("addresses.seen_why_rustdesk") });
+  // 憑證派送代理：最後從這個位址回來檢查憑證的代理（對應到裝置、但從別的位址回報的不算這個 IP 被看到）。不列入上線判定
+  const ipText = String(a.ip ?? "").split("/")[0];
+  const cdAgents = ((a.cert_delivery?.agents ?? []) as CertDeliveryAgent[])
+    .filter((x) => x.last_seen_at && x.last_source_ip === ipText);
+  for (const ag of cdAgents) rows.push({ key: `certagent:${ag.id}`,
+    label: cdAgents.length > 1 ? `${t("cert_delivery.seen_src")}（${ag.name}）` : t("cert_delivery.seen_src"),
+    at: ag.last_seen_at, jump: "certdelivery", live: ["cert_agent"], why: t("cert_delivery.seen_why") });
   for (const [k, v] of fwSeen.value) {
     const kind = k.split(":", 1)[0];
     const why = ["arp", "vpn", "lease"].includes(kind) ? t(`addresses.seen_why_fw_${kind}`) : "";
@@ -725,9 +821,11 @@ const seenColumns = computed<DataTableColumns<SeenRow>>(() => seenColumnsAll.val
   .map((c: any) => (seenNarrow.value ? { ...c, minWidth: SEEN_NARROW_MIN[c.key] ?? c.minWidth } : c)));
 const seenColumnsAll = computed<DataTableColumns<SeenRow>>(() => [
   {
-    title: t("addresses.seen_col_source"), key: "label", minWidth: 120,
+    title: t("addresses.seen_col_source"), key: "label", minWidth: 150,
     sorter: (a, b) => a.label.localeCompare(b.label),
-    render: (r) => h("span", { class: "nowrap" }, r.label),
+    // 放不下時只在括號前換行（「設備介面位址（LibreNMS）」以前不換行、溢出壓到時間欄）
+    render: (r) => h("span", { class: "seen-label" },
+      r.label.split(/(?=[（(])/).map((part) => h("span", { class: "nowrap" }, part))),
   },
   {
     title: t("addresses.seen_col_time"), key: "at", minWidth: 150,
@@ -819,13 +917,18 @@ async function clearManualHostname() {
   }
 }
 
+const ptrProblem = computed(() => {
+  const o = hostnameSources.value?.observations.find((x) => x.reverse_dns);
+  return o && !props.address?.ptr_ignore ? reverseDnsProblem(t, o.hostname, o.reverse_dns) : "";
+});
+
 // pin 下拉選項：auto + 有觀測的來源 (顯示該來源回報的 hostname)
 const pinOptions = computed(() => {
   const opts: Array<{ label: string; value: string }> = [
     { label: t("hostnameSrc.auto"), value: "" },
   ];
   for (const o of hostnameSources.value?.observations ?? []) {
-    opts.push({ label: `${labelSource(o.source)} — ${o.hostname}`, value: o.source });
+    opts.push({ label: `${hostnameSourceLabel(t, o.source)} — ${o.hostname}`, value: o.source });
   }
   return opts;
 });
@@ -902,6 +1005,17 @@ watch(() => props.address?.id, () => {
 
 // FDB 推得的 switch port(feature E)
 const switchPort = ref<SwitchPortInfo | null>(null);
+/** 主機所接埠的 VLAN 設定（文字）：access 30 / trunk native 1 · tagged 30, 40 / PVID 30 */
+const accessPortVlan = computed(() => {
+  const v = switchPort.value?.likely_access_port?.port_vlan;
+  if (!v) return "";
+  if (v.mode === "trunk") {
+    return [t("ports.vlan_trunk"), v.untagged?.length ? `${t("ports.vlan_native")} ${formatVlanList(v.untagged)}` : "",
+      v.tagged?.length ? `${t("ports.vlan_tagged")} ${formatVlanList(v.tagged)}` : ""].filter(Boolean).join(" · ");
+  }
+  if (v.mode === "access") return `${t("ports.vlan_access")} VLAN ${formatVlanList(v.untagged?.length ? v.untagged : v.pvid ? [v.pvid] : [])}`;
+  return v.pvid ? `PVID ${v.pvid}` : "";
+});
 async function loadSwitchPort() {
   if (!props.address?.id) return;
   try { switchPort.value = await getAddressSwitchPort(props.address.id); }
@@ -944,6 +1058,20 @@ async function save() {
         customer_id: form.value.customer_id ?? null,
         jump_host_id: form.value.jump_host_id ?? null,
         device_id: form.value.device_id ?? null,
+        // 新增視窗上看得到的其餘設定：以前只送上面那幾欄，這些選了也不會存（2026-11-21）
+        console_agent_id: form.value.console_agent_id ?? null,
+        excluded_probes: excludedProbes.value,
+        liveness_from_device: form.value.liveness_from_device,
+        ptr_ignore: form.value.ptr_ignore,
+        ssh_enabled: form.value.ssh_enabled,
+        sftp_enabled: form.value.sftp_enabled,
+        rdp_enabled: form.value.rdp_enabled,
+        vnc_enabled: form.value.vnc_enabled,
+        novnc_enabled: form.value.novnc_enabled,
+        bmc_enabled: form.value.bmc_enabled,
+        rustdesk_enabled: form.value.rustdesk_enabled,
+        is_dhcp_server: form.value.is_dhcp_server,
+        ...cfPart(),
       });
       msg.success(t("common.ok"));
       emit("created", created);
@@ -976,7 +1104,16 @@ async function save() {
       rustdesk_enabled: form.value.rustdesk_enabled,
       is_dhcp_server: form.value.is_dhcp_server,
       liveness_from_device: form.value.liveness_from_device,
+      ...cfPart(),
     };
+    // 裝置群組：只有管理員能改、而且只在真的改了才送（一般使用者送了會被 403 擋下整筆）。
+    // 共用給群組的 IP，裝置欄由後端跟著代表裝置走，這裡不送。
+    if (auth.me?.is_admin && (form.value.device_group_id ?? null) !== (props.address.device_group_id ?? null))
+      payload.device_group_id = form.value.device_group_id ?? null;
+    if (form.value.device_group_id) delete payload.device_id;
+    // Sunshine 的開關存在自己的設定裡：先存它，失敗時停在編輯畫面，不會只存一半卻顯示成功
+    try { await saveSunshine(props.address.id); }
+    catch (e) { msg.error(apiErrMsg(e)); return; }
     const updated = await updateAddress(props.address?.id, payload);
     hostnameSourcesLoaded.value = false;  // 重新整理來源/有效 hostname
     msg.success(t("common.ok"));
@@ -1214,8 +1351,10 @@ async function remove() {
               </n-tooltip>
               <span class="conn-beta-badge conn-local-badge" data-testid="rustdesk-local-badge">{{ t("rustdesk.badge_local") }}</span>
             </span>
-            <!-- 連線鈕（SSH/RDP/VNC/PVE/BMC/RustDesk）與編輯/刪除間只留一條分隔線 -->
-            <n-divider v-if="props.address?.ssh_available || props.address?.sftp_available || props.address?.rdp_available || props.address?.vnc_available || props.address?.novnc_available || props.address?.bmc_available || props.address?.rustdesk?.connect_uri || props.address?.rustdesk?.web_available"
+            <SunshineConnectButton v-if="props.address?.sunshine_available" key="hx-sunshine" :address="props.address"
+                                   :compact="consoleCompact" />
+            <!-- 連線鈕（SSH/RDP/VNC/PVE/BMC/RustDesk/Sunshine）與編輯/刪除間只留一條分隔線 -->
+            <n-divider v-if="props.address?.ssh_available || props.address?.sftp_available || props.address?.rdp_available || props.address?.vnc_available || props.address?.novnc_available || props.address?.bmc_available || props.address?.rustdesk?.connect_uri || props.address?.rustdesk?.web_available || props.address?.sunshine_available"
                        key="hx-conn-div" vertical />
             <!-- 探測（只有管理員）：由負責這個子網路的掃描代理主動識別這是什麼主機 -->
             <n-button v-if="auth.me?.is_admin" key="hx-idf" size="small" data-testid="ip-identify-btn"
@@ -1231,6 +1370,9 @@ async function remove() {
                       data-testid="ip-change-impact-btn" @click="impactWizard = true">
               <template #icon><n-icon><ChangeImpactIcon /></n-icon></template>{{ t("change_impact.entry_renumber") }}
             </n-button>
+            <!-- 維護：臨時要停這台，按一下就靜音它的告警（2026-11-01） -->
+            <MaintenanceQuickButton v-if="props.address" key="hx-maint" object-type="ip" :object-id="props.address.id"
+                                    :label="String(props.address.ip).split('/')[0]" />
             <n-button key="hx-edit" type="primary" size="small" @click="editMode = true">
               <template #icon><n-icon><EditIcon /></n-icon></template>{{ t("common.edit") }}
             </n-button>
@@ -1330,6 +1472,14 @@ async function remove() {
                    style="margin-left: 6px">
               FDB: <switch-port-label :value="`${switchPort.likely_access_port.switch} / ${switchPort.likely_access_port.port}`" />
             </n-tag>
+            <!-- 這個埠的 VLAN 設定（0256）；跟子網路登記的 VLAN 不一致時提醒 -->
+            <n-tag v-if="accessPortVlan" size="tiny" :type="switchPort?.vlan_mismatch ? 'warning' : 'default'"
+                   :bordered="false" style="margin-left: 6px" data-testid="ip-port-vlan">
+              {{ accessPortVlan }}
+            </n-tag>
+            <div v-if="switchPort?.vlan_mismatch" class="port-vlan-warn" data-testid="ip-port-vlan-mismatch">
+              {{ t("addresses.port_vlan_mismatch", { vlan: switchPort.subnet_vlan, port: accessPortVlan }) }}
+            </div>
           </n-descriptions-item>
           <n-descriptions-item :label="t('nav.devices')" :span="2">
             <a v-if="props.address?.device_id" href="#"
@@ -1338,6 +1488,10 @@ async function remove() {
               {{ deviceLabel(props.address?.device_id) }}
             </a>
             <span v-else>—</span>
+            <n-tag v-if="props.address?.device_group_name" size="tiny" type="info" :bordered="false"
+                   style="margin-left: 6px" data-testid="ip-group-shared-tag">
+              {{ t("device_groups.ip_shared_by", { name: props.address.device_group_name }) }}
+            </n-tag>
           </n-descriptions-item>
           <!-- 上線狀態與最後回報在「各來源最後出現」、主機名稱在「主機名稱來源」，這裡不重複（使用者要求） -->
           <n-descriptions-item
@@ -1368,7 +1522,7 @@ async function remove() {
                         :data-testid="`hostname-src-${o.source}`"
                         @close="clearingSource = o.source"
                       >
-                        {{ labelSource(o.source) }}: {{ o.hostname }}
+                        {{ hostnameSourceLabel(t, o.source) }}: {{ o.hostname }}
                         <span v-if="o.source !== 'manual' && daysSince(o.last_seen_at ?? o.observed_at) >= 1"
                               style="opacity: .7" :data-testid="`hostname-src-age-${o.source}`">
                           · {{ t("hostnameSrc.days_ago", { n: daysSince(o.last_seen_at ?? o.observed_at) }) }}
@@ -1379,6 +1533,7 @@ async function remove() {
                       <div v-if="differsFrom(o.hostname, props.address?.hostname)">
                         {{ t("hostnameSrc.differs", { name: props.address?.hostname ?? "" }) }}
                       </div>
+                      <div v-if="o.source === 'scanner'">{{ t("hostnameSrc.ptr_how") }}</div>
                       <div v-if="o.source === 'manual'">{{ t("hostnameSrc.manual_at", { at: fmtDateTime(o.observed_at) }) }}</div>
                       <template v-else-if="o.reports?.length">
                         <div v-for="(r, i) in o.reports" :key="i">
@@ -1392,6 +1547,8 @@ async function remove() {
                 {{ t("hostnameSrc.clear_manual_confirm", { name: o.hostname }) }}
               </n-popconfirm>
             </n-space>
+            <!-- 反解名稱對不上：直接寫出是哪一筆 PTR、在哪台 DNS（滑過才看得到就等於查不到原因） -->
+            <div v-if="ptrProblem" class="ptr-problem" data-testid="hostname-ptr-problem">{{ ptrProblem }}</div>
           </n-descriptions-item>
           <n-descriptions-item :label="t('common.description')" :span="2">
             {{ props.address?.description ?? "—" }}
@@ -1467,6 +1624,12 @@ async function remove() {
               <template v-else>—</template>
             </n-descriptions-item>
           </n-descriptions>
+        </div>
+
+        <!-- 憑證派送：裝在這台主機上的派送代理、jt-ipam 推憑證到這個位址的推送目標（裝置頁同一份元件） -->
+        <div v-if="!editMode && props.address?.cert_delivery" class="rdx-sec" data-testid="ip-cert-delivery-section">
+          <div class="detail-sec-title">{{ t("cert_delivery.title") }}</div>
+          <CertDeliveryPanel :data="props.address.cert_delivery" :narrow="seenNarrow" />
         </div>
 
         <n-alert v-if="!editMode && sameMacHint && sameMacMoved" type="warning" :bordered="false"
@@ -1576,7 +1739,7 @@ async function remove() {
             <table v-col-resize class="fw-table">
               <thead><tr>
                 <th></th><th>{{ t("cols.fw") }}</th><th>{{ t("cols.type") }}</th>
-                <th>{{ t("cols.name") }}</th><th>{{ t("cols.iface") }}</th><th>{{ t("cols.port") }}</th>
+                <th>{{ t("cols.name") }}</th><th>{{ t("addresses.nat_mapping") }}</th><th>{{ t("cols.protocol") }}</th>
               </tr></thead>
               <tbody>
                 <tr v-for="n in relatedNat" :key="n.id" class="fw-row-link"
@@ -1589,8 +1752,12 @@ async function remove() {
                     {{ n.name }}
                     <n-tag v-if="n.disabled" size="tiny" :bordered="false" data-testid="ip-nat-disabled">{{ t("nat.status_disabled") }}</n-tag>
                   </td>
-                  <td class="mono">{{ n.src_interface || "—" }}</td>
-                  <td class="mono">{{ n.dst_port || "—" }}</td>
+                  <td class="mono nowrap" data-testid="ip-nat-mapping">
+                    <span :class="{ 'nat-self': (n.ext_address || n.src_ip) === addrText }">{{ natExternal(n) }}</span>
+                    <span class="dim"> → </span>
+                    <span :class="{ 'nat-self': n.dst_ip === addrText }">{{ natInternal(n) }}</span>
+                  </td>
+                  <td class="mono">{{ n.protocol || "—" }}</td>
                 </tr>
               </tbody>
             </table>
@@ -1726,8 +1893,9 @@ async function remove() {
                                :subnet-id="address?.subnet_id ?? createContext?.subnet_id ?? null" inherit />
           <n-form-item :label="t('nav.devices')">
             <n-space vertical :size="4" style="width: 100%">
-              <n-select v-model:value="form.device_id" :options="deviceOptions"
-                        :placeholder="t('common.not_specified')" clearable filterable />
+              <n-select v-model:value="form.device_id" :options="deviceOptions" :disabled="!!form.device_group_id"
+                        :placeholder="t('common.not_specified')" clearable filterable data-testid="ip-device-select" />
+              <div v-if="form.device_group_id" class="sug-note" data-testid="ip-group-locked">{{ t("device_groups.ip_group_locked") }}</div>
               <n-button v-if="matchingDevice" size="tiny" dashed type="primary"
                         @click="linkMatchingDevice">
                 <template #icon><n-icon><LinkIcon /></n-icon></template>
@@ -1766,6 +1934,13 @@ async function remove() {
                   </n-checkbox-group>
                 </template>
               </template>
+            </n-space>
+          </n-form-item>
+          <n-form-item v-if="auth.me?.is_admin && !isCreate" :label="t('device_groups.ip_group_field')">
+            <n-space vertical :size="4" style="width: 100%">
+              <n-select v-model:value="form.device_group_id" :options="groupOptions" clearable filterable
+                        :placeholder="t('common.not_specified')" data-testid="ip-group-select" />
+              <div class="sug-note">{{ t("device_groups.ip_group_hint") }}</div>
             </n-space>
           </n-form-item>
           <n-form-item :label="t('scan_probes.excluded')">
@@ -1867,12 +2042,32 @@ async function remove() {
               </span>
             </n-space>
           </n-form-item>
+          <!-- Sunshine 遠端桌面：開關跟其他主控台一樣；配對、項目與名單在設定視窗。能管理這個 IP 的人才看得到 -->
+          <n-form-item v-if="sunshineHost?.can_manage && (sunshineHost.site_enabled || sunshineHost.config)">
+            <template #label>
+              {{ t("sunshine.enable_label") }}
+              <n-tag size="tiny" type="warning" :bordered="false" style="margin-left:6px">Beta</n-tag>
+            </template>
+            <n-space vertical :size="4" style="width:100%">
+              <n-switch v-model:value="sunshineOn" data-testid="ip-sunshine-enable" />
+              <span style="font-size: 11px; opacity: .7">{{ t("sunshine.enable_hint") }}</span>
+              <n-button v-if="sunshineOn || sunshineHost.config" size="small" data-testid="ip-sunshine-setup"
+                        @click="sunshineSetup = true">
+                <template #icon><n-icon><SunshineIcon /></n-icon></template>
+                {{ t("sunshine.settings") }} ({{ t(`sunshine.pair_${sunshineHost.config?.pair_state ?? "unpaired"}`) }})
+              </n-button>
+            </n-space>
+            <SunshineSetupModal v-model:show="sunshineSetup" :address-id="props.address!.id"
+                                :ip="String(props.address!.ip).split('/')[0]"
+                                @changed="sunshineUpdated" />
+          </n-form-item>
           <n-form-item :label="t('addresses.is_dhcp_server')">
             <n-space vertical :size="2" style="width:100%">
               <n-switch v-model:value="form.is_dhcp_server" />
               <span style="font-size: 11px; opacity: .7">{{ t("addresses.is_dhcp_server_hint") }}</span>
             </n-space>
           </n-form-item>
+          <CustomFieldInputs ref="cfRef" object-type="ip" :initial="isCreate ? null : (props.address?.custom_fields ?? null)" />
         </n-form>
       </div>
 
@@ -1918,6 +2113,8 @@ async function remove() {
 </template>
 
 <style scoped>
+.port-vlan-warn { margin-top: 4px; font-size: 12px; color: var(--n-warning-color, #f0a020); line-height: 1.5; }
+.ptr-problem { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--n-warning-color, #f0a020); }
 .rd-id { font-family: ui-monospace, monospace; cursor: pointer; }
 .ocs-jump {
   cursor: pointer;
@@ -1944,6 +2141,7 @@ async function remove() {
 }
 /* 各來源最後出現：對齊比較；最新那一列加粗，一眼看出誰最近還看得到它 */
 .seen-table :deep(.nowrap) { white-space: nowrap; }
+.seen-table :deep(.seen-label) { white-space: normal; }
 .seen-table :deep(.mono) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: nowrap; }
 .seen-table :deep(.dim) { color: color-mix(in srgb, currentColor 70%, transparent); }
 .seen-table :deep(tr.seen-latest td) { font-weight: 600; }
@@ -1964,6 +2162,8 @@ async function remove() {
 .fw-table tbody tr { transition: background .12s; }
 .fw-table tbody tr:hover { background: rgba(24, 160, 88, 0.12); }
 .fw-table .nowrap, .fw-table .mono { white-space: nowrap; }
+.fw-table .nat-self { font-weight: 600; }
+.fw-table .dim { opacity: .6; }
 .fw-table td:last-child { min-width: 12em; }
 .fw-table .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 /* 淡色用文字顏色而不是 opacity：opacity 會連同儲存格背景一起變淡，滑過時光棒會斷成一塊一塊 */

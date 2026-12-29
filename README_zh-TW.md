@@ -1,4 +1,6 @@
-# jt-ipam v1.0.16
+# jt-ipam v1.0.36
+
+### 為整合而生的 IPAM
 
 [![License](https://img.shields.io/github/license/jasoncheng7115/jt-ipam?color=blue)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/jasoncheng7115/jt-ipam)](https://github.com/jasoncheng7115/jt-ipam/commits/main)
@@ -11,7 +13,7 @@
 
 **🌐 [專案介紹網站 / Project site →](https://jasoncheng7115.github.io/jt-ipam/?lang=zh-TW)**
 
-> 可自架、以整合為核心的 IPAM，操作流程沿襲 phpIPAM 使用者熟悉的風格、全新獨立開發，整合多家 DNS Server、LibreNMS、OPNsense、pfSense、FortiGate、Palo Alto、Check Point、MikroTik RouterOS、Windows DHCP Server、獨立的 Kea 與 ISC DHCP、Technitium DNS/DHCP、Proxmox VE、VMware ESXi / vCenter、Hyper-V / SCVMM、CubeCOS / OpenStack、Wazuh、Zabbix 與本地 AI。
+> 可自架、以整合為核心的 IPAM，操作流程沿襲 phpIPAM 使用者熟悉的風格、全新獨立開發，整合多家 DNS Server、LibreNMS、OPNsense、pfSense、FortiGate、Palo Alto、Sophos、Check Point、MikroTik RouterOS、VyOS、OpenWrt、DrayTek Vigor、Windows DHCP Server、獨立的 Kea 與 ISC DHCP、Technitium DNS/DHCP、Cloudflare（Beta）、Proxmox VE、VMware ESXi / vCenter、Hyper-V / SCVMM、CubeCOS / OpenStack、Kubernetes、Wazuh、Zabbix、Checkmk 與本地 AI。
 >
 > 作者：Jason Tools Co., Ltd.（節省工具箱）｜授權：AGPL-3.0｜English: [README.md](README.md)｜日本語: [README_ja.md](README_ja.md)
 
@@ -21,23 +23,25 @@
 
 phpIPAM 老使用者幾乎零學習成本；以現代技術全新打造（非基於 phpIPAM 程式碼）。深度整合：
 
-- **DNS**：PowerDNS、BIND 9、OPNsense Unbound、Univention UCS、Microsoft Windows DNS、Technitium DNS Server（唯讀：讀取正反解紀錄與一致性，不會寫入 DNS 伺服器；Windows DNS 走 WinRM，預設強制 NTLM 加密的 HTTP 5985，也可走 HTTPS 5986）
+- **DNS**：PowerDNS、BIND 9、OPNsense Unbound、Univention UCS、Microsoft Windows DNS、Technitium DNS Server（唯讀：讀取正反解紀錄與一致性，不會寫入 DNS 伺服器；Windows DNS 走 WinRM，預設強制 NTLM 加密的 HTTP 5985，也可走 HTTPS 5986）；公開 DNS：**Cloudflare**（Beta，API token 唯讀），列出每個對外開口的公開名稱、有沒有經過代理與來源站，找出來源站外洩、可能被接管的名稱與缺少 SPF 或 DMARC 的網域，也列出經 **Cloudflare Tunnel** 發布的服務與後面的內部主機、哪些要先登入 **Cloudflare Access**、憑證到期日與公開 DNS 的異動歷史
 - **LibreNMS**：裝置同步、ARP / FDB 抓取、上線狀態互補、自動加入監控
 - **SNMP 收集（掃描代理）**：沒有 LibreNMS 的網路，由負責子網路的掃描代理以唯讀 SNMP v2c/v3 讀取你指派的網路設備（憑證集中管理、API 不回傳）：路由器的 ARP 表補上隔著路由器看不到的 MAC、交換器的 MAC 表（Q-BRIDGE / BRIDGE-MIB，Cisco 逐 VLAN）找出主機接在哪個埠、LLDP / CDP 鄰居在拓樸畫出交換器之間的連線、介面寫進裝置連接埠。代理安裝腳本會一併安裝 net-snmp 用戶端工具（`snmp` / `net-snmp-utils` / `net-snmp-tools`）
 - **Zabbix**：監控面的唯讀補充，涵蓋主機↔IP 對應、把存活狀態當作實際狀態的額外證據、維護狀態，以及**未監控的位址**（IPAM 有主機名稱、Zabbix 卻沒在看的位址）。ARP/FDB 仍以 LibreNMS 為主，那不在 Zabbix 的內建資料裡
-- **基礎設施**：Proxmox VE、**VMware ESXi / vCenter（Beta）**，同一套設定同時涵蓋單機 ESXi 與 vCenter，走 vSphere API 唯讀盤點虛擬機、網卡與 IP，與 Proxmox 寫進同一組虛擬化資料表；**Microsoft Hyper-V（Beta）**，走 WinRM（PowerShell，NTLM 或 Kerberos）唯讀盤點虛擬機、網卡、VLAN、IP 與客體作業系統（KVP），可直連主機（容錯移轉叢集要填每個節點，NTLM 不能在節點之間轉連）或經 System Center VMM，主機的網卡與虛擬交換器建成該主機裝置的連接埠；**Bigstack CubeCOS / OpenStack（Beta）**，走 Keystone v3（帳號密碼或應用程式憑證）、Nova、Neutron 唯讀盤點虛擬機、Neutron 網卡（port）、子網路與浮動 IP（只送 GET，唯一的 POST 是向 Keystone 取得 token），寫進同一組虛擬化資料表；VM 的位址只有在 Neutron 子網路已對應到 jt-ipam 子網路時才連到 IP 記錄（CIDR 在這個雲裡唯一、而且範圍內恰好一個 jt-ipam 子網路是這個 CIDR 才自動對應，不同專案的重疊網段留在「待對應」由管理員手動指定），浮動 IP 跟著網卡顯示、不當成客體位址，CubeCOS 延伸另外讀取節點清單；Wazuh、OPNsense / pfSense（別名 / 規則 / NAT 同步），**FortiGate**，透過 FortiOS REST API 唯讀同步（DHCP 租約與發放範圍、ARP、IPsec 通道與 SSL-VPN 連線、防火牆政策、NAT、位址物件；支援多 VDOM），**Palo Alto（Beta）**，透過 PAN-OS API 唯讀同步（ARP、DHCP 租約、含 App-ID 的安全政策、NAT、位址物件；支援多 vsys），**Check Point（Beta）**，透過管理伺服器的 R81.20 Management API 唯讀同步（閘道清單、網路物件、含內嵌層與命中數的存取規則、目的地 NAT；支援 Multi-Domain，每個網域各登入一次，只開唯讀工作階段；每台閘道另可接 Gaia API，唯讀讀 DHCP 伺服器設定，並用寫死的讀取指令讀 ARP 表與 DHCP 租約，帳號不能執行指令時自動略過），以及 **MikroTik RouterOS（Beta）**，透過 RouterOS v7 REST API 唯讀同步（防火牆規則 filter/mangle/NAT、address-list、DHCP 租約與發放範圍、VPN、ARP）。MikroTik 常是站台的主力路由器，所以同步序列執行、區段之間停頓、CPU 超過門檻就停掉本輪剩下的區段，並有回應大小上限（RouterOS 的 REST 沒有分頁）；重的區段預設關閉，連線診斷會回報每支端點的列數與耗時
-- **DHCP**：各家各自設定，OPNsense（Kea/dnsmasq/ISC）與 pfSense 透過各自的 REST API 同步租約、發放範圍與固定分配；**Windows DHCP Server（Beta）** 走 WinRM + PowerShell 唯讀（只跑 `Get-*`，需 WinRM 可連線，預設 HTTP 5985 並以 NTLM 加密，因為 Windows Server 防火牆預設封鎖 5986）；**獨立的 Kea** 走它的 JSON 控制 API（控制代理，或 Kea 3.0 起 DHCP 伺服器自己的 HTTP 控制通道；租約需要 lease_cmds）；**Technitium DHCP** 走 Technitium 的 HTTP API，token 只需檢視權限（範圍扣掉排除區間、保留、租約，以及每個範圍發給用戶端的閘道/DNS，IP 變更評估會比對）；**獨立的 ISC DHCP**（isc-dhcp-server 沒有能列出租約的 API）由裝在 DHCP 主機上的掃描代理在本機解析 dhcpd.conf/dhcpd.leases，只回報解析後的範圍、固定分配與有效租約。落在發放範圍內的位址會在 IP 清單與詳細資料標示出來；DHCP 伺服器設定的排除區間（Windows DHCP、FortiGate、Technitium、Check Point）會先從發放範圍扣掉，被排除的位址另外標示「DHCP 排除」；**ISOinsight（Beta）** 登入設備的 HTTP(S) 介面唯讀讀取 DHCP 租約。
+- **Checkmk**：跟 Zabbix 一樣是監控面的唯讀補充，只讀 Checkmk 的監控資料（自動化帳號用內建的 Guest user 角色就夠）：主機↔IP 對應、主機狀態作為上線判定的證據、停機排程，以及**未監控的位址**。Checkmk 2.4 與 2.5 實測過。
+- **Kubernetes**：唯讀，用只有 get / list 權限的 ServiceAccount（整合頁提供設定檔）：節點 IP 作為主機名稱來源、Ready 當上線證據、providerID 連到既有 VM；LoadBalancer、externalIPs 與 Egress IP 的位址；MetalLB / Cilium / Calico / Antrea / Whereabouts / Multus 的位址集區建成用途為保留的位址範圍；Ingress / Gateway API / OpenShift Route 的網域名稱，跟 IPAM 同步的 DNS 比對；Pod / Service 網段（可直接路由的對應到子網路）。跟 IPAM 規劃打架的地方列在異常偵測的「**Kubernetes 位址衝突**」。不收叢集內部的 Pod IP。k3s 與上游 Kubernetes（kind）實測過。
+- **基礎設施**：Proxmox VE、**VMware ESXi / vCenter**，同一套設定同時涵蓋單機 ESXi 與 vCenter，走 vSphere API 唯讀盤點虛擬機、網卡與 IP，與 Proxmox 寫進同一組虛擬化資料表；**Microsoft Hyper-V**，走 WinRM（PowerShell，NTLM 或 Kerberos）唯讀盤點虛擬機、網卡、VLAN、IP 與客體作業系統（KVP），可直連主機（容錯移轉叢集要填每個節點，NTLM 不能在節點之間轉連）或經 System Center VMM，主機的網卡與虛擬交換器建成該主機裝置的連接埠；**Bigstack CubeCOS / OpenStack**，走 Keystone v3（帳號密碼或應用程式憑證）、Nova、Neutron 唯讀盤點虛擬機、Neutron 網卡（port）、子網路與浮動 IP（只送 GET，唯一的 POST 是向 Keystone 取得 token），寫進同一組虛擬化資料表；VM 的位址只有在 Neutron 子網路已對應到 jt-ipam 子網路時才連到 IP 記錄（CIDR 在這個雲裡唯一、而且範圍內恰好一個 jt-ipam 子網路是這個 CIDR 才自動對應，不同專案的重疊網段留在「待對應」由管理員手動指定），浮動 IP 跟著網卡顯示、不當成客體位址，CubeCOS 延伸另外讀取節點清單；Wazuh、OPNsense / pfSense（別名 / 規則 / NAT 同步），**FortiGate**，透過 FortiOS REST API 唯讀同步（DHCP 租約與發放範圍、ARP、IPsec 通道與 SSL-VPN 連線、防火牆政策、NAT、位址物件；支援多 VDOM），**Palo Alto（Beta）**，透過 PAN-OS API 唯讀同步（ARP、DHCP 租約、含 App-ID 的安全政策、NAT、位址物件；支援多 vsys），**Check Point（Beta）**，透過管理伺服器的 R81.20 Management API 唯讀同步（閘道清單、網路物件、含內嵌層與命中數的存取規則、目的地 NAT；支援 Multi-Domain，每個網域各登入一次，只開唯讀工作階段；每台閘道另可接 Gaia API，唯讀讀 DHCP 伺服器設定，並用寫死的讀取指令讀 ARP 表與 DHCP 租約，帳號不能執行指令時自動略過），以及 **MikroTik RouterOS（Beta）**，透過 RouterOS v7 REST API 唯讀同步（防火牆規則 filter/mangle/NAT、address-list、DHCP 租約與發放範圍、VPN、ARP）。MikroTik 常是站台的主力路由器，所以同步序列執行、區段之間停頓、CPU 超過門檻就停掉本輪剩下的區段，並有回應大小上限（RouterOS 的 REST 沒有分頁）；重的區段預設關閉，連線診斷會回報每支端點的列數與耗時
+- **DHCP**：各家各自設定，OPNsense（Kea/dnsmasq/ISC）與 pfSense 透過各自的 REST API 同步租約、發放範圍與固定分配；**Windows DHCP Server** 走 WinRM + PowerShell 唯讀（只跑 `Get-*`，需 WinRM 可連線，預設 HTTP 5985 並以 NTLM 加密，因為 Windows Server 防火牆預設封鎖 5986）；**獨立的 Kea** 走它的 JSON 控制 API（控制代理，或 Kea 3.0 起 DHCP 伺服器自己的 HTTP 控制通道；租約需要 lease_cmds）；**Technitium DHCP** 走 Technitium 的 HTTP API，token 只需檢視權限（範圍扣掉排除區間、保留、租約，以及每個範圍發給用戶端的閘道/DNS，IP 變更評估會比對）；**獨立的 ISC DHCP**（isc-dhcp-server 沒有能列出租約的 API）由裝在 DHCP 主機上的掃描代理在本機解析 dhcpd.conf/dhcpd.leases，只回報解析後的範圍、固定分配與有效租約。落在發放範圍內的位址會在 IP 清單與詳細資料標示出來；DHCP 伺服器設定的排除區間（Windows DHCP、FortiGate、Technitium、Check Point）會先從發放範圍扣掉，被排除的位址另外標示「DHCP 排除」；**ISOinsight** 登入設備的 HTTP(S) 介面唯讀讀取 DHCP 租約。
 - **Wazuh**：代理清單（狀態、作業系統、CVE 數、SCA）對到 IP，並列出有主機名稱卻沒有啟用中代理的 IP
 - **OCS Inventory NG**：電腦資產依網卡 MAC 對到既有 IP（不會新建記錄），裝置頁顯示硬體資訊，並列出 OCS 從未盤點過的 IP
 - **RustDesk Server（開源版）**：RustDesk 主機上的專用 RustDesk 代理（一行指令安裝）唯讀讀取已註冊的裝置 ID 與線上狀態（私鑰檔絕不讀取；jt-ipam 與主機管理員兩邊都允許時，也可以刪除舊註冊）；登記 IP 明確且最近上線才對應到 IP 記錄，IP 頁可在網頁裡直接連線操作（相容 RustDesk 的網頁連線，加密在瀏覽器裡完成），或叫出電腦上的 RustDesk 客戶端並帶入伺服器與公鑰（網址不含密碼）；另收客戶端自己的回報，得到連線稽核、主機名稱 / OS / 使用者與暴力破解告警，不用改任何客戶端設定
 - **Graylog**：提供 IP→主機名稱/FQDN 的 DSV 對照表端點，供 Graylog「DSV File from HTTP」資料配接器抓取
-- **本地 AI**：LLM Server 自然語言查詢 + 語意搜尋（預設自架、資料不外送；也可明確改接 OpenAI 相容端點），並提供 MCP server（stdio / Streamable HTTP）；實測搭配 `gemma4:26b` 效果良好。資安面：**防火牆規則異動偵測**（OPNsense、pfSense、FortiGate、Palo Alto、Check Point、MikroTik 的規則每輪同步做快照 diff，半夜多出一條放行規則會通知管理員）、**IP 鑑識問答**（在 AI 對話問「這個 IP 上週是誰」，回欄位級異動＋ARP/MAC＋各來源主機名稱的證據時間軸）、**未授權 IP 的 AI 鑑識卡**（把 OUI/主機名稱/交換器埠彙整成「這最可能是什麼設備＋下一步查哪」的判讀，證據定界防 prompt-injection）
+- **本地 AI**：LLM Server 自然語言查詢 + 語意搜尋（預設自架、資料不外送；也可明確改接 OpenAI 相容端點），並提供 MCP server（stdio / Streamable HTTP）；實測搭配 `gemma4:26b` 效果良好。資安面：**防火牆規則異動偵測**（OPNsense、pfSense、FortiGate、Palo Alto、Sophos、Check Point、MikroTik、VyOS、OpenWrt 的規則每輪同步做快照 diff，半夜多出一條放行規則會通知管理員）、**IP 鑑識問答**（在 AI 對話問「這個 IP 上週是誰」，回欄位級異動＋ARP/MAC＋各來源主機名稱的證據時間軸）、**未授權 IP 的 AI 鑑識卡**（把 OUI/主機名稱/交換器埠彙整成「這最可能是什麼設備＋下一步查哪」的判讀，證據定界防 prompt-injection）
 
 **IP 變更評估**：改 IP、除役、交換器維護、節點停機之前，把所有整合裡引用到這個位址或裝置的地方（DNS、DHCP、防火牆規則與 NAT、監控、虛擬化、整合連線位址、憑證…）與受影響的服務列出來，分成阻擋、需覆核、需變更與資料不足；附依影響分層的關係圖、覆核流程、待辦與復原步驟，報告可匯出 PDF、Word、OpenDocument，清單匯出 Excel。只讀，不會改任何設備。
 
 **掃描代理**：裝在各網段的輕量代理，回報上線狀態、MAC、名稱（反查、NetBIOS、mDNS）與 OS，伺服器派工、代理自動更新，並有負載面板與超載通知。大子網路照實際遮罩登記也掃得動（例如 /8）：已登記的 IP 與最近 ARP 看過的位址每一輪都掃，其餘位址在背景慢慢探索新設備，不必為了掃描把網段切小。每個 IP 的主機名稱看得出是哪一台代理或哪個整合回報、最後什麼時候看到。
 
-也內建：**瀏覽器內遠端連線管理**，提供 SSH 終端機、**SFTP 檔案瀏覽器**（免另開工具就能上下傳檔案），外加 RDP、VNC 桌面、**BMC 序列主控台**（IPMI SOL，不經作業系統的獨立連線）與相容 RustDesk 的**網頁連線**（加密在瀏覽器裡完成，含檔案傳輸，不用裝 RustDesk 客戶端）（BMC 為 **Beta**），全部在瀏覽器內，狀態列顯示連線時間，連線帳密預設不儲存、可選用**個人加密憑證金庫**（by-user、AES-GCM），**跳板主機**（後端連不到的站台，主控台可改走「後端 → 跳板 → 目標」；出口設在子網路、個別 IP 可覆寫，主機金鑰必須先釘選才允許連線）、物件層級 RBAC、單次 ticket→WebSocket 連線與完整稽核（每次連線都記下連了多久；RDP 與 VNC 走 **guacd**，這是 jt-ipam 逐 OS 版本預編、安裝時自動裝上的必要元件；舊的純 Python 引擎 aardwolf 改為選用的備用引擎；SSH 也可以改用 guacd）、**申請審核流程**（IP 申請與 IP 變更評估各自設定審核關卡：多關卡會簽 / 依序關卡，站內 + Email 通知）、**DNS 記錄檢視**（找出沒有對應 IPAM 的記錄）、**掃描代理**（ICMP/ARP/反解/NetBIOS/mDNS/OS 探測；安裝時會在主機上自動裝一個，掃描一律由代理執行）、管理員限定的 **IP 探測**（由服務、OS 指紋、banner、憑證推出這是什麼主機，並比對選用的 [Recog](https://github.com/rapid7/recog) 指紋庫（安裝時下載、每週檢查新版）；每個結論都附上依據）、**憑證集中保管與派送**（商業 / 自簽憑證一次上傳，純 bash 代理依排程自動派送到 nginx/apache/caddy/haproxy/Proxmox VE·PMG·PBS/Zimbra…等服務並重載；另有 **Windows / IIS 的 PowerShell 代理**，匯入 Windows 憑證存放區、換上 HTTPS 繫結，並實際連線確認送出的是新憑證，不對就自動還原；**推送到防火牆**（Beta）免裝代理，直接用 FortiGate、OPNsense、Palo Alto、pfSense 的管理 API 換上憑證，推完同樣連線確認、不對就換回；私鑰加密儲存、到期告警、可手動續簽）、**機房平面圖 + 機櫃立面圖**（標準機櫃、工業機櫃與層架/鍍鉻層架/角鋼層架/木質層架（IKEA IVAR 型）/IKEA KALLAX，以及 LackRack（LACK 邊桌當 19 吋機櫃），寬度可自訂、層高逐層設定、頂板上方也放得了設備、同一層還能上下疊放；同一列最多並排 6 台、正背面、SVG/PNG/draw.io 匯出）、**纜線追蹤**（多跳穿透）、IP 異動記錄與失聯 IP 回收、通用表格欄位選擇 + 多格式匯出。
+也內建：**瀏覽器內遠端連線管理**，提供 SSH 終端機、**SFTP 檔案瀏覽器**（免另開工具就能上下傳檔案），外加 RDP、VNC 桌面、**BMC 序列主控台**（IPMI SOL，不經作業系統的獨立連線）與相容 RustDesk 的**網頁連線**（加密在瀏覽器裡完成，含檔案傳輸，不用裝 RustDesk 客戶端），以及 **Sunshine 遠端桌面**（在瀏覽器用 PC 做 3D 繪圖、玩遊戲或操作桌面，支援遊戲控制器與最高 120 fps）（BMC 與 Sunshine 為 **Beta**），全部在瀏覽器內，狀態列顯示連線時間，連線帳密預設不儲存、可選用**個人加密憑證金庫**（by-user、AES-GCM），**跳板主機**（後端連不到的站台，主控台可改走「後端 → 跳板 → 目標」；出口設在子網路、個別 IP 可覆寫，主機金鑰必須先釘選才允許連線）、物件層級 RBAC、單次 ticket→WebSocket 連線與完整稽核（每次連線都記下連了多久；RDP 與 VNC 走 **guacd**，這是 jt-ipam 逐 OS 版本預編、安裝時自動裝上的必要元件；舊的純 Python 引擎 aardwolf 改為選用的備用引擎；SSH 也可以改用 guacd）、**申請審核流程**（IP 申請與 IP 變更評估各自設定審核關卡：多關卡會簽 / 依序關卡，站內 + Email 通知）、**DNS 記錄檢視**（找出沒有對應 IPAM 的記錄）、**掃描代理**（ICMP/ARP/反解/NetBIOS/mDNS/OS 探測；安裝時會在主機上自動裝一個，掃描一律由代理執行）、管理員限定的 **IP 探測**（由服務、OS 指紋、banner、憑證推出這是什麼主機，並比對選用的 [Recog](https://github.com/rapid7/recog) 指紋庫（安裝時下載、每週檢查新版）；每個結論都附上依據）、**憑證集中保管與派送**（商業 / 自簽憑證一次上傳，純 bash 代理依排程自動派送到 nginx/apache/caddy/haproxy/Proxmox VE·PMG·PBS/Zimbra…等服務並重載；另有 **Windows / IIS 的 PowerShell 代理**，匯入 Windows 憑證存放區、換上 HTTPS 繫結，並實際連線確認送出的是新憑證，不對就自動還原；**推送到防火牆**（Beta）免裝代理，直接用 FortiGate、OPNsense、Palo Alto、pfSense 的管理 API 換上憑證，推完同樣連線確認、不對就換回；私鑰加密儲存、到期告警、可手動續簽）、**機房平面圖 + 機櫃立面圖**（標準機櫃、工業機櫃與層架/鍍鉻層架/角鋼層架/木質層架（IKEA IVAR 型）/IKEA KALLAX，以及 LackRack（LACK 邊桌當 19 吋機櫃），寬度可自訂、層高逐層設定、頂板上方也放得了設備、同一層還能上下疊放；同一列最多並排 6 台、正背面、SVG/PNG/draw.io 匯出）、**纜線追蹤**（多跳穿透）、IP 異動記錄與失聯 IP 回收、通用表格欄位選擇 + 多格式匯出。
 
 ## Graylog 記錄補實（DSV 對照表）
 
@@ -97,7 +101,7 @@ SOL 只是把主機的**序列埠**轉播出來，所以主機端要先設好序
 | **Hyper-V / SCVMM** | 可自動建立 | 「信任虛擬化取得的 IP」 | **預設關閉** | 放進「包含它的最小網段」；分不出來就不建 |
 | **CubeCOS / OpenStack** | 可自動建立（只在已對應的 Neutron 子網路內） | 「信任虛擬化取得的 IP」 | **預設關閉** | 只放進該 Neutron 子網路對應的 jt-ipam 子網路；還在「待對應」時不建 |
 | **OPNsense / pfSense** | 可自動建立（DHCP 租約） | 「自動建立 IPAM 沒有的位址」 | **預設關閉** | 放進「包含它的最小網段」；分不出來就不建 |
-| AdGuard / Wazuh / Zabbix / OCS / RustDesk / DNS / Windows DHCP / Kea / ISC DHCP / Technitium DHCP / ISOinsight / FortiGate / Palo Alto / Check Point / MikroTik | **只比對既有，不建** | 無 | 無 | 無 |
+| AdGuard / Wazuh / Zabbix / Checkmk / Kubernetes / OCS / RustDesk / DNS / Windows DHCP / Kea / ISC DHCP / Technitium DHCP / ISOinsight / FortiGate / Palo Alto / Sophos / Check Point / MikroTik / VyOS / OpenWrt / DrayTek | **只比對既有，不建** | 無 | 無 | 無 |
 | CSV 匯入 / phpIPAM 遷移 | 由匯入內容建立（使用者明示的動作） | 無 | 無 | 依匯入資料 |
 
 **共通規則**：自動建立一律走同一套判斷（`services/ip_autocreate.py`），
@@ -105,7 +109,7 @@ SOL 只是把主機的**序列埠**轉播出來，所以主機端要先設好序
 
 舉例：
 - `10.1.1.5` 同時落在 `10.0.0.0/8` 與 `10.1.1.0/24` → 放進**比較小**的 `10.1.1.0/24`。
-- 甲、乙兩個單位**各自都有一個 `192.168.1.0/24`** → 系統無從得知這台機器算誰的，
+- 甲、乙兩個單位**各自都有一個 `192.168.123.0/24`** → 系統無從得知這台機器算誰的，
   **不建立**。把紀錄掛到錯的單位，比沒有這筆紀錄更糟。
 - 位址不在任何既有網段內 → 不建立（不會自己生一個網段出來）。
 
@@ -118,7 +122,7 @@ SOL 只是把主機的**序列埠**轉播出來，所以主機端要先設好序
 
 ## 核心物件
 
-`區段 → 子網路 → IP 位址`，外加 `裝置` / `機櫃` / `地點`、`客戶`（管理單位）、`VLAN` / `VRF`、`NAT`、OPNsense / pfSense / FortiGate / Palo Alto / Check Point / MikroTik 防火牆，以及 IEEE OUI 廠商對照表（每月更新）。
+`區段 → 子網路 → IP 位址`，外加 `裝置` / `機櫃` / `地點`、`客戶`（管理單位）、`VLAN` / `VRF`、`NAT`、OPNsense / pfSense / FortiGate / Palo Alto / Sophos / Check Point / MikroTik / VyOS / OpenWrt / DrayTek Vigor 防火牆，以及 IEEE OUI 廠商對照表（每月更新）。
 
 ## 權限（RBAC）
 
@@ -126,12 +130,15 @@ SOL 只是把主機的**序列埠**轉播出來，所以主機端要先設好序
 
 - **階層繼承**：授權上層（如某客戶或區段）自動涵蓋其下所有物件（子網路 → IP；地點 → 機櫃 → 裝置）
 - 每種物件類型可用 **「全部」wildcard**
+- **DNS 可以只授權單一伺服器或網域**（一個 Cloudflare 帳號算一台伺服器），只有讀取
+- **防火牆與路由器可以逐台授權**（連同從它同步來的 NAT 與 VPN），**虛擬化平台可以逐個叢集授權**，只有讀取
+- **「全域資料」**（防火牆、NAT、VPN、虛擬化、VLAN、VRF 與全部 DNS）是獨立的讀取授權，「全部子網路」不包含它
 - **5 個內建角色**：系統管理員、唯讀檢視者、網路操作員、稽核員、部門管理員
 - 可見性處處強制：清單端點、全域搜尋、拓樸圖、所有下拉選單，永遠只會出現使用者可見的物件。預設關閉（deny-by-default）。
 
 ## 安全（OWASP Top 10:2025）
 
-安全是 day-one 需求，每個模組與 PR 都對齊 **OWASP Top 10:2025**，詳見 [`SECURITY_zh-TW.md`](SECURITY_zh-TW.md)。可作為 ISO/IEC 27001:2022 與 ISO/IEC 42001:2023 佐證的控制，以及導入組織要自己做的事，見 [`docs/COMPLIANCE_zh-TW.md`](docs/COMPLIANCE_zh-TW.md)。
+安全是 day-one 需求，每個模組與 PR 都對齊 **OWASP Top 10:2025**，詳見 [`SECURITY_zh-TW.md`](SECURITY_zh-TW.md)；**資安問題請依 SECURITY.md 私下通報**（Security 分頁的「Report a vulnerability」或 service@jason.tools），不要開公開 issue。已發布的公告見 [Security advisories](https://github.com/jasoncheng7115/jt-ipam/security/advisories)。可作為 ISO/IEC 27001:2022 與 ISO/IEC 42001:2023 佐證的控制，以及導入組織要自己做的事，見 [`docs/COMPLIANCE_zh-TW.md`](docs/COMPLIANCE_zh-TW.md)。
 
 - **強制 TLS**：二擇一，nginx 反代終止 TLS（`BACKEND_TLS_MODE=nginx`），或 uvicorn 直接掛自簽憑證（`BACKEND_TLS_MODE=direct`）
 - A01：deny-by-default RBAC、物件級檢查（如上）
@@ -159,8 +166,9 @@ SOL 只是把主機的**序列埠**轉播出來，所以主機端要先設好序
 
 ## 安裝（單機 / 虛擬機 / 容器）
 
-> **支援版本：** Debian 12/13、Ubuntu 22.04/24.04/26.04，x86_64（amd64）；建議 Ubuntu 24.04 LTS 或 Debian 12/13。強制 HTTPS。
+> **支援版本：** Debian 12/13、Ubuntu 22.04/24.04/26.04、RHEL / Rocky Linux / AlmaLinux 9、10，x86_64（amd64）；建議 Ubuntu 24.04 LTS 或 Debian 12/13。強制 HTTPS。
 > 這正是 jt-ipam 替 guacd（必要的 RDP/VNC 主控台引擎）預編的版本；其他版本、衍生發行版（如 Linux Mint）或 ARM 機器，安裝會停下來。
+> RHEL 系由安裝腳本改用 dnf、開啟 EPEL，SELinux 維持 enforcing。
 > 作業系統出新版時會跟著加入，見 [docs/INSTALL_zh-TW.md](docs/INSTALL_zh-TW.md#支援的發行版本)。
 >
 > **最低需求：** 2 核心 CPU · 4 GB 記憶體 · 20 GB 磁碟。**建議：** 4 核心 · 8 GB 記憶體 · 50 GB 磁碟（保留空間給資料庫、稽核記錄、IP 異動記錄與備份成長）。4 GB 的機器後端只開 2 個 worker，升級時記憶體不夠會在前端 build 期間暫停後端；加 2 GB swap 就不會。每條 RDP 主控台約佔數百 MB 記憶體與一些 CPU。LLM 伺服器裝在同一台的話，記憶體要另外算。
@@ -176,7 +184,7 @@ curl -fsSL https://raw.githubusercontent.com/jasoncheng7115/jt-ipam/main/scripts
 
 腳本會安裝 `postgresql-16` / `python3.12` / `nginx` / `redis`（以及 PDF 報告內嵌用的中文/日文字型 `fonts-noto-cjk`），建立 `jtipam` 系統帳號與 PG 角色，產生金鑰寫入 `/etc/jt-ipam/backend.env`，跑 `alembic upgrade head`，build 前端並啟用 `jt-ipam-backend.service`。
 
-升級：`sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade`（**腳本內含 `git pull`**，直接跑即可），接著備份 → 相依 → alembic → build → 重啟。詳見 [`docs/INSTALL.md`](docs/INSTALL.md)。
+升級：`sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade`（**腳本內含 `git pull`**，直接跑即可），接著備份 → 相依 → 停止寫入並記下基準 → alembic → 與基準逐筆比對（有缺或有變就停下、維持停止寫入）→ build → 重啟。詳見 [`docs/INSTALL.md`](docs/INSTALL.md)。
 
 > **從 0.5.170 以前的版本升上來時，請跑兩次 `upgrade`。** 升級腳本自己也會被 `git pull` 更新，但那一次仍由舊腳本主導後續步驟（0.5.171 起才會在 pull 後交棒給新版）。跑完後可用 `sudo bash /opt/jt-ipam/scripts/jt-ipam.sh doctor` 確認，它會把過不了的項目連同修法一起印出來。
 
@@ -323,3 +331,8 @@ jt-ipam/
 ## 授權
 
 AGPL-3.0-or-later｜商業支援請聯繫 Jason Tools。
+
+### 設備圖
+
+設備圖由 jt-ipam 依公開的產品規格自行繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
+型號的高度、連接埠與電源等規格來自 [NetBox 社群的型號庫](https://github.com/netbox-community/devicetype-library)（CC0）。它沒有的常見型號，由 [jt-ipam](https://github.com/jasoncheng7115/jt-ipam) 依原廠公開的規格補上，這些型號與更正同樣以 CC0 釋出。兩個來源每週都會各自更新。所有擬真圖與線稿均為 jt-ipam 專案自有繪製。

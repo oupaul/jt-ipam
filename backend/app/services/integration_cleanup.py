@@ -65,6 +65,9 @@ async def forget_instance(session: AsyncSession, *, source: str, source_id: uuid
         from app.models.librenms import ARPEntry, FDBEntry
         await session.execute(delete(ARPEntry).where(ARPEntry.instance_id == source_id))
         await session.execute(delete(FDBEntry).where(FDBEntry.instance_id == source_id))
+    # 它寫在交換器埠上的 VLAN 設定（0256；SNMP、MikroTik、LibreNMS）：埠可能還留著（已接線），VLAN 欄位要清
+    from app.services import port_vlans
+    await port_vlans.forget(session, [origin])
     if source in ("mikrotik", "snmp"):
         # FDB／鄰居有外鍵 CASCADE 跟著路由器（SNMP 收集目標，0217）走；介面寫進裝置連接埠沒有，要自己收回
         await release_origin_ports(session, origin)
@@ -75,7 +78,7 @@ async def forget_instance(session: AsyncSession, *, source: str, source_id: uuid
 
 
 async def release_origin_ports(session: AsyncSession, origin: str) -> int:
-    """收回某個來源寫進 `device_ports` 的埠：沒接線的刪掉；已接線、有穿透對應的留著，
+    """收回某個來源寫進 `device_ports` 的埠：沒接線的刪掉；已接線、有穿透對應、屬於擴充卡的留著，
     只拿掉來源標記（變成使用者的埠，不會被別的同步誤刪）。回傳刪除數。"""
     from sqlalchemy import select, update
 
@@ -87,7 +90,7 @@ async def release_origin_ports(session: AsyncSession, origin: str) -> int:
     if not ids:
         return 0
     keep = set((await session.execute(select(DevicePort.id).where(
-        in_values(DevicePort.id, ids), DevicePort.peer_port_id.is_not(None)))).scalars().all())
+        in_values(DevicePort.id, ids), DevicePort.peer_port_id.is_not(None) | DevicePort.card_id.is_not(None)))).scalars().all())
     keep |= set((await session.execute(
         select(DevicePort.peer_port_id).where(in_values(DevicePort.peer_port_id, ids)))).scalars().all())
     keep |= set((await session.execute(

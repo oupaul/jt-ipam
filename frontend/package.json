@@ -1,13 +1,14 @@
 {
   "name": "jt-ipam-frontend",
-  "version": "1.0.16",
+  "version": "1.0.36",
   "description": "jt-ipam — 可自架的整合型 IPAM 系統前端",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "NODE_OPTIONS=--max-old-space-size=4096 vite build",
+    "build:check": "vue-tsc --noEmit && NODE_OPTIONS=--max-old-space-size=4096 vite build",
     "preview": "vite preview --port 5173 --host",
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint . --ext .vue,.ts,.tsx --max-warnings 0",
@@ -32,7 +33,7 @@
     "@xterm/addon-unicode11": "0.9.0",
     "@xterm/addon-web-links": "0.12.0",
     "@xterm/xterm": "^5.5.0",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "cytoscape": "^3.30.4",
     "cytoscape-cose-bilkent": "^4.1.0",
     "fzstd": "0.1.1",
@@ -42,7 +43,7 @@
     "tweetnacl": "1.0.3",
     "vfonts": "^0.0.3",
     "vue": "^3.5.43",
-    "vue-i18n": "^10.0.4",
+    "vue-i18n": "^11.4.25",
     "vue-router": "^4.4.5"
   },
   "devDependencies": {
@@ -57,7 +58,7 @@
     "@vue/tsconfig": "^0.7.0",
     "eslint": "^9.17.0",
     "eslint-plugin-vue": "^10.11.1",
-    "jsdom": "^25.0.1",
+    "jsdom": "^29.1.1",
     "prettier": "^3.4.2",
     "typescript": "~5.6.3",
     "vite": "^6.0.5",
@@ -73,20 +74,26 @@
     "overrides": {
       "esbuild": ">=0.28.1",
       "form-data@<4.0.6": ">=4.0.6",
-      "vite@<6.4.4": ">=6.4.4 <7",
-      "follow-redirects@<1.16.1": ">=1.16.1",
+      "vite@<6.4.6": ">=6.4.6 <7",
+      "follow-redirects@<1.16.2": ">=1.16.2",
       "js-yaml@<5.4.1": ">=5.4.1 <6",
       "postcss@<8.5.18": ">=8.5.18",
+      "postcss-selector-parser@<7.1.8": ">=7.1.8 <8",
       "brace-expansion@1": ">=1.1.21 <2",
       "brace-expansion@2": ">=2.1.7 <3",
       "brace-expansion@5": ">=5.0.12",
       "nanoid@3": ">=3.3.17 <4",
-      "source-map-js@<1.2.2": ">=1.2.2"
+      "source-map-js@<1.2.2": ">=1.2.2",
+      "glob@>=9 <14.0.6": ">=14.0.6 <15",
+      "cross-spawn@7": ">=7.1.0 <8",
+      "minimatch@10": ">=11.0.8 <12",
+      "minimatch@9": ">=11.0.8 <12",
+      "minimatch@11": ">=11.0.8 <12",
+      "ws@8": ">=8.23.0 <9",
+      "semver@7": ">=7.8.6 <8"
     },
     "auditConfig": {
-      "ignoreGhsas": [
-        "GHSA-vfj7-8cjw-p6xm"
-      ]
+      "ignoreGhsas": []
     }
   }
 }

@@ -179,6 +179,11 @@ function openEdit(u: User) {
 }
 async function submitEdit() {
   if (!editing.value) return;
+  // 密碼欄留空＝不變；有填就跟新增帳號一樣至少 12 字元（客戶 12-13：標籤寫「≥ 12 字元」又寫「選填」看不懂）
+  if (editForm.value.password && editForm.value.password.length < 12) {
+    msg.error(t("users.error_password_too_short"));
+    return;
+  }
   try {
     const payload: any = {
       email: editForm.value.email,
@@ -262,7 +267,7 @@ function iconAction(icon: any, label: string, onClick: () => void, type?: any) {
     default: () => label,
   });
 }
-// 帳號的領域後綴（jason@ldap）在有「認證方式」欄位時是重複資訊；只去掉已知領域，
+// 帳號的領域後綴（alice@ldap）在有「認證方式」欄位時是重複資訊；只去掉已知領域，
 // 不動一般含 @ 的帳號（例如以 email 當帳號的本機使用者）
 const REALM_SUFFIXES = ["@ldap", "@radius", "@oidc", "@saml"];
 function stripRealm(username: string): string {
@@ -488,10 +493,10 @@ onMounted(() => { void refresh(); });
         </n-space>
       </template>
       <n-form label-placement="top">
-        <n-form-item :label="t('users.mfa_policy_required')">
+        <n-form-item :label="t('users.mfa_policy_required')" :show-feedback="false">
           <n-select v-model:value="policy.mfa_required" :options="policyOptions" data-testid="mfa-policy-select" />
         </n-form-item>
-        <p class="policy-hint">{{ t("users.mfa_policy_hint") }}</p>
+        <p class="policy-hint" style="margin: 4px 0 16px">{{ t("users.mfa_policy_hint") }}</p>
         <n-form-item :label="t('users.mfa_policy_sso')">
           <n-space vertical :size="2" style="width:100%">
             <n-switch v-model:value="policy.mfa_apply_to_sso" />
@@ -531,7 +536,7 @@ onMounted(() => { void refresh(); });
           <n-input v-model:value="editForm.display_name" />
         </n-form-item>
         <n-form-item v-if="editing?.auth_provider === 'local'"
-                     :label="`${t('users.password')} (${t('users.password_optional')})`">
+                     :label="t('users.password_change')">
           <n-input v-model:value="editForm.password" type="password"
                    show-password-on="click" :placeholder="t('users.password_blank_unchanged')" />
         </n-form-item>

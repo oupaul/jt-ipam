@@ -3,6 +3,10 @@ import { useAuthStore } from "@/stores/auth";
 const _authBtn = useAuthStore();
 import { computed, h, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute, useRouter } from "vue-router";
+import { useEntityLinks } from "@/composables/useEntityLinks";
+import { useFloorplanReplace } from "@/composables/useFloorplanReplace";
+const replacer = useFloorplanReplace();
 import { useTablePagination } from "@/composables/useTablePagination";
 import {
   NCard, NDataTable, NSpace, NIcon, NButton, NModal, NForm, NFormItem,
@@ -40,8 +44,16 @@ function pickFp() { fpInput.value?.click(); }
 async function onFpFile(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0];
   if (!f || !editing.value) return;
+  // 換底圖（原本就有圖）：機櫃座標保留或清除要明確選（新圖比例可能不同）
+  let choice: "keep" | "clear" | null = "keep";
+  if (fpHas.value && (editing.value.rack_count ?? 0) > 0) choice = await replacer.ask();
+  if (choice === null) { if (fpInput.value) fpInput.value.value = ""; return; }
   fpBusy.value = true;
-  try { await uploadFloorplan(editing.value.id, f); await loadFp(editing.value.id); msg.success(t("common.ok")); }
+  try {
+    await uploadFloorplan(editing.value.id, f);
+    if (choice === "clear") await replacer.clearPositions(editing.value.id);
+    await loadFp(editing.value.id); msg.success(t("common.ok"));
+  }
   catch (err: any) { msg.error(err?.response?.data?.detail ?? t("errors.server")); }
   finally { fpBusy.value = false; if (fpInput.value) fpInput.value.value = ""; }
 }
@@ -66,9 +78,9 @@ const displayRows = computed(() => pin.sortPinnedFirst(filteredRows.value));
 const mapPoints = computed(() => rows.value
   .filter((r) => r.latitude != null && r.longitude != null)
   .map((r) => ({ id: r.id, name: r.name, lat: Number(r.latitude), lng: Number(r.longitude) })));
+// 名稱與地圖點選開機房詳情；編輯另有按鈕（交接包 physical-v1.2：機房是查看機櫃、裝置、IP 的入口）
 function onMapSelect(id: string) {
-  const r = rows.value.find((x) => x.id === id);
-  if (r) openEdit(r);
+  void router.push({ name: "location-detail", params: { id } });
 }
 const loading = ref(false);
 const show = ref(false);
@@ -77,7 +89,10 @@ const form = ref({
   name: "", address: "", description: "",
   latitude: null as number | null, longitude: null as number | null,
   customer_id: null as string | null,
+  room_w: null as number | null, room_d: null as number | null,   // 公尺
 });
+/** 房間寬深要嘛都填、要嘛都空 */
+const roomOk = computed(() => (form.value.room_w == null) === (form.value.room_d == null));
 const checkedKeys = ref<DataTableRowKey[]>([]);
 const bulkBusy = ref(false);
 
@@ -115,7 +130,7 @@ async function refresh() {
 }
 function openCreate() {
   editing.value = null;
-  form.value = { name: "", address: "", description: "", latitude: null, longitude: null, customer_id: null };
+  form.value = { name: "", address: "", description: "", latitude: null, longitude: null, customer_id: null, room_w: null, room_d: null };
   revokeFp(); fpHas.value = false;
   show.value = true;
 }
@@ -125,6 +140,7 @@ function openEdit(r: Location) {
     name: r.name, address: r.address ?? "", description: r.description ?? "",
     latitude: r.latitude ?? null, longitude: r.longitude ?? null,
     customer_id: (r as any).customer_id ?? null,
+    room_w: r.room_width_mm ? r.room_width_mm / 1000 : null, room_d: r.room_depth_mm ? r.room_depth_mm / 1000 : null,
   };
   void loadFp(r.id);
   show.value = true;
@@ -191,11 +207,13 @@ async function submit() {
   try {
     const payload = {
       name: form.value.name,
-      address: form.value.address || undefined,
+      address: form.value.address?.trim() || null,
       description: form.value.description ?? "",
       latitude: form.value.latitude,
       longitude: form.value.longitude,
       customer_id: form.value.customer_id ?? null,
+      room_width_mm: form.value.room_w == null ? null : Math.round(form.value.room_w * 1000),
+      room_depth_mm: form.value.room_d == null ? null : Math.round(form.value.room_d * 1000),
     };
     if (editing.value) await updateLocation(editing.value.id, payload);
     else await createLocation(payload);
@@ -234,7 +252,8 @@ function iconAction(icon: any, label: string, onClick: () => void, type?: any) {
 }
 const allCols = computed<DataTableColumns<Location>>(() => [
   { type: "selection" },
-  { title: t("common.name"), key: "name", minWidth: 180, ellipsis: { tooltip: true }, sorter: (a, b) => a.name.localeCompare(b.name) },
+  { title: t("common.name"), key: "name", minWidth: 180, ellipsis: { tooltip: true }, sorter: (a, b) => a.name.localeCompare(b.name),
+    render: (r) => links.location(r.id, r.name) },
   { title: t("cols.unit"), key: "customer_name", width: 140, ellipsis: { tooltip: true },
     render: (r) => (r as any).customer_name ?? "—" },
   { title: t("cols.coords"), key: "coords", width: 150,
@@ -266,8 +285,15 @@ const allCols = computed<DataTableColumns<Location>>(() => [
 const cols = computed<DataTableColumns<Location>>(() =>
   orderColumns(allCols.value.filter((c: any) => c.type === "selection" || c.key === "actions" || visibleKeys.value.includes(c.key))),
 );
-onMounted(() => {
-  void refresh();
+const router = useRouter();
+const route = useRoute();
+const links = useEntityLinks(router);
+onMounted(async () => {
+  await refresh();
+  // 從機房詳情按「編輯」過來（?edit=<id>）：直接開編輯視窗
+  const editId = String(route.query.edit ?? "");
+  const r = editId ? rows.value.find((x) => x.id === editId) : undefined;
+  if (r) { openEdit(r); void router.replace({ query: {} }); }
   void ensureCustomerOptsLoaded();
   getMapProvider().then((p) => { mapProvider.value = p; });
 });
@@ -287,7 +313,8 @@ onMounted(() => {
         <template #icon><n-icon><RefreshIcon /></n-icon></template>
         {{ t("common.refresh") }}
       </n-button>
-      <n-button type="primary" :disabled="_authBtn.me?.can_edit === false" @click="openCreate">
+      <n-button type="primary" :disabled="!_authBtn.canCreate('location')"
+                :title="_authBtn.canCreate('location') ? undefined : t('errors.create_needs_write')" @click="openCreate">
         <template #icon><n-icon><PlusIcon /></n-icon></template>
         {{ t("common.create") }}
       </n-button>
@@ -329,7 +356,7 @@ onMounted(() => {
         </template>
         {{ t("common.confirm_delete_n", { n: checkedKeys.length }) }}
       </n-popconfirm>
-      <n-button size="small" @click="checkedKeys = []">{{ t("common.clear_selection") }}</n-button>
+      <n-button size="small" @click="checkedKeys = []"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.clear_selection") }}</n-button>
     </n-space>
     <locations-map v-if="mapPoints.length" :points="mapPoints" :provider="mapProvider" style="margin-bottom: 12px" @select="onMapSelect" />
     <n-data-table
@@ -380,6 +407,15 @@ onMounted(() => {
         <n-form-item :label="t('sections.description')">
           <n-input v-model:value="form.description" type="textarea" :rows="2" />
         </n-form-item>
+        <n-form-item style="margin-bottom: 14px" :label="t('locations.room_size')" :validation-status="roomOk ? undefined : 'error'" :feedback="roomOk ? t('locations.room_size_hint') : t('locations.room_size_both')">
+          <n-space :size="10" align="center" :wrap-item="false">
+            <n-input-number v-model:value="form.room_w" :min="1" :max="200" :step="0.6" :precision="2" clearable :placeholder="t('floorplan.room_w')"
+                            style="width: 165px" data-testid="loc-room-w"><template #suffix>m</template></n-input-number>
+            <span>×</span>
+            <n-input-number v-model:value="form.room_d" :min="1" :max="200" :step="0.6" :precision="2" clearable :placeholder="t('floorplan.room_d')"
+                            style="width: 165px" data-testid="loc-room-d"><template #suffix>m</template></n-input-number>
+          </n-space>
+        </n-form-item>
         <n-form-item v-if="editing" :label="t('racks.floor_plan')">
           <div style="width: 100%">
             <input ref="fpInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp"
@@ -411,7 +447,7 @@ onMounted(() => {
           <template #icon><n-icon><CancelIcon /></n-icon></template>
           {{ t("common.cancel") }}
         </n-button>
-        <n-button type="primary" @click="submit">
+        <n-button type="primary" :disabled="!roomOk" @click="submit">
           <template #icon><n-icon><SaveIcon /></n-icon></template>
           {{ t("common.save") }}
         </n-button>

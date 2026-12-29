@@ -28,6 +28,7 @@ import { useCustomers } from "@/composables/useCustomers";
 import { useSubnetTree } from "@/composables/useSubnetTree";
 import type { Subnet } from "@/types";
 import NotificationBell from "@/components/NotificationBell.vue";
+import MaintenanceIndicator from "@/components/MaintenanceIndicator.vue";
 import GlobalSearch from "@/components/GlobalSearch.vue";
 import ChatWidget from "@/components/ChatWidget.vue";
 import TaskTrackerPanel from "@/components/TaskTrackerPanel.vue";
@@ -38,15 +39,15 @@ import {
   NatIcon, DevicesIcon, IdentifyIcon, ScreensIcon, OpenNewWindowIcon, MacIcon, RacksIcon, LocationsIcon, RequestsIcon, TopologyIcon,
   ToolsIcon, SettingsIcon, TasksIcon,
   // Phase 3 / Admin
-  Phase3Icon, VirtualizationIcon, PhysicalIcon, PowerIcon, VpnIcon,
+  Phase3Icon, VirtualizationIcon, PhysicalIcon, CircuitIcon, DomainIcon, MaintenanceIcon, PowerIcon, VpnIcon,
   AdminIcon, AuditIcon, UsersIcon, GroupsIcon, CustomFieldsIcon, CustomersIcon, AnomalyIcon,
   AiAuditIcon, ChatHistoryIcon, ChangeImpactIcon,
   IntegrationsIcon, OkIcon, DnsIcon, LibreNMSIcon, FirewallIcon, WindowsDhcpIcon, KeaDhcpIcon, IscDhcpIcon, IsoInsightIcon, TechnitiumIcon, RustDeskIcon, WazuhIcon,
-  ScanAgentsIcon, SnmpIcon, WebhooksIcon, LockIcon, KeyIcon,
+  ScanAgentsIcon, RelayNodesIcon, SnmpIcon, WebhooksIcon, LockIcon, KeyIcon,
   MigrationIcon, ImportIcon, PluginsIcon, ExportIcon, TerminalIcon, TestIcon,
   // topbar / user menu
-  LogoutIcon, AccountIcon, LanguageIcon, ThemeDarkIcon, ThemeLightIcon, ThemeAutoIcon, MenuIcon,
-  renderIcon,
+  LogoutIcon, AccountIcon, LanguageIcon, ThemeDarkIcon, ThemeLightIcon, ThemeAutoIcon, MenuIcon, CheckIcon, ListIcon,
+  renderIcon, GoToIcon,
 } from "@/icons";
 import { User as UserOutline } from "@iconoir/vue";
 import { useChangeImpact } from "@/composables/useChangeImpact";
@@ -65,7 +66,7 @@ useVersionCheck();
 const auth = useAuthStore();
 const { theme, locale } = storeToRefs(ui);
 const { me } = storeToRefs(auth);
-// 右上以「帳號@領域」呈現：本機帳號補 @local；外部帳號的 username 已是 jason@ldap 形式
+// 右上以「帳號@領域」呈現：本機帳號補 @local；外部帳號的 username 已是 alice@ldap 形式
 const accountLabel = computed(() => {
   const u = me.value?.username || "";
   return u.includes("@") ? u : `${u}@local`;
@@ -211,8 +212,12 @@ const INTEGRATION_ITEMS: [string, string, Component][] = [
   ["fortigate", "nav.fortigate", FirewallIcon],
   ["zyxel", "nav.zyxel", FirewallIcon],
   ["paloalto", "nav.paloalto", FirewallIcon],
+  ["sophos", "nav.sophos", FirewallIcon],
   ["checkpoint", "nav.checkpoint", FirewallIcon],
   ["mikrotik", "nav.mikrotik", FirewallIcon],
+  ["vyos", "nav.vyos", FirewallIcon],
+  ["openwrt", "nav.openwrt", FirewallIcon],
+  ["draytek", "nav.draytek", FirewallIcon],
   ["snmp", "nav.snmp", SnmpIcon],
   ["windows_dhcp", "nav.windows_dhcp", WindowsDhcpIcon],
   ["kea_dhcp", "nav.kea_dhcp", KeaDhcpIcon],
@@ -224,18 +229,20 @@ const INTEGRATION_ITEMS: [string, string, Component][] = [
   ["esxi_admin", "nav.esxi_admin", VirtualizationIcon],
   ["hyperv_admin", "nav.hyperv_admin", VirtualizationIcon],
   ["openstack_admin", "nav.openstack_admin", VirtualizationIcon],
+  ["k8s_admin", "nav.k8s_admin", VirtualizationIcon],
   ["wazuh", "nav.wazuh", WazuhIcon],
   ["zabbix", "nav.zabbix", LibreNMSIcon],
+  ["checkmk", "nav.checkmk", LibreNMSIcon],
   ["ocs", "nav.ocs", DevicesIcon],
   ["graylog_dsv", "nav.graylog_dsv", ExportIcon],
 ];
 // 後端 tests/test_integration_presence.py 會檢查這張表涵蓋每個整合
 const INTEGRATION_PRESENCE_KEY: Record<string, string> = {
   dns: "dns", adguard: "adguard", librenms: "librenms", firewall_admin: "opnsense", pfsense: "pfsense",
-  fortigate: "fortigate", zyxel: "zyxel", paloalto: "paloalto", checkpoint: "checkpoint", mikrotik: "mikrotik", snmp: "snmp",
+  fortigate: "fortigate", zyxel: "zyxel", paloalto: "paloalto", sophos: "sophos", vyos: "vyos", openwrt: "openwrt", draytek: "draytek", checkpoint: "checkpoint", mikrotik: "mikrotik", snmp: "snmp",
   windows_dhcp: "windows_dhcp",
-  kea_dhcp: "kea_dhcp", isc_dhcp: "isc_dhcp", technitium_dhcp: "technitium", isoinsight: "isoinsight", rustdesk: "rustdesk", virt_admin: "proxmox", esxi_admin: "esxi", hyperv_admin: "hyperv", openstack_admin: "openstack",
-  wazuh: "wazuh", zabbix: "zabbix", ocs: "ocs", graylog_dsv: "graylog",
+  kea_dhcp: "kea_dhcp", isc_dhcp: "isc_dhcp", technitium_dhcp: "technitium", isoinsight: "isoinsight", rustdesk: "rustdesk", virt_admin: "proxmox", esxi_admin: "esxi", hyperv_admin: "hyperv", openstack_admin: "openstack", k8s_admin: "k8s",
+  wazuh: "wazuh", zabbix: "zabbix", checkmk: "checkmk", ocs: "ocs", graylog_dsv: "graylog",
 };
 /** 已設定的整合在名稱後面加一個勾（使用者 2026-10-07）；選單是 render 函式，樣式要寫在行內 */
 function integrationLabel(key: string, labelKey: string) {
@@ -274,7 +281,8 @@ const menuOptions = computed<MenuOption[]>(() => {
     { label: () => t("nav.devices"),     key: "devices",    icon: renderIcon(DevicesIcon) },
     { label: () => t("nav.racks"),       key: "racks",      icon: renderIcon(RacksIcon) },
     { label: () => t("nav.locations"),   key: "locations",  icon: renderIcon(LocationsIcon) },
-    ...((me.value?.is_admin || me.value?.can_edit)
+    // 單位：管理員，或被授權過任何一個單位（GitHub issue #61：以前只看 is_admin，物件層級授權的人看不到）
+    ...(auth.canSee("customer")
       ? [{ label: () => t("nav.customers"), key: "customers", icon: renderIcon(CustomersIcon) }]
       : []),
     { label: () => t("nav.requests"),    key: "requests",   icon: renderIcon(RequestsIcon) },
@@ -287,26 +295,22 @@ const menuOptions = computed<MenuOption[]>(() => {
       key: "phase3",
       icon: renderIcon(Phase3Icon),
       children: [
+        // 相關的排在一起（使用者 2026-11-23）：組織 → 線路與實體 → 名稱與憑證 → 防火牆與 NAT → 虛擬化 → 連線與 MAC → 匯入
         { label: () => t("advanced.tenancy"),   key: "adv-tenancy",  icon: renderIcon(CustomersIcon) },
-        { label: () => "ASN",                    key: "adv-asn",      icon: renderIcon(VlansIcon) },
-        { label: () => t("advanced.circuits"),   key: "adv-circuits", icon: renderIcon(PhysicalIcon) },
         { label: () => t("advanced.contacts"),   key: "adv-contacts", icon: renderIcon(UsersIcon) },
+        { label: () => t("advanced.circuits"),   key: "adv-circuits", icon: renderIcon(CircuitIcon) },
+        { label: () => "ASN",                    key: "adv-asn",      icon: renderIcon(VlansIcon) },
+        { label: () => t("nav.cabling"),        key: "cabling",     icon: renderIcon(PhysicalIcon) },
+        { label: () => t("nav.power"),          key: "power",       icon: renderIcon(PowerIcon) },
         { label: () => t("advanced.wireless"),   key: "adv-wireless", icon: renderIcon(ScanAgentsIcon) },
+        { label: () => t("nav.vpn_tunnels"),    key: "vpn-tunnels", icon: renderIcon(VpnIcon) },
+        { label: () => t("advanced.domains"),    key: "adv-domains",  icon: renderIcon(DomainIcon) },
         ...(intgPresence.value.dns
           ? [{ label: () => t("nav.dns_records"), key: "adv-dns-records", icon: renderIcon(DnsIcon) }] : []),
         ...(intgPresence.value.cert_agents
           ? [{ label: () => t("nav.cert_status"), key: "adv-cert-status", icon: renderIcon(LockIcon) }] : []),
-        { label: () => t("nav.connections"),     key: "adv-connections", icon: renderIcon(TerminalIcon) },
-        { label: () => t("nav.mac_history"),     key: "mac-history",     icon: renderIcon(MacIcon) },
-        ...(intgPresence.value.proxmox
-          ? [{ label: () => t("nav.virt_pve"), key: "virt", icon: renderIcon(VirtualizationIcon) }] : []),
-        ...(intgPresence.value.esxi
-          ? [{ label: () => t("nav.virt_vmware"), key: "virt_vmware", icon: renderIcon(VirtualizationIcon) }] : []),
-        ...(intgPresence.value.hyperv
-          ? [{ label: () => t("nav.virt_hyperv"), key: "virt_hyperv", icon: renderIcon(VirtualizationIcon) }] : []),
-        ...(intgPresence.value.openstack
-          ? [{ label: () => t("nav.virt_openstack"), key: "virt_openstack", icon: renderIcon(VirtualizationIcon) }] : []),
-        ...(intgPresence.value.opnsense
+        // OPNsense 的頁面是管理員的設定頁：非管理員點進去只會被擋回來
+        ...(intgPresence.value.opnsense && me.value?.is_admin
           ? [{ label: () => t("nav.firewall"), key: "firewall", icon: renderIcon(FirewallIcon) }] : []),
         ...(intgPresence.value.pfsense
           ? [{ label: () => t("nav.pfsense_fw"), key: "pfsense_fw", icon: renderIcon(FirewallIcon) }] : []),
@@ -319,9 +323,16 @@ const menuOptions = computed<MenuOption[]>(() => {
         ...(intgPresence.value.mikrotik
           ? [{ label: () => t("nav.mikrotik_fw"), key: "mikrotik_fw", icon: renderIcon(FirewallIcon) }] : []),
         { label: () => t("nav.nat"),            key: "nat",         icon: renderIcon(NatIcon) },
-        { label: () => t("nav.cabling"),        key: "cabling",     icon: renderIcon(PhysicalIcon) },
-        { label: () => t("nav.power"),          key: "power",       icon: renderIcon(PowerIcon) },
-        { label: () => t("nav.vpn_tunnels"),    key: "vpn-tunnels", icon: renderIcon(VpnIcon) },
+        ...(intgPresence.value.proxmox
+          ? [{ label: () => t("nav.virt_pve"), key: "virt", icon: renderIcon(VirtualizationIcon) }] : []),
+        ...(intgPresence.value.esxi
+          ? [{ label: () => t("nav.virt_vmware"), key: "virt_vmware", icon: renderIcon(VirtualizationIcon) }] : []),
+        ...(intgPresence.value.hyperv
+          ? [{ label: () => t("nav.virt_hyperv"), key: "virt_hyperv", icon: renderIcon(VirtualizationIcon) }] : []),
+        ...(intgPresence.value.openstack
+          ? [{ label: () => t("nav.virt_openstack"), key: "virt_openstack", icon: renderIcon(VirtualizationIcon) }] : []),
+        { label: () => t("nav.connections"),     key: "adv-connections", icon: renderIcon(TerminalIcon) },
+        { label: () => t("nav.mac_history"),     key: "mac-history",     icon: renderIcon(MacIcon) },
         // 匯入會寫入子網路、後端六支端點都是 admin → 非 admin 不顯示，
         // 否則點進去只會拿到 403
         ...(me.value?.is_admin
@@ -329,6 +340,7 @@ const menuOptions = computed<MenuOption[]>(() => {
       ],
     },
     { label: () => t("nav.tools"),       key: "tools",      icon: renderIcon(ToolsIcon) },
+    { label: () => t("nav.maintenance"), key: "maintenance", icon: renderIcon(MaintenanceIcon) },
     { label: () => t("nav.tasks"),       key: "tasks",      icon: renderIcon(TasksIcon) },
   ];
   if (me.value?.is_admin || me.value?.is_ops_admin) {
@@ -338,11 +350,14 @@ const menuOptions = computed<MenuOption[]>(() => {
     const superAdminKeys = new Set([
       "users", "groups", "permissions", "system_settings", "notification_channels", "version", "doctor",
       "system_logs", "system_transfer", "event_rules", "warroom-settings",
+      "relay_nodes",   // 上游新增：後端 require_admin
     ]);
     // 「外部系統整合」子樹裡後端是 require_admin 的整合
     const adminOnlyIntegrationKeys = new Set([
       "checkpoint", "snmp", "kea_dhcp", "isc_dhcp", "technitium_dhcp", "isoinsight", "rustdesk",
       "hyperv_admin", "openstack_admin", "ocs",
+      // 上游新增、後端 require_admin 的整合（運維管理員點了只會 403）
+      "sophos", "vyos", "openwrt", "draytek", "k8s_admin", "checkmk",
     ]);
     const allAdminItems: MenuOption[] = [
       { label: () => t("nav.audit"),         key: "audit",          icon: renderIcon(AuditIcon) },
@@ -375,6 +390,7 @@ const menuOptions = computed<MenuOption[]>(() => {
       },
       { label: () => t("nav.event_rules"),  key: "event_rules",    icon: renderIcon(WebhooksIcon) },
       { label: () => t("nav.scan_agents"),   key: "scan_agents",    icon: renderIcon(ScanAgentsIcon) },
+      { label: () => t("nav.relay_nodes"),   key: "relay_nodes",    icon: renderIcon(RelayNodesIcon) },
       { label: () => t("nav.certificates"),  key: "certificates",   icon: renderIcon(LockIcon) },
       { label: () => t("nav.webhooks"),      key: "webhooks",       icon: renderIcon(WebhooksIcon) },
       { label: () => t("nav.migration"),     key: "migration",      icon: renderIcon(MigrationIcon) },
@@ -416,7 +432,18 @@ const menuOptions = computed<MenuOption[]>(() => {
   // 後端對這些端點也會 403（VLAN/VRF/NAT/防火牆/DNS/虛擬化/站對站 VPN…）。
   if (!me.value?.is_admin && !me.value?.is_ops_admin && me.value?.has_global_read === false) {
     const hide = new Set(["vlans", "vrfs", "nat", "phase3"]);
-    return base.filter((o) => !hide.has(o.key as string));
+    const kept = base.filter((o) => !hide.has(o.key as string));
+    // DNS、防火牆與路由器、虛擬化平台可以逐件授權：看得到任何一件，就把「進階」裡對應的頁面放到外層
+    // （哪些整合有東西可看由 intgPresence 決定，後端只回這個帳號看得到的）
+    const granted = new Set([
+      ...(auth.canSee("dns_zone") ? ["adv-dns-records"] : []),
+      ...(auth.canSee("firewall") ? ["pfsense_fw", "fortigate_fw", "zyxel_fw", "paloalto_fw", "mikrotik_fw", "nat", "vpn-tunnels"] : []),
+      ...(auth.canSee("virt_cluster") ? ["virt", "virt_vmware", "virt_hyperv", "virt_openstack"] : []),
+    ]);
+    const advanced = (base.find((o) => o.key === "phase3") as { children?: MenuOption[] } | undefined)?.children ?? [];
+    const at = kept.findIndex((o) => o.key === "tools");
+    kept.splice(at < 0 ? kept.length : at, 0, ...advanced.filter((o) => granted.has(o.key as string)));
+    return kept;
   }
   return base;
 });
@@ -459,14 +486,23 @@ const themeOptions = computed(() => [
 // 窄螢幕時語言 / 佈景改用 icon 觸發的下拉（n-dropdown 用 key）
 const localeMenuOptions = computed(() => localeOptions.map((o) => ({ label: o.label, key: o.value })));
 // 選單項目也要有圖示（使用者 2026-10-20），跟按鈕上的圖示同一套
-const themeMenuOptions = computed(() => themeOptions.value.map((o) => ({
-  label: o.label, key: o.value, icon: renderIcon(THEME_ICONS[o.value]) })));
+const themeMenuOptions = computed(() => [
+  ...themeOptions.value.map((o) => ({ label: o.label, key: o.value, icon: renderIcon(THEME_ICONS[o.value]) })),
+  // 表格隔行底色（客戶 2026-11-11：淺色一整片白，資料多時眼睛難對焦）：放在佈景選單裡，跟淺色／深色同一個地方，
+  // 一鍵切換；每個人、每台瀏覽器自己決定（localStorage）。開著的時候圖示是勾勾
+  { type: "divider", key: "d-striped" },
+  { label: t("topbar.theme.striped_rows"), key: "striped", props: { "data-testid": "theme-striped-rows" } as never,
+    icon: renderIcon(ui.stripedRows ? CheckIcon : ListIcon) },
+]);
 const currentLocaleLabel = computed(() => localeOptions.find((o) => o.value === locale.value)?.label ?? "");
 const currentThemeLabel = computed(() => themeOptions.value.find((o) => o.value === theme.value)?.label ?? "");
 const currentThemeIcon = computed(() => THEME_ICONS[theme.value as keyof typeof THEME_ICONS] ?? ThemeLightIcon);
 // n-dropdown @select 會帶 (key, option)，需包一層只取 key（避免把 option 當成 setLocale 的第二參數）
 function pickLocale(k: string | number) { ui.setLocale(String(k) as "zh-TW" | "en-US" | "ja-JP"); }
-function pickTheme(k: string | number) { ui.setTheme(String(k) as "light" | "dark" | "auto"); }
+function pickTheme(k: string | number) {
+  if (k === "striped") { ui.setStripedRows(!ui.stripedRows); return; }
+  ui.setTheme(String(k) as "light" | "dark" | "auto");
+}
 
 const userMenuOptions = computed(() => [
   { label: t("topbar.user_menu.profile"),     key: "profile",     icon: renderIcon(UserOutline, 16) },
@@ -703,6 +739,7 @@ function startDrag(e: MouseEvent) {
               </button>
             </n-dropdown>
             <span class="topbar-divider" />
+            <maintenance-indicator v-if="me" />
             <notification-bell v-if="me" />
             <span class="topbar-divider" />
             <n-dropdown
@@ -735,7 +772,7 @@ function startDrag(e: MouseEvent) {
                  style="margin-bottom: 12px" :title="t('doctor.schema_behind_title')">
           {{ t("doctor.schema_behind_body") }}
           <n-button size="tiny" type="error" ghost style="margin-left: 8px"
-                    @click="handleMenu('doctor')">{{ t("nav.doctor") }}</n-button>
+                    @click="handleMenu('doctor')"><template #icon><n-icon><GoToIcon /></n-icon></template>{{ t("nav.doctor") }}</n-button>
         </n-alert>
         <router-view />
       </n-layout-content>
@@ -754,6 +791,8 @@ function startDrag(e: MouseEvent) {
 .app-root {
   height: 100vh;
   height: 100dvh;
+  /* 實際視窗高度（utils/viewportHeight）：iPad Safari 剛載入時 dvh 偏小、下面留白 */
+  height: var(--app-height, 100dvh);
 }
 /* 側欄 logo 欄與頂端列共用同一個高度：兩者各自由內容撐高的話，底邊會差幾 px，
    在左上角形成一道對不齊的缺口（實機回報）。高度綁在同一個變數上就不會再飄。 */
@@ -825,6 +864,13 @@ function startDrag(e: MouseEvent) {
   background: rgba(127, 127, 127, 0.25);
   margin: 0 4px;
   flex: none;
+}
+/* 手機：右側控制鈕不能縮（搜尋框才縮），按鈕一多（例如出現「維護中」）就會把帳號鈕推出畫面。
+   收內距、拿掉分隔線，讓出空間 */
+@media (max-width: 640px) {
+  .topbar { padding: 0 8px; }
+  .topbar-ctl { padding: 0 6px; }
+  .topbar-divider { display: none; }
 }
 /* 頂列整列與搜尋框垂直置中（避免控制項偏上） */
 .topbar :deep(.n-space) { align-items: center; }
@@ -931,6 +977,7 @@ function startDrag(e: MouseEvent) {
   bottom: 0;
   height: 100vh;
   height: 100dvh;
+  height: var(--app-height, 100dvh);
   z-index: 2001;
 }
 /* 選單捲到頂／底時不要把捲動傳給後面的頁面 */

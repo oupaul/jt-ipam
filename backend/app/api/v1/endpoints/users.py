@@ -60,7 +60,9 @@ class UserRead(StrictModel):
         return str(v).split("/", 1)[0]
 
 
-_EMAIL_RE = __import__("re").compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# 網域不要求有「.」：安裝程式建的 admin 是 admin@localhost，內部也常用 .local / .lan 這類單段網域
+# （2026-11-11 客戶：改密碼時預設 email 被擋，只好清空，結果登不進去）
+_EMAIL_RE = __import__("re").compile(r"^[^@\s]+@[^@\s.][^@\s]*$")
 
 
 def _clean_email(v: str | None) -> str:
@@ -214,7 +216,7 @@ async def update_user(
     unlock = data.pop("unlock", False)
     new_username = data.pop("username", None)
     if new_username is not None and new_username != user.username:
-        # 帳號名只允許本機帳號改（外部帳號的 username 由領域決定，例如 jason@ldap）
+        # 帳號名只允許本機帳號改（外部帳號的 username 由領域決定，例如 alice@ldap）
         if user.auth_provider != "local":
             raise HTTPException(400, detail="cannot rename external account")
         user.username = new_username.strip()

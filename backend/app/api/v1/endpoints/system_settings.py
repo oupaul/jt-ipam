@@ -22,6 +22,7 @@ from app.api.v1.dependencies import (
     require_ops_admin,
 )
 from app.core.audit import append_audit
+from app.core.ca_pem import clean_ca_pem, safe_subjects
 from app.core.db import get_session
 from app.core.safe_http import UnsafeOutboundURL, safe_request, transport_detail
 from app.core.ui_error import ui_detail
@@ -43,6 +44,8 @@ public_router = APIRouter(prefix="/system", tags=["system"])
 # 需要登入且具全域讀取（不是 admin 專屬）的系統層唯讀資訊
 view_router = APIRouter(prefix="/system", tags=["system"],
                         dependencies=[Depends(require_global_read)])
+#: 整合是否已設定：逐台授權防火牆或叢集的帳號也要（只回他看得到的那些），所以在端點裡判斷
+presence_router = APIRouter(prefix="/system", tags=["system"])
 
 
 class HostnamePrecedenceOut(StrictModel):
@@ -841,6 +844,37 @@ async def put_cert_expiry_alert(
     return CertExpiryOut(days=days)
 
 
+class AgentAutoPinOut(StrictModel):
+    """升級後的代理自動改成驗證 jt-ipam（先試 CA、不行就釘選憑證指紋；換憑證自動跟上）。"""
+
+    enabled: bool
+
+
+@router.get("/agent-auto-pin", response_model=AgentAutoPinOut, dependencies=[Depends(require_admin)])
+async def get_agent_auto_pin(session: Annotated[AsyncSession, Depends(get_session)]) -> AgentAutoPinOut:
+    from app.services.agent_trust import auto_pin_enabled
+    return AgentAutoPinOut(enabled=await auto_pin_enabled(session))
+
+
+@router.put("/agent-auto-pin", response_model=AgentAutoPinOut, dependencies=[Depends(require_admin)])
+async def put_agent_auto_pin(
+    payload: AgentAutoPinOut, user: CurrentUser, request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AgentAutoPinOut:
+    from app.services.agent_trust import set_auto_pin
+    enabled = await set_auto_pin(session, enabled=payload.enabled, updated_by_user_id=user.id)
+    await append_audit(
+        session, actor_user_id=str(user.id),
+        actor_ip=request.client.host if request.client else None,
+        actor_user_agent=request.headers.get("user-agent"),
+        object_type="system", object_id=None, action="update",
+        diff={"target": "agent_auto_pin", "enabled": enabled},
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await session.commit()
+    return AgentAutoPinOut(enabled=enabled)
+
+
 @public_router.get("/ip-cooldown", response_model=CooldownOut)
 async def get_ip_cooldown(
     _user: CurrentUser,
@@ -893,13 +927,19 @@ async def _liveness_candidates(
     """
     from sqlalchemy import func, select
 
+    from app.models.checkmk import CheckmkInstance
     from app.models.checkpoint_gaia import CheckPointGaiaTarget
+    from app.models.draytek import DrayTekACS, DrayTekRouter
     from app.models.firewall import OPNsenseFirewall
     from app.models.fortigate import FortiGateFirewall
+    from app.models.k8s import K8sCluster
     from app.models.librenms import LibreNMSInstance
     from app.models.mikrotik import MikroTikRouter
+    from app.models.openwrt import OpenWrtRouter
     from app.models.paloalto import PaloAltoFirewall
     from app.models.pfsense import PfSenseFirewall
+    from app.models.sophos import SophosFirewall
+    from app.models.vyos import VyOSRouter
     from app.models.wazuh import WazuhInstance
     from app.models.zabbix import ZabbixInstance
     from app.services.evidence import LIVENESS_SOURCES, is_aging
@@ -914,10 +954,16 @@ async def _liveness_candidates(
         "librenms": await _has(LibreNMSInstance),
         "wazuh": await _has(WazuhInstance),
         "zabbix": await _has(ZabbixInstance),
+        "checkmk": await _has(CheckmkInstance),
+        "k8s": await _has(K8sCluster),
         "opnsense": await _has(OPNsenseFirewall),
         "pfsense": await _has(PfSenseFirewall),
         "fortigate": await _has(FortiGateFirewall),
         "paloalto": await _has(PaloAltoFirewall),
+        "sophos": await _has(SophosFirewall),
+        "vyos": await _has(VyOSRouter),
+        "openwrt": await _has(OpenWrtRouter),
+        "draytek": await _has(DrayTekRouter) or await _has(DrayTekACS),
         "mikrotik": await _has(MikroTikRouter),
         # Check Point 的 ARP／租約來自閘道的 Gaia API（第二階段），有設定閘道才算
         "checkpoint": await _has(CheckPointGaiaTarget),
@@ -1077,6 +1123,13 @@ class LLMConfigOut(StrictModel):
     # AI 判讀（未授權 IP 判讀／IP 調查／防火牆規則異動解讀）；None＝沿用對話模型
     ai_interpret_model: str | None = None
     ai_interpret_num_ctx: int | None = None
+    # 判讀／巡檢自己的 LLM Server；位址空字串＝繼承對話設定。金鑰只回「有沒有設」
+    ai_interpret_provider: str = "ollama"
+    ai_interpret_url: str = ""
+    ai_interpret_api_key_set: bool = False
+    ai_audit_provider: str = "ollama"
+    ai_audit_url: str = ""
+    ai_audit_api_key_set: bool = False
     chat_thinking: bool = True           # AI 對話允許模型先思考（False＝送關閉思考的參數）
     server_timezone: str = ""            # 排程時刻是照這個時區算的，UI 要講清楚
 
@@ -1109,6 +1162,14 @@ class LLMConfigPatch(StrictModel):
     # AI 判讀專用模型／上下文長度；空字串／0 ＝清掉，回去沿用對話模型
     ai_interpret_model: Annotated[str | None, Field(max_length=128)] = None
     ai_interpret_num_ctx: Annotated[int | None, Field(ge=0, le=131072)] = None
+    # 判讀／巡檢自己的 LLM Server：位址空字串＝回到繼承對話設定（供應商與金鑰一起清掉）；
+    # 金鑰空字串＝清掉、沒帶＝不動
+    ai_interpret_provider: Literal["ollama", "openai"] | None = None
+    ai_interpret_url: Annotated[str | None, Field(min_length=0, max_length=512)] = None
+    ai_interpret_api_key: Annotated[str | None, Field(min_length=0, max_length=512)] = None
+    ai_audit_provider: Literal["ollama", "openai"] | None = None
+    ai_audit_url: Annotated[str | None, Field(min_length=0, max_length=512)] = None
+    ai_audit_api_key: Annotated[str | None, Field(min_length=0, max_length=512)] = None
     chat_thinking: bool | None = None
 
 
@@ -1140,6 +1201,12 @@ def _llm_out(cfg: Any, usage: tuple[Any, Any] = (None, None)) -> LLMConfigOut:
         ai_audit_num_ctx=cfg.ai_audit_num_ctx,
         ai_interpret_model=cfg.ai_interpret_model,
         ai_interpret_num_ctx=cfg.ai_interpret_num_ctx,
+        ai_interpret_provider=cfg.ai_interpret_provider or "ollama",
+        ai_interpret_url=cfg.ai_interpret_url or "",
+        ai_interpret_api_key_set=bool(cfg.ai_interpret_api_key),
+        ai_audit_provider=cfg.ai_audit_provider or "ollama",
+        ai_audit_url=cfg.ai_audit_url or "",
+        ai_audit_api_key_set=bool(cfg.ai_audit_api_key),
         chat_thinking=cfg.chat_thinking,
         server_timezone=_server_tz(),
     )
@@ -1183,6 +1250,12 @@ async def patch_llm(
         ai_audit_num_ctx=changes.get("ai_audit_num_ctx"),
         ai_interpret_model=changes.get("ai_interpret_model"),
         ai_interpret_num_ctx=changes.get("ai_interpret_num_ctx"),
+        ai_interpret_provider=changes.get("ai_interpret_provider"),
+        ai_interpret_url=changes.get("ai_interpret_url"),
+        ai_interpret_api_key=changes.get("ai_interpret_api_key"),
+        ai_audit_provider=changes.get("ai_audit_provider"),
+        ai_audit_url=changes.get("ai_audit_url"),
+        ai_audit_api_key=changes.get("ai_audit_api_key"),
         chat_thinking=changes.get("chat_thinking"),
         updated_by_user_id=user.id,
     )
@@ -1260,14 +1333,22 @@ async def rotate_mcp_key(
 async def list_ollama_models(
     _user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_session)],
+    role: Literal["chat", "interpret", "audit", "embedding"] = "chat",
 ) -> dict[str, Any]:
     """列出 LLM 端點上可用的模型清單（給設定頁的下拉選用）。
 
     Ollama 走 `/api/tags`、OpenAI 相容走 `/v1/models` —— 兩者的回應結構也不同。
+    `role` 指定哪一個用途的 LLM Server（判讀／巡檢可以各接一台，沒設就是對話那台）。
+    `embedding`：嵌入模型位址有填就問那一台（使用者 2026-11-07：以前一律問對話那台，挑不到另一台上的嵌入模型）。
     """
-    from app.services import ai as ai_mod
+    from dataclasses import replace
 
-    cfg = await get_llm_config(session)
+    from app.services import ai as ai_mod
+    from app.services.system_config import role_config
+
+    base = await get_llm_config(session)
+    cfg = (replace(base, url=base.embedding_base_url or base.url) if role == "embedding"
+           else role_config(base, role))
     provider = getattr(cfg, "provider", "ollama") or "ollama"
     url = ai_mod.models_url(cfg.url, provider)
     headers = ai_mod.auth_headers(provider, getattr(cfg, "api_key", None))
@@ -1290,6 +1371,11 @@ async def list_ollama_models(
             "llm_models_unreachable", f"{type(exc).__name__}: {exc}",
             reason=f"{type(exc).__name__}: {exc}"[:200])}
     if resp.status_code != 200:
+        # 供應商選錯時直接講要改哪個設定，不是只丟一個 404（客戶 2026-12-15）
+        err = await ai_mod.upstream_error(replace(cfg, embedding_base_url=None), resp.status_code, resp.text)
+        if isinstance(err, ai_mod.AIOtherProvider):
+            code = ("ai_embedding_server_other_kind" if role == "embedding" and cfg.url != base.url else err.code)
+            return {"models": [], "error_detail": ui_detail(code, str(err), reason=str(err)[:200])}
         return {"models": [], "error_detail": ui_detail(
             "llm_models_http", f"HTTP {resp.status_code}: {resp.text[:200]}",
             status=resp.status_code, body=resp.text[:200])}
@@ -1378,8 +1464,7 @@ from sqlalchemy import select as _select
 from app.models.permission import Permission as _Permission
 from app.models.user import Group as _Group
 from app.models.user import User as _User
-
-_OBJ_TYPES = ("customer", "section", "subnet", "ip", "device", "rack", "location")
+from app.services.permission import GRANT_TYPES, READ_ONLY_TYPES, ObjectType
 
 
 class PermissionGrantOut(StrictModel):
@@ -1392,7 +1477,7 @@ class PermissionGrantOut(StrictModel):
 
 
 class PermissionGrantCreate(StrictModel):
-    object_type: _Literal["customer", "section", "subnet", "ip", "device", "rack", "location"]
+    object_type: ObjectType
     object_id: _uuid.UUID | None = None   # None = 全部（wildcard）
     principal_type: _Literal["user", "group"]
     principal_id: _uuid.UUID
@@ -1416,6 +1501,14 @@ async def permissions_summary(session: Annotated[AsyncSession, Depends(get_sessi
             .group_by(_Permission.principal_id))).all():
         out.setdefault(str(pid), {"roles": [], "grants": 0})["grants"] = int(n)
     return out
+
+
+@router.get("/permissions/firewalls", dependencies=[Depends(require_admin)])
+async def grantable_firewalls(session: Annotated[AsyncSession, Depends(get_session)]) -> dict[str, Any]:
+    """可以逐台授權的防火牆與路由器（各家整合合在一起，給權限頁挑選）。"""
+    from app.services.nat_sources import instances
+    return {"items": [{"id": str(i), "name": name, "vendor": vendor}
+                      for i, name, vendor in await instances(session)]}
 
 
 @router.get("/permissions", response_model=list[PermissionGrantOut])
@@ -1442,6 +1535,10 @@ async def upsert_permission(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PermissionGrantOut:
     from fastapi import HTTPException
+    if payload.object_type in READ_ONLY_TYPES and payload.level != "read":
+        raise HTTPException(422, detail=ui_detail("perm_read_only_type", "this type can only be granted for reading"))
+    if payload.object_type == "infra" and payload.object_id is not None:
+        raise HTTPException(422, detail=ui_detail("perm_infra_all_only", "global data can only be granted as a whole"))
     # principal 必須存在
     if payload.principal_type == "group":
         if await session.get(_Group, payload.principal_id) is None:
@@ -1521,7 +1618,8 @@ async def list_roles(
     return {"roles": [{
         "id": str(g.id), "name": g.name, "is_builtin": g.is_builtin,
         "member_count": int(counts.get(g.id, 0)),
-    } for g in rows], "object_types": list(_OBJ_TYPES), "levels": ["read", "write", "admin"]}
+    } for g in rows], "object_types": list(GRANT_TYPES), "read_only_types": list(READ_ONLY_TYPES),
+        "levels": ["read", "write", "admin"]}
 
 
 # ─────────────────── 版本資訊 ───────────────────
@@ -1567,6 +1665,8 @@ def _gather_version_info() -> dict[str, Any]:
         "pgvector", "mcp",
         "aardwolf", "websockets", "pillow", "fpdf2", "certifi",
         "structlog", "python-json-logger",
+        "packaging", "pyyaml",          # SBOM（services/sbom）直接用到
+        "pyasn1", "joserfc", "opentelemetry-api",   # 傳遞相依，寫了版本下限（CVE）
     ]
     versions: dict[str, str | None] = {}
     for p in pkgs:
@@ -1684,6 +1784,30 @@ async def system_doctor_report(
     return (await run_checks(session)).as_text()
 
 
+@router.get("/sbom", dependencies=[Depends(require_admin)])
+async def download_sbom(
+    user: CurrentUser, request: Request, session: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    """這個站台的軟體物料清單（CycloneDX 1.5 JSON）：實際安裝的 Python 套件＋打包進畫面的 npm 套件。
+
+    給弱點管理工具（例如 Dependency-Track）匯入。只有管理員（router 已掛 require_admin）：裡面有精確的套件版本，
+    所以下載要留稽核。
+    """
+    import asyncio
+    import json as _json
+
+    from app.services import sbom
+    bom = await asyncio.to_thread(sbom.build)
+    await append_audit(
+        session, actor_user_id=str(user.id), actor_ip=request.client.host if request.client else None,
+        actor_user_agent=request.headers.get("user-agent"), object_type="system", object_id=None,
+        action="download", diff={"what": "sbom", "components": len(bom["components"]), "file": sbom.filename()},
+        request_id=getattr(request.state, "request_id", None))
+    await session.commit()
+    return Response(_json.dumps(bom, indent=1), media_type="application/vnd.cyclonedx+json",
+                    headers={"Content-Disposition": f'attachment; filename="{sbom.filename()}"'})
+
+
 @router.get("/version", dependencies=[Depends(require_admin)])
 async def get_version_info() -> dict[str, Any]:
     """現行版本 + Python/後端套件/前端框架/本機環境（OS·kernel·nginx·node·PostgreSQL）版本。
@@ -1747,9 +1871,11 @@ async def get_version_info() -> dict[str, Any]:
         }
     # SNMP 收集（0217）：本機掃描代理（收集者「伺服器」）要 net-snmp 用戶端工具；install／upgrade 的
     # ensure_runtime_deps 會裝，裝不起來時這裡看得到。遠端代理的工具盤點在掃描代理頁
+    # 套件名照這台主機的 OS（RHEL 系的名稱不同）
+    from app.services.host_os import package_name as _host_pkg
     info["host"]["optional_tools"]["snmpbulkwalk"] = {
         "present": _shutil.which("snmpbulkwalk") is not None and _shutil.which("snmpget") is not None,
-        "package": "snmp",
+        "package": _host_pkg("snmp"),
         "used_by": "SNMP collection by the local scan agent (ARP / MAC table / LLDP / CDP / interfaces)",
     }
     # PDF 報告的中文字型（fonts-noto-cjk）：沒有的話 PDF 匯出會回 report_pdf_no_font
@@ -1757,7 +1883,7 @@ async def get_version_info() -> dict[str, Any]:
     _font = font_status()
     info["host"]["optional_tools"]["cjk_font"] = {
         "present": _font["present"],
-        "package": "fonts-noto-cjk",
+        "package": _host_pkg("fonts-noto-cjk"),
         "used_by": "PDF reports (IP change assessment): Chinese / Japanese text",
         "version": _font["name"],
     }
@@ -1792,6 +1918,18 @@ async def get_version_info() -> dict[str, Any]:
         }
     except SQLAlchemyError:
         info["recog"] = None
+    try:
+        from app.services import device_library
+        async with SessionLocal() as s:
+            dl = await device_library.status(s)
+        info["host"]["optional_tools"]["device_library"] = {
+            "present": dl["installed"],
+            "package": "Device model library (github.com/netbox-community/devicetype-library)",
+            "used_by": "Device models — rack units, ports, power and weight of known products",
+            "version": dl["commit_date"][:10] if dl["commit_date"] else None,
+        }
+    except SQLAlchemyError:
+        pass
     # MAC 製造商資料庫（Wireshark manuf，每月排程更新）：跟 Recog 一樣是下載來的資料庫。
     # 表是空的時候 IP 清單、MAC 歷程、異常偵測的製造商欄全部空白，卻沒有地方講（2026-10-06 使用者）。
     try:
@@ -1806,22 +1944,16 @@ async def get_version_info() -> dict[str, Any]:
         }
     except SQLAlchemyError:
         pass
-    # GeoIP：本機 mmdb 優先、沒有就走 MaxMind web service；兩者都要管理員自己的帳號，
+    # GeoIP：只查本機的 mmdb；下載要管理員自己的 MaxMind 帳號，
     # 沒設定是正常狀態 → opt_in：列出來但不進「缺少」警告
     try:
         from app.services import geoip
         dbs = geoip.local_databases()
-        async with SessionLocal() as s:
-            acct, key = await geoip.get_geoip_creds(s)
-        if dbs:
-            geo_ver: str | None = max(ts for _, ts in dbs).date().isoformat()
-        else:
-            geo_ver = "web service" if acct and key else None
         info["host"]["optional_tools"]["geoip"] = {
-            "present": bool(dbs) or bool(acct and key),
+            "present": bool(dbs),
             "package": "GeoIP database (MaxMind GeoLite2 / GeoIP2)",
             "used_by": "Tools → GeoIP and the AI GeoIP tool: country, city and ASN of public IPs",
-            "version": geo_ver,
+            "version": max(ts for _, ts in dbs).date().isoformat() if dbs else None,
             "opt_in": True,
         }
     except SQLAlchemyError:
@@ -1980,7 +2112,9 @@ class NotificationChannelsOut(StrictModel):
     smtp_host: str | None = None
     smtp_port: int = 587
     smtp_tls: str = "starttls"           # none / starttls / tls
-    smtp_ssl_verify: bool = True         # False = 跳過憑證驗證（自簽 / 鏈不完整的 mail server）
+    smtp_verify_tls: bool = True         # STARTTLS / SMTPS 驗證伺服器憑證
+    smtp_ca_cert_pem: str | None = None  # 自簽憑證或企業 CA：只信任這裡的憑證；沒設＝系統信任清單
+    smtp_ca_cert_subjects: list[str] = []
     smtp_username: str | None = None
     smtp_from: str | None = None
     smtp_password_set: bool = False      # 是否已存密碼（不回傳明文）
@@ -2018,7 +2152,8 @@ class NotificationChannelsIn(StrictModel):
     smtp_host: str | None = None
     smtp_port: int | None = Field(default=None, ge=1, le=65535)
     smtp_tls: str | None = None
-    smtp_ssl_verify: bool | None = None
+    smtp_verify_tls: bool | None = None
+    smtp_ca_cert_pem: str | None = None  # ""＝清除（回到系統信任清單）
     smtp_username: str | None = None
     smtp_from: str | None = None
     smtp_password: str | None = None     # 給非空才更新；"" 清除；不給保留
@@ -2055,13 +2190,16 @@ class TestEmailIn(StrictModel):
 
 
 def _channels_payload(cfg: dict[str, Any]) -> NotificationChannelsOut:
+    from app.services.email import smtp_verify_enabled
     from app.services.system_config import NOTIFY_CHANNELS
     return NotificationChannelsOut(
         email_enabled=bool(cfg.get("email_enabled")),
         smtp_host=cfg.get("smtp_host"),
         smtp_port=int(cfg.get("smtp_port") or 587),
         smtp_tls=cfg.get("smtp_tls") or "starttls",
-        smtp_ssl_verify=bool(cfg.get("smtp_ssl_verify", True)),
+        smtp_verify_tls=smtp_verify_enabled(cfg),
+        smtp_ca_cert_pem=cfg.get("smtp_ca_cert_pem"),
+        smtp_ca_cert_subjects=safe_subjects(cfg.get("smtp_ca_cert_pem")),
         smtp_username=cfg.get("smtp_username"),
         smtp_from=cfg.get("smtp_from"),
         smtp_password_set=bool(cfg.get("smtp_password_enc")),
@@ -2110,6 +2248,13 @@ async def put_notification_channels_ep(
         from fastapi import HTTPException
         raise HTTPException(400, detail="smtp_tls must be none/starttls/tls")
     data = payload.model_dump(exclude_unset=True)
+    if "smtp_ca_cert_pem" in data:
+        try:
+            data["smtp_ca_cert_pem"] = clean_ca_pem(data["smtp_ca_cert_pem"])
+        except ValueError as exc:
+            from fastapi import HTTPException
+            raise HTTPException(422, detail=ui_detail("smtp_ca_invalid", f"CA 憑證不是有效的 PEM：{exc}",
+                                                      reason=str(exc)[:200])) from exc
     cfg = await set_notification_channels(session, data=data, updated_by_user_id=user.id)
     await append_audit(
         session, actor_user_id=str(user.id),
@@ -2191,6 +2336,9 @@ async def test_notification_email(
     except EmailNotConfigured:
         raise HTTPException(400, detail="missing_smtp_host") from None
     except EmailSendError as exc:
+        if exc.code in ("smtp_cert_verify_failed", "smtp_cert_name_mismatch"):
+            from app.core.ui_error import detail_of
+            raise HTTPException(502, detail=detail_of(exc, exc.code)) from exc
         raise HTTPException(502, detail=f"SMTP send failed: {exc}") from exc
     return {"ok": True}
 
@@ -2225,8 +2373,29 @@ async def test_notification_channel(
 
 
 # ── 整合是否已設定（給側邊選單用）──────────────────────────────────
-@view_router.get("/integration-presence")
+async def _granted_presence(session: AsyncSession, user: CurrentUser) -> dict[str, bool]:
+    from app.core.sqlin import in_values
+    from app.models.virt import VirtCluster
+    from app.services import permission as perm
+    from app.services.nat_sources import kinds_of
+    fw, virt = await perm.firewall_scope(session, user), await perm.virt_scope(session, user)
+    zones = await perm.dns_zone_scope(session, user)
+    if fw == set() and virt == set() and zones == set():
+        raise HTTPException(403, detail="Global resource requires full visibility")
+    out = dict.fromkeys(await kinds_of(session, fw), True)
+    stmt = _select(VirtCluster.type).distinct()
+    types = set() if virt == set() else set((await session.execute(
+        stmt if virt is None else stmt.where(in_values(VirtCluster.id, virt)))).scalars())
+    out.update({key: kind in types for key, kind in (
+        ("proxmox", "proxmox"), ("esxi", "vmware"), ("hyperv", "hyper-v"), ("openstack", "openstack"))})
+    out["dns"] = zones is None or bool(zones)
+    return {k: bool(v) for k, v in out.items()} | {
+        k: False for k in ("opnsense", "pfsense", "fortigate", "paloalto", "mikrotik") if k not in out}
+
+
+@presence_router.get("/integration-presence")
 async def integration_presence(
+    user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, bool]:
     """各整合是否至少設定了一台。
@@ -2236,29 +2405,41 @@ async def integration_presence(
     管理選單的「外部系統整合」子樹也用它在已設定的整合名稱後面加圖示（使用者 2026-10-07）。
     只回布林值、不回任何實例內容，所以掛 global_read 就夠（無需 admin），
     否則具全域讀取的非 admin 會看不到自己有權限看的選單。
+    沒有全域讀取、但被授權某幾台防火牆、某幾個叢集或某些 DNS 網域的帳號：只回他看得到的那些，
+    其他整合不透露這個站台有沒有。
     """
     from sqlalchemy import select
 
+    from app.services.permission import has_global_read
+    if not await has_global_read(session, user):
+        return await _granted_presence(session, user)
+
     from app.models.adguard import AdGuardInstance
     from app.models.certificate import CertAgent
+    from app.models.checkmk import CheckmkInstance
     from app.models.checkpoint import CheckPointServer
     from app.models.dhcp_standalone import IscDhcpServer, KeaDhcpServer
     from app.models.dns import DNSServer
+    from app.models.draytek import DrayTekRouter
     from app.models.esxi import ESXiInstance
     from app.models.firewall import OPNsenseFirewall
     from app.models.fortigate import FortiGateFirewall
     from app.models.hyperv import HyperVInstance
     from app.models.isoinsight import IsoInsightSource
+    from app.models.k8s import K8sCluster
     from app.models.librenms import LibreNMSInstance
     from app.models.mikrotik import MikroTikRouter
     from app.models.ocs import OcsServer
     from app.models.openstack import OpenStackInstance
+    from app.models.openwrt import OpenWrtRouter
     from app.models.paloalto import PaloAltoFirewall
     from app.models.pfsense import PfSenseFirewall
     from app.models.rustdesk import RustDeskServer
     from app.models.snmp import SnmpTarget
+    from app.models.sophos import SophosFirewall
     from app.models.technitium import TechnitiumDhcpServer
     from app.models.virt import ProxmoxInstance
+    from app.models.vyos import VyOSRouter
     from app.models.wazuh import WazuhInstance
     from app.models.windows_dhcp import WindowsDhcpServer
     from app.models.zabbix import ZabbixInstance
@@ -2271,6 +2452,10 @@ async def integration_presence(
         ("fortigate", FortiGateFirewall),
         ("zyxel", ZyxelFirewall),
         ("paloalto", PaloAltoFirewall),
+        ("sophos", SophosFirewall),
+        ("vyos", VyOSRouter),
+        ("openwrt", OpenWrtRouter),
+        ("draytek", DrayTekRouter),
         ("checkpoint", CheckPointServer),
         ("mikrotik", MikroTikRouter),
         ("dns", DNSServer),
@@ -2289,6 +2474,8 @@ async def integration_presence(
         ("rustdesk", RustDeskServer),
         ("wazuh", WazuhInstance),
         ("zabbix", ZabbixInstance),
+        ("checkmk", CheckmkInstance),
+        ("k8s", K8sCluster),
         ("ocs", OcsServer),
         # SNMP 收集（0217）：有收集目標才算已設定（只有憑證、沒有目標＝還沒開始收）
         ("snmp", SnmpTarget),

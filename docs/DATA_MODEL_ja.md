@@ -95,7 +95,7 @@ phpIPAM の特徴である NAT を、OPNsense のポート転送ルールを写�
 - `type`（`one_to_one`/`many_to_one`/`port_forward`）、`src_ip_id` / `dst_ip_id`（FK ip_addresses）、`src_port` / `dst_port`（範囲用に `_to` も）、`protocol`、`src_interface`、`device_id`。
 - OPNsense との対応：`disabled`、`no_rdr`、`ip_version`、`src_not` / `dst_not`、`log`、`category`、`nat_reflection`、`pool_options`、`filter_rule`、そしてエイリアスの参照（`src_alias` / `dst_alias` / `src_port_alias` / `dst_port_alias` / `redirect_alias`）。
 - `disabled` はすべてのファイアウォール連携でファイアウォール上のルールの状態に従います（OPNsense の `disabled` または `enabled`、pfSense、FortiGate VIP の `status`、Palo Alto の `disabled: yes`、Check Point、MikroTik）。無効のルールも一覧に残りますが、外部公開には数えません。
-- 同期の出どころ：`source_origin`（`manual` / `phpipam` / `opnsense:<fw_uuid>` / `pfsense:<fw_uuid>` / `fortigate:<uuid>` / `paloalto:<uuid>` / `checkpoint:<uuid>` / `mikrotik:<uuid>`）と `external_id`（この組み合わせが upsert の鍵です）。
+- 同期の出どころ：`source_origin`（`manual` / `phpipam` / `opnsense:<fw_uuid>` / `pfsense:<fw_uuid>` / `fortigate:<uuid>` / `paloalto:<uuid>` / `sophos:<uuid>` / `vyos:<uuid>` / `openwrt:<uuid>` / `checkpoint:<uuid>` / `mikrotik:<uuid>`）と `external_id`（この組み合わせが upsert の鍵です）。
 
 ### 2.8 `ip_requests` / `ip_request_events`
 IP 申請のワークフローで、状態機械は明確です（`pending → approved → fulfilled` / `rejected` / `cancelled`）。`ip_request_events` は時系列（状態変化ごとに 1 行）です。承認時に IP をアトミックに確保します（`allocated_ip_id`）。
@@ -126,15 +126,37 @@ agent.enabled_probes  ∩  subnet.scan_method  −  ip.excluded_probes
 
 ### 4.1 `devices`
 - `name`、`fqdn`、`primary_ip_id`（FK ip_addresses、use_alter）、`type`（`server`/`switch`/`router`/`firewall`/`ap`/`storage`/`ipmi`/`other`）、`vendor`、`model`、`serial`、`customer_id`、`custom_fields`。
+- 資産ライフサイクル（migration 0273）：`lifecycle`（`planned`/`active`/`stock`/`retired`、既定 `active`、手動で管理）、`asset_tag`、`purchased_on`、`warranty_until`、`support_until`。最後の 2 つは期限前に管理者へ通知し、廃止済みの機器は対象外です。
+- ラックイヤー（migration 0274）：`rack_ears`（既定 `true`）は機器にラックイヤーが付いているかを記録し、ラック図の描き方だけに影響します。
+- フロントベゼル（migration 0275）：`front_bezel`（空可）は着脱式のフロントベゼルが付いているかを記録します。空の場合はモデルの既定に従います（標準付属なら付き、オプションなら無し）。ラック図の描き方だけに影響します。
+- ドライブ構成（migration 0278）：`front_layout` と `rear_layout`（空可、例 `12x3.5`）は、同じ型番に複数の筐体がある場合にどれかを記録します。空の場合はモデルの既定に従い、機器図の描き方だけに影響します。
+- リモート管理アドレス（migration 0279）：`mgmt_address`（空可、255 文字まで）は iDRAC、iLO、IPMI、Intel vPro などの IP アドレス、ホスト名、または http / https の URL を人が入力します。IP 記録として登録されている必要はありません。IP 記録から検出したものは読み取り時に求め、保存しません。
 - ラックへの設置：`location_id`、`rack_id`、`u_position`、`u_size`、`rack_face`（`front`/`rear`）、`rack_side`（`full`/`left`/`right`。ハーフ U の機器は 1 つの U を分け合います）。
 
 ### 4.2 `locations`（＝データセンター/部屋）と `racks`
-- **Location**：`name`（一意）、`address`、`latitude` / `longitude`、`customer_id`、`floor_plan_path`（アップロードしたフロアプランの下図。拠点はそのまま「部屋」としても扱えます）。
-- **Rack**：`location_id`、`name`、`u_height`（既定 42）、物理寸法の `width_mm` / `depth_mm`（フロアプラン上で実寸に合わせるため）、`seq`（左右の並び順）、`numbering`（`top-down`/`bottom-up`）、`face`（`front`/`rear`）、フロアプラン上の配置 `pos_x` / `pos_y`（0〜1 の比率）、`pos_rot`（任意の角度）、`pos_w` / `pos_h`。
+- **Location**：`name`（一意）、`address`、`latitude` / `longitude`、`customer_id`、`floor_plan_path`（アップロードしたフロアプランの下図。拠点はそのまま「部屋」としても扱えます）。フロアプランの項目（migration 0280）：`room_width_mm` / `room_depth_mm`（部屋の幅と奥行。両方あるときだけ縮尺どおりに描画）、`floor_objects`（部屋に置く物の JSON リスト、最大 200 個：`id`、`type`＝`door` / `wall` / `column` / `cooling` / `panel` / `ups` / `cold_aisle` / `hot_aisle` / `text`、中心 `x` / `y` と大きさ `w` / `h` は 0〜1 の比率、`rot`、`label`）、`floor_plan_opacity`（下図の不透明度 0〜100、null は 100）。
+- **Rack**：`location_id`、`name`、`u_height`（既定 42）、物理寸法の `width_mm` / `depth_mm`（フロアプラン上で実寸に合わせるため）、`seq`（左右の並び順）、`numbering`（`top-down`/`bottom-up`）、`face`（`front`/`rear`）、フロアプラン上の配置 `pos_x` / `pos_y`（0〜1 の比率）、`pos_rot`（時計回りの角度。0 は正面が図の下向き）、`pos_w` / `pos_h`（描画の大きさ。部屋のサイズがないときだけ使用）。
+- **RackReservation（ラック予約、`rack_reservations`、migration 0269）**：`rack_id`、`u_position`、`u_size`、`rack_face`（null は前後とも占有）、`name`、`device_model_id`、`customer_id`、`planning_w`（予定負荷。空きを探すときに差し引く）、`expires_at`（過ぎると場所を占有しない）、`description`、`created_by`。予約中の U に別の機器は配置できません。
+
+### 4.2b `device_library` と `device_models`（機器モデル、migration 0269）
+- **device_library**：モデルライブラリの全内容。主キーは `slug`。`path` と `blob_sha`（上流ファイルの git ハッシュ。毎週の更新では異なるものだけをダウンロード）、`manufacturer`、`model`、`part_number`、`u_height`、`data`（ポート、電源、コンセント、奥行き、重量、作図用の外形、スロット `bays`）、`front_image` / `rear_image`（現在は使用しない）、`search`。`path` が `jt-ipam/` で始まる行は jt-ipam が追加した型番です。いつでも再ダウンロードできるため、システムエクスポートには含めません。
+- **スロット `bays`**（`device_library.data` と `device_models.components` の中）：スロットごとに `key`（機種内で一意。例：`pcie3`、`psu1`）、`name`、`kind`（`pcie`、`ocp`、`boss`、`uplink`、`psu`、`other`）を持ち、仕様に記載がある場合のみ `position`、`side`（`front` または `rear`）、`height`（`fh` はフルハイト、`lp` はロープロファイル）が付きます。仕様に電源の記載がない場合、モデルの適用時に `psu` スロットから電源ポートを作成します。
+- **module_library**（migration 0276）：同じライブラリの拡張カードと電源モジュール。主キーは `slug`。`path`、`blob_sha`、`manufacturer`、`model`、`part_number`、`kind`（どの種類のスロットに入るか）、`data`（ポート。名前は `{module}` のテンプレートのまま保存。電源、説明、重量）、`search`。更新方法は `device_library` と同じで、システムエクスポートのコアデータには含めません。
+- **card_models**（migration 0277）：このサイトで使った拡張カードの種類。`library_key`（一意。`library:`、`builtin:`、`custom:` のいずれかで、同じ種類は 1 行）、`manufacturer`、`model`、`part_number`、`kind`、`height`（`fh`、`lp`、または空）、`ports`、`customized`、`description`。仕様は取り付け時に複製するため、ライブラリの更新は取り付け済みのカードに影響しません。
+- **device_cards**（migration 0277）：機器に取り付けたカード。`device_id`（機器と一緒に削除）、`bay_key`（型番の `bays` のキー。`(device_id, bay_key)` は一意）、`card_model_id`（使用中の種類は削除できない）、`serial`、`notes`。
+- **device_models**：サイトで選んだ、または自作したモデル。`library_slug`（取得元。自作は null）、`customized`（仕様を編集すると更新に追従しない）、`device_type`、`u_height`、`full_depth`、`airflow`、`weight_kg`、`planning_w`、`components`、`front_image` / `rear_image`（アップロードディレクトリのファイル）、`notes`。`devices.device_model_id` がここを指し、モデルを削除すると空になりますが、機器には影響しません。
+
+### 4.2c `relay_nodes`・`relay_node_scopes`・`relay_sessions`（中継ノード、migration 0271）
+
+- **RelayNode（`relay_nodes`）**：`name`（一意）、`public_url`（ブラウザーが接続する `https://ホスト[:ポート]`）、`enabled`（すべての確認に合格したときだけ有効化可能）、`kinds`（`rdp`・`vnc`・`sunshine`）、`max_sessions`、`priority`（小さいほど優先）、`all_subnets`、`tls_source`（`managed` は `certificate_id` の証明書、`file` はノード上のファイル、`self_signed`）、`key_hash` と `enroll_hash`（ノードキーと 1 回限りの登録コードの SHA-256。原文は保存しない）、`version`、`protocol`、`tls_mode`、`last_seen_at`、`status`（ノードが報告したコンポーネント・証明書・ホスト負荷）、`verified_at`/`verified_url`（管理者のブラウザーからのテストに合格した日時とアドレス。アドレスを変えると再テストが必要）。
+- **RelayNodeScope（`relay_node_scopes`）**：`all_subnets` がオフのときの担当範囲。`object_type`（`section` は下位を含む、`subnet`）と `object_id`。
+- **RelaySession（`relay_sessions`）**：ノード経由の 1 接続：ノード、ユーザー、IP、`kind`、`status`（`connecting`・`active`・`closed`・`failed`）、`last_beat_at`、`stop_reason`（ノードに終了させる理由）、`reason`、`detail`（ポート・ユーザー名・通信量。パスワードは含まない）。Sunshine の行には `sunshine_session_id` もあり、PC の予約と後始末は引き続き `sunshine_sessions` で管理します。終了した記録は 90 日間保持します。
 
 ### 4.3 配線：`device_ports`、`cables`、`cable_terminations`
 NetBox に近い構成ですが、より簡潔です（種別ごとにテーブルを分けず、多態的な終端テーブル 1 つにまとめています）。
 - **DevicePort**：機器上のポートやインタフェース。`type`（`network`/`front`/`rear`/`console`/`power`）、`peer_port_id`（前面↔背面の貫通。パッチパネルを辿るために使います）、`position`、`mac_address`（そのポート自身の物理 MAC。たとえば LibreNMS の `ifPhysAddress` であり、学習した対向の MAC ではありません）。`(device_id, name)` に一意制約。
+  - 拡張カードのポート（migration 0277）：`card_id` と `card_port`（何番目のポートか。同じカード内で重複しない）。取り付け時に作成したポートの `source_origin` は `card`。`card_id` のあるポートは、連携の同期や整理で削除されません。`type` には `sas`（SAS カードのポート。ネットワークポートではない）もあります。
+  - ポートの VLAN 設定（migration 0256。読み取り専用で手動では変更できません）：`vlan_mode`（`access` / `trunk`。PVID しか分からない場合は null）、`pvid`、`untagged_vlans` と `tagged_vlans`（整数配列、GIN インデックス付き）、`vlan_source`（`snmp:<ターゲット>`、`mikrotik:<ルーター>`、`librenms:<インスタンス>`）、`vlan_seen_at`。SNMP 収集（Q-BRIDGE-MIB、または従来の Cisco IOS の VLAN メンバーシップと VTP trunk テーブル）と MikroTik（ブリッジポートの PVID とブリッジ VLAN テーブル）は完全なメンバーシップを報告し、LibreNMS は PVID（`ifVlan`）だけで、完全なメンバーシップを上書きしません。tagged の VLAN があれば `trunk`、なければ `access` です。読み取りの失敗や形式を認識できない場合は何も消さず、完全に読めたときだけ VLAN を報告しなくなったポートを消します。
 - **Cable**：`label`、`type`（`cat6`/`fiber-mm`/`fiber-sm`/`power`）、`color`、`length_m`、`status`（`planned`/`connected`/`decommissioned`）。
 - **CableTermination**：ケーブルの両端。`side`（`A`/`B`）、多態的な `(object_type, object_id)`（機器/パッチパネルのポート/コンセントなど）、`port_label`。ケーブル追跡はこれらと、ポートの `peer_port_id` による貫通を辿ってマルチホップで経路を描きます。
 
@@ -204,6 +226,35 @@ Management API（`POST <url>/web_api/<コマンド>`、`X-chkp-sid`）で**管�
 - 宛先 NAT は `port_forward` として共用の `nat_translations` テーブルへ書き込み、`source_origin = checkpoint:<server_uuid>` です。
 - 第 2 段階（`checkpoint_gaia.py`、migration 0195）：**CheckPointGaiaTarget**（`checkpoint_gaia_targets`）は管理サーバー配下のゲートウェイ 1 台分の Gaia API 接続です（`server_id`、ミラーのゲートウェイと対応させる `gateway_uid`/`domain`（任意）、`gaia_url`、`username`、暗号化されたパスワード `secret_enc`/`secret_nonce`（AAD `checkpoint_gateway:<id>:gaia_secret`）、`verify_tls`、`sync_dhcp`（読み取り専用、既定でオン）、`allow_scripts`（migration 0196 から既定でオン。`run-script` で固定の読み取りコマンドを実行し、コマンドを実行できるアカウントが必要。権限がない場合、同期は失敗にせず `last_summary.skipped` に記録）、`sync_arp`、`sync_leases`、`scope_subnet_ids`（任意、空なら管理サーバーの範囲）、`sync_interval_seconds`、`api_version`、前回の同期状態）。**CheckPointDhcpSubnet**（`checkpoint_dhcp_subnets`）はゲートウェイの DHCP サーバーのサブネットのミラー（`subnet_cidr`、`enabled`、`default_gateway`、`dns_servers`、`domain_name`、リース時間、元の `pools`）で、IP 変更評価に使います。配布範囲・リースの印・ホスト名は `source_type`/`source = checkpoint`、`source_id` を Gaia 接続として共用テーブルへ書き込み、ARP とリースは `ip_addresses.arp_seen` に `arp:checkpoint`（期限あり。近隣エントリの確認時刻から逆算）と `lease:checkpoint`（期限なし）として記録します。VPN の状態は同期しません。
 
+### 6.3d Sophos Firewall：`sophos.py`（Beta、migration 0252）
+
+- **SophosFirewall**（`sophos_firewalls`、migration 0252、Beta）：`api_url`（ポート番号付きの WebAdmin の URL。XML API のパスは自動で付加）、`username`、暗号化されたパスワード `password_enc`/`password_nonce`（AAD `sophos_firewall:{id}:password`。XML API にはキーが無く、毎回認証情報を送ります）、`verify_tls`、`api_version`（応答から取得、表示用）、`sync_arp` / `sync_rules` / `sync_hosts` / `sync_nat` / `sync_vpn`、`scope_subnet_ids`。
+- **SophosRule**（`sophos_rules`）：`name` を識別子とするファイアウォールルール。`position`（照合順）、`policy_type`、`action`、`disabled`、送信元/宛先のゾーン・ネットワーク・サービス、`raw` を持ちます。
+- **SophosHostObject**（`sophos_host_objects`）：IP Host（`kind=address`、`obj_type` は IP / Network / IPRange / IPList）、IP Host Group（`group`、`members`）、FQDN Host（`fqdn`）。NAT ルールはこれらのオブジェクト名で書かれているため、同期時にアドレスへ変換してから IP 記録に結び付けます。
+
+### 6.3e VyOS と OpenWrt：`vyos.py`、`openwrt.py`（Beta、migration 0253）
+
+- **VyOSRouter**（`vyos_routers`）：`api_url`、暗号化された API キー `api_key_enc`/`api_key_nonce`（AAD `vyos_router:{id}:api_key`）、`verify_tls`（既定 false：出荷時は自己署名）、`version`（`/info` から取得）、`sync_arp` / `sync_dhcp` / `sync_rules` / `sync_nat` / `sync_vpn`、`scope_subnet_ids`。呼び出すのは `/retrieve`・`/show`・`/info` だけです。
+- **VyOSRule**（`vyos_rules`）：`ruleset`（`ipv4 forward filter`、`ipv4 name LAN-IN`。1.3 は `name LAN-IN`）と `number` で識別するファイアウォールルール。`action`、`disabled`、`source`/`destination`（アドレスまたは `group:<名前>`）、`protocol`、`dst_port`、`raw` を持ちます。**VyOSGroup**（`vyos_groups`）：address / network / port / domain グループと `members`。
+- **OpenWrtRouter**（`openwrt_routers`）：`api_url`（LuCI。`/ubus` は自動付加）、`username`、暗号化されたパスワード `password_enc`/`password_nonce`（AAD `openwrt_router:{id}:password`）、`verify_tls`（既定 false）、`version`（`system board` から取得）、`sync_arp` / `sync_dhcp` / `sync_rules` / `sync_nat`。
+- **OpenWrtRule**（`openwrt_rules`）：fw4 の `rule` セクション。uci の `section` で識別し、`position`、`name`、`target`、ゾーン、`source`/`destination`（アドレスまたは `ipset:<名前>`）、`proto`、`dest_port` を持ちます。**OpenWrtIPSet**（`openwrt_ipsets`）：ipset の `match` と `members`。
+- どちらも宛先 NAT / ポート転送を `nat_translations`（`vyos:<id>` / `openwrt:<id>`）に、DHCP の範囲・固定割り当て・リースを共通の DHCP テーブル（`source_type` は `vyos` / `openwrt`）に書きます。
+
+### 6.3f DrayTek Vigor と VigorACS：`draytek.py`（Beta、migration 0254。メーカーのドキュメントに基づく実装で、実機では未検証）
+
+- **DrayTekRouter**（`draytek_routers`）：`host` / `port`（LAN 側の SSH）、`username`、暗号化されたパスワード `password_enc`/`password_nonce`（AAD `draytek_router:{id}:password`）、固定した `host_key` と `host_key_fingerprint`（空＝未照合で収集しない）、SSH 注意事項の確認 `ssh_ack_by` / `ssh_ack_at` / `ssh_ack_version`（注意事項の版が上がると古い確認は無効）、`sys version` から取得した `model` / `firmware` / `serial`、`dataset_status`（データセットごと：ok / partial / not_provided / denied / format_unknown / incomplete / error、件数・時刻・エラー付き。`login` は認証失敗やホストキーの変更を記録し、スケジュールの再試行を止めます）、`wan_status`、`sync_ports` / `sync_vlans` / `sync_nat` / `sync_arp` / `sync_dhcp` / `sync_vpn`、`scope_subnet_ids`。送るのは定数リストの照会コマンドだけです。
+- **DrayTekPort**（`draytek_ports`）：`port status` の各行（`port`、`link`、`speed`、`duplex`、`raw`）。ヘッダーを認識できた場合のみ。**DrayTekVLAN**（`draytek_vlans`）：`vlan_index`、`vid`、`enabled`、`global_enabled`、`priority`、`members`（メンバーであることのみ。tagged / untagged や PVID は区別できません）、`subnet`（LAN1…）。
+- **DrayTekACS**（`draytek_acs_servers`）：`base_url`、`username`、暗号化されたパスワード（AAD `draytek_acs:{id}:password`）、`verify_tls`（既定 true）、`group_name`、`tree_type`（1 すべて、2 有効のみ）、`read_parameters`（既定 false）、`dataset_status`。**DrayTekACSDevice**（`draytek_acs_devices`）：`acs_device_id`、`device_name`、`serial`、`connection_request_url` / `reported_ip`、`acs_state`（offline / not_listed_offline / unknown / not_in_inventory）、任意の `model` / `firmware` / `wan_ip` / `uptime_seconds`、`device_id`（シリアル、次に一意の名前で対応付け）。
+- NAT（Port Redirection / Open Ports / DMZ）は `nat_translations`（`draytek:<id>`、外部 ID はネイティブのインデックス）へ、LAN の DHCP 配布範囲とリースは共通の DHCP テーブル（`source_type` は `draytek`）へ、ARP とリースは IP の根拠（`arp:draytek`、`lease:draytek`）へ、LAN-to-LAN プロファイルは `vpn_tunnels`（`draytek:<id>`。状態はプロファイルが有効かどうか）へ書きます。`vpn list <n> out` のパスワードと事前共有鍵は保存前に破棄します。
+
+### 6.3g FortiGate SD-WAN：`fortigate.py`（Beta、migration 0255。Fortinet のドキュメントに基づく実装で、実機では未検証）
+
+- **FortiGateFirewall** に `sync_sdwan` を追加（既定で有効、`server_default true`。アップグレード後、既存の FortiGate も自動で読み始めます。SD-WAN を使っていない機器は 0 件）。
+- **FortiGateSdwanMember**（`fortigate_sdwan_members`）：VDOM ごとに `seq_num`、`interface`、`zone`、`gateway` / `source`（0.0.0.0 は動的を意味し null で保存）、`priority`、`cost`、`weight`、`enabled`、`comment`。`cmdb/system/sdwan`（6.2 は `cmdb/system/virtual-wan-link`）から読みます。
+- **FortiGateSdwanHealth**（`fortigate_sdwan_health`）：パフォーマンス SLA（health-check）とメンバーインタフェースの組ごとに 1 行。ADVPN ショートカット（`child_intfs`）は `parent` 付きで別の行になります。設定の `server`、`protocol`、`sla_targets`（遅延 / ジッター / 損失率のしきい値）に加え、`monitor/virtual-wan/health-check` の状態 `status`（up / down。null は FortiOS が報告しなかったことを意味し、回線断ではありません）、`latency_ms`、`jitter_ms`、`packet_loss`、`sla_met`、`session_count`、`tx_bandwidth` / `rx_bandwidth`、`state_changed_at`。
+- **FortiGateSdwanRule**（`fortigate_sdwan_rules`）：SD-WAN ルール（`service`）。`rule_id`、`name`、`mode`、`src`、`dst`、`members`（順序付きのメンバーインタフェース名）、`health_checks`。
+- 同期ごとに VDOM 単位で置き換えます。設定が読めなければこの区画は失敗し、データは消しません。状態だけ読めない場合は設定を更新し、その VDOM は前回の状態を保持します。3 つの表はファイアウォールと CASCADE で連動し、システムのエクスポートでは同期データとして扱います。IP 変更評価は `gateway`、`source`、`server` を読みます。
+
 ### 6.4 Proxmox の仮想化：`virt.py`
 - **ProxmoxInstance**：PVE の API 接続（ノードのフェイルオーバー用の `api_url` と `extra_api_urls`、`auth_username` / `auth_token_id`、秘密は `encrypted_secrets` 経由、`verify_tls`）。
 - **VirtCluster**：Proxmox のクラスタ（`type`、`is_standalone`、`location_id`、`tenant_id`、`customer_id`）。
@@ -211,10 +262,12 @@ Management API（`POST <url>/web_api/<コマンド>`、`X-chkp-sid`）で**管�
 - **VMInterface**：`mac`、`primary_ip`、`bridge`、`vlan_id`。
 
 ### 6.5 DNS：`dns.py`
-- **DNSServer**：提供元の抽象化である `type`（powerdns / bind9 / unbound_opnsense / windows_dns / univention_ucs / technitium）。資格情報は `encrypted_secrets`、秘密でない設定は `extra_config` にあります（`windows_dns` では `username`、`use_ssl`（既定は NTLM 暗号化を強制する HTTP 5985、または HTTPS 5986。保存時に必ず記録し、migration 0197 でそれ以前に作成したサーバーは HTTPS と明記）、任意の `winrm_port`、`verify_tls`）。`compare_group_id`（任意、`ON DELETE SET NULL`）は所属する比較グループです。
+- **DNSServer**：提供元の抽象化である `type`（powerdns / bind9 / unbound_opnsense / windows_dns / univention_ucs / technitium / cloudflare）。資格情報は `encrypted_secrets`、秘密でない設定は `extra_config` にあります（`windows_dns` では `username`、`use_ssl`（既定は NTLM 暗号化を強制する HTTP 5985、または HTTPS 5986。保存時に必ず記録し、migration 0197 でそれ以前に作成したサーバーは HTTPS と明記）、任意の `winrm_port`、`verify_tls`）。`compare_group_id`（任意、`ON DELETE SET NULL`）は所属する比較グループです。`cloudflare` は公開 DNS（`PUBLIC_DNS_TYPES`）で、レコードに整合性の状態はなく、ホスト名の情報源にもならず、比較グループにも入れられません。
 - **DNSZone**：`type`（forward / reverse）、`managed`、`associated_subnet_ids`（`uuid[]`）。
-- **DNSRecord**：`type`（A / AAAA / PTR / CNAME / MX / TXT / SRV / NS / SOA）、`source`（manual / from_ipam / from_dns_pulled）、ずれの報告に使う `consistency_state`（consistent / dns_only / ipam_only / mismatch）、任意の `ipam_address_id` による逆参照。`name_norm` / `value_norm`（migration 0203）は正規化した完全名と値（小文字、末尾のドットなし、相対名はゾーンで補完、IPv6 は標準表記）で、同期のたびに埋め、製品の違うレコードを比較・統合できるようにします。
+- **DNSRecord**：`type`（A / AAAA / PTR / CNAME / MX / TXT / SRV / NS / SOA / CAA）、`source`（manual / from_ipam / from_dns_pulled）、ずれの報告に使う `consistency_state`（consistent / dns_only / ipam_only / mismatch）、任意の `ipam_address_id` による逆参照。`name_norm` / `value_norm`（migration 0203）は正規化した完全名と値（小文字、末尾のドットなし、相対名はゾーンで補完、IPv6 は標準表記）で、同期のたびに埋め、製品の違うレコードを比較・統合できるようにします。 公開 DNS のレコードには `proxied`（Cloudflare のプロキシ経由。`value` はオリジンで、外部から引けるのは Cloudflare のアドレス）と `comment` もあります（migration 0262）。ほかのソースでは空です。
 - **DNSCompareGroup** / **DNSCompareGroupDiff**（`dns_compare_group.py`、migration 0203）：内容が一致するはずのサーバー（jt-ipam はサーバー間でレコードを同期せず、取得したデータを比較するだけ。`dns_compare_groups`：一意の `name`、`description`、`notify_enabled`、`grace_minutes`（0〜1440）、前回の比較結果 `last_checked_at` / `last_status`（ok / pending / mismatch / incomplete / single / incompatible）/ `last_message`、同じ差分の通知を 1 回にするための `alerted_at`、`excluded_zones`（migration 0204：比較しないゾーンの正規化名。一部のゾーンだけを複製する場合や、独自のゾーンを持つサーバー向け））。メンバーの取得が終わるたびに、取得済みのレコードだけでグループを比較します。Unbound（OPNsense）は Unbound 同士でしかグループにできず、AD のサービスロケーター情報（`_msdcs`、`TrustAnchors`、`DomainDnsZones`、`ForestDnsZones`）は比較しません。`dns_compare_group_diffs` は現在の差分：`kind`（zone / record）、`zone`、`name`、`type`、`value`、`present_on` / `missing_on`（サーバー id の jsonb 配列）、`key_hash`（グループ内で一意）、`first_seen_at`（そのレコードがあるサーバーを取得した時刻＝データの時刻）、`confirmed_at`（0204：ないサーバーがすべて `first_seen_at`＋猶予時間以降に取得し直されてもまだない場合に記録。メンバーは順に取得されるため、比較時点の時計で判断すると他サーバーの古いデータで結論を出してしまう）、`last_seen_at`。サーバー間が一致すると行は削除されます。
+- **CfTunnel** / **CfTunnelIngress** / **CfTunnelRoute**（`cloudflare.py`、migration 0263）：Cloudflare Tunnel。`cloudflare` の DNSServer に属し、サーバーを削除すると一緒に消えます。`cf_tunnels`：`account_id` / `account_name`、`tunnel_id`（Cloudflare の UUID、サーバー内で一意）、`name`、`status`（healthy / degraded / down / inactive）、`config_source`（cloudflare / local）、`config_ok`（サービス一覧を読めたか。false はサービスがないという意味ではない）、`connectors`（jsonb：接続中の cloudflared）、`host_ip_id`（管理者が指定した cloudflared のホスト。`ON DELETE SET NULL`、同期では変更しない）。`cf_tunnel_ingress`：順番どおりのサービス（`hostname`、`path`、`service`、`scheme` / `host` / `port`、`no_tls_verify`、`access_required`）。`cf_tunnel_routes`：WARP ユーザー向けの内部ネットワーク（`network` cidr、`comment`、`virtual_network`）。サービスがどのホストに届くかは読み取り時に計算し、保存しません。`dns_servers.feature_status`（0263、jsonb）は任意の権限で読めたかどうかを記録します。
+- **CfAccessApp** / **CfZoneSecurity** / **DNSPublicChange**（`cloudflare.py`、migration 0264）：`cf_access_apps` は Cloudflare Access のアプリケーションです。`app_id`（サーバー内で一意）、`name`、`type`、`hosts`（jsonb：保護する「ホスト名[/パス]」、ワイルドカード可）、`policies`（jsonb：優先順の名前、判定、全員が対象か）、`protection`（login / everyone / bypass / service、ポリシーから算出）、`session_duration`。`cf_zone_security` は DNSZone ごとに 1 行：`ssl_mode`、`min_tls_version`、`always_use_https`、`certs`（jsonb：種類、状態、対象の名前、発行者、有効期限）、`settings_at` と `certs_at`（それぞれ読み取った時刻。空は権限がないか未取得）、`tried_at`（次回の順番を決める）。`dns_public_changes` は公開 DNS の変更履歴で 90 日間保持します：`zone` / `name` は文字列（ゾーンがなくなっても読める）、`type`（レコード種別。ゾーン全体の追加と削除は `ZONE`）、`change`（added / removed / changed）、`before` / `after`（jsonb：値とプロキシの有無）、`at`。3 つとも DNSServer または DNSZone と一緒に削除されます。
 
 ### 6.6 AdGuard Home：`adguard.py`
 - **AdGuardInstance**：HTTP Basic 認証（暗号化されたパスワード）、`sync_clients` / `sync_rewrites` の切り替え。IPAM のデータを補完する取得専用の連携です。
@@ -241,7 +294,8 @@ Management API（`POST <url>/web_api/<コマンド>`、`X-chkp-sid`）で**管�
 
 ### 8.2 `permissions`：オブジェクト単位の RBAC（既定は拒否、A01）
 オブジェクト単位の権限：`(object_type, object_id, principal_type, principal_id, level)`。
-- `object_type` は `customer / section / subnet / ip / device / rack / location` の 7 種類（付与できる対象）。
+- `object_type` は `customer / section / subnet / ip / device / rack / location`（閲覧・編集・管理を付与可能）と `infra / dns_server / dns_zone`（閲覧のみ、migration 0267）、`firewall / virt_cluster`（閲覧のみ、migration 0268）。
+- `infra` は全体データ（ファイアウォール、NAT、VPN、仮想化、VLAN、VRF、すべての DNS）で、ワイルドカードだけです。0267 より前は他の種別のワイルドカードに含まれており、移行時にその対象へ `infra` を追加します。`dns_server` はそのゾーンを含みます。`firewall` は各社のファイアウォールまたはルーター連携の ID（種類は `services/nat_sources.SOURCES`）で、`source_origin` がそれを指す NAT ルールと VPN トンネルを含みます。`virt_cluster` は `virt_clusters.id` です。
 - `object_id` が NULL ならワイルドカード（その種別のすべて）。
 - `principal_type` は `user / group`、`level` は `read / write / admin`。
 - `(object_type, object_id, principal_type, principal_id)` に一意制約。付与されていないものはすべてアクセス不可です。`visible_ids()` は None（すべて見える。管理者かワイルドカード）/集合（限定）/空集合（何も見えない）を返し、一覧・詳細・検索・ダッシュボードの集計・件数はすべてこれで絞り込む必要があります。

@@ -85,6 +85,11 @@ async def _run() -> int:
     from app.models.fortigate import FortiGateFirewall
     from app.models.mikrotik import MikroTikRouter
     from app.models.ocs import OcsServer
+    from app.models.paloalto import PaloAltoFirewall
+    from app.models.sophos import SophosFirewall
+    from app.models.vyos import VyOSRouter
+    from app.models.openwrt import OpenWrtRouter
+    from app.models.draytek import DrayTekACS, DrayTekRouter
     from app.models.checkpoint import CheckPointServer
     from app.models.checkpoint_gaia import CheckPointGaiaTarget
     from app.models.librenms import LibreNMSInstance
@@ -92,6 +97,8 @@ async def _run() -> int:
     from app.models.virt import ProxmoxInstance, VirtCluster
     from app.models.wazuh import WazuhInstance
     from app.models.zabbix import ZabbixInstance
+    from app.models.checkmk import CheckmkInstance
+    from app.models.k8s import K8sCluster
     from app.models.windows_dhcp import WindowsDhcpServer
     from app.models.dhcp_standalone import IscDhcpServer, KeaDhcpServer
     from app.models.isoinsight import IsoInsightSource
@@ -103,6 +110,11 @@ async def _run() -> int:
     from app.services import ocs as ocs_svc
     from app.services import paloalto as paloalto_svc
     from app.services import zyxel as zyxel_svc
+    from app.services import sophos as sophos_svc
+    from app.services import vyos as vyos_svc
+    from app.services import openwrt as openwrt_svc
+    from app.services import draytek as draytek_svc
+    from app.services import draytek_acs as draytek_acs_svc
     from app.services import checkpoint as checkpoint_svc
     from app.services import checkpoint_gaia as checkpoint_gaia_svc
     from app.services import librenms as librenms_svc
@@ -111,6 +123,8 @@ async def _run() -> int:
     from app.services import proxmox as proxmox_svc
     from app.services import wazuh as wazuh_svc
     from app.services import zabbix as zabbix_svc
+    from app.services import checkmk as checkmk_svc
+    from app.services import k8s as k8s_svc
     from app.services import windows_dhcp as windows_dhcp_svc
     from app.services import kea_dhcp as kea_dhcp_svc
     from app.services import technitium_dhcp as technitium_dhcp_svc
@@ -125,6 +139,17 @@ async def _run() -> int:
 
     async with SessionLocal() as session:
         now = datetime.now(UTC)
+
+        # ── 維護排程：每輪最先判斷開始與結束（發通知、結束時補發），後面的告警才看得到最新的維護狀態 ──
+        try:
+            from app.services import maintenance as _maint_svc
+            mstat = await _maint_svc.tick(session)
+            await session.commit()
+            if mstat["started"] or mstat["ended"]:
+                log.info("maintenance: %s", mstat)
+        except Exception as exc:
+            await session.rollback()
+            log.error("maintenance tick failed: %s", exc)
 
         # ── OPNsense ──
         fws = (
@@ -315,6 +340,60 @@ async def _run() -> int:
                 await _hb(session, kind="zabbix.sync", target_type="zabbix_instance",
                           target_id=inst.id, target_label=name, ok=False, error=str(exc))
 
+        # ── Checkmk ──
+        cmks = (
+            await session.execute(
+                select(CheckmkInstance).where(CheckmkInstance.enabled.is_(True))
+            )
+        ).scalars().all()
+        for inst in cmks:
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await checkmk_svc.sync_instance(session, inst)
+                await session.commit()
+                log.info("checkmk %s: %s", name, summary)
+                await _hb(session, kind="checkmk.sync", target_type="checkmk_instance",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                await session.rollback()
+                inst.last_error = str(exc)[:2000]
+                await session.commit()
+                log.error("checkmk %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="checkmk.sync", target_type="checkmk_instance",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── Kubernetes ──
+        k8ss = (
+            await session.execute(
+                select(K8sCluster).where(K8sCluster.enabled.is_(True))
+            )
+        ).scalars().all()
+        for inst in k8ss:
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await k8s_svc.sync_cluster(session, inst)
+                await session.commit()
+                log.info("k8s %s: %s", name, summary)
+                await _hb(session, kind="k8s.sync", target_type="k8s_cluster",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                await session.rollback()
+                inst.last_error = str(exc)[:2000]
+                await session.commit()
+                log.error("k8s %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="k8s.sync", target_type="k8s_cluster",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
         # ── LibreNMS ──
         lns = (
             await session.execute(
@@ -378,12 +457,13 @@ async def _run() -> int:
             # 就永遠不會有人知道，而且畫面上完全看不出少了誰。
             for kind, model in (
                 ("librenms", LibreNMSInstance), ("wazuh", WazuhInstance),
-                ("zabbix", ZabbixInstance), ("adguard", AdGuardInstance),
+                ("zabbix", ZabbixInstance), ("checkmk", CheckmkInstance), ("k8s", K8sCluster), ("adguard", AdGuardInstance),
                 ("proxmox", ProxmoxInstance), ("esxi", ESXiInstance), ("hyperv", HyperVInstance),
                 ("openstack", OpenStackInstance),
                 ("opnsense", OPNsenseFirewall), ("pfsense", PfSenseFirewall),
-                ("fortigate", FortiGateFirewall), ("zyxel", ZyxelFirewall),
-                ("paloalto", PaloAltoFirewall),
+                ("fortigate", FortiGateFirewall), ("zyxel", ZyxelFirewall), ("paloalto", PaloAltoFirewall),
+                ("sophos", SophosFirewall), ("vyos", VyOSRouter), ("openwrt", OpenWrtRouter),
+                ("draytek", DrayTekRouter), ("draytek_acs", DrayTekACS),
                 ("checkpoint", CheckPointServer), ("checkpoint_gaia", CheckPointGaiaTarget),
                 ("mikrotik", MikroTikRouter), ("windows_dhcp", WindowsDhcpServer),
                 ("kea_dhcp", KeaDhcpServer), ("isc_dhcp", IscDhcpServer),
@@ -440,6 +520,15 @@ async def _run() -> int:
         except Exception as exc:
             await session.rollback()
             log.error("capacity/security alerts failed: %s", exc)
+
+        # ── Cloudflare Tunnel 中斷／恢復（每輪一次）──
+        try:
+            from app.services.tunnel_alert import check_tunnels
+            await check_tunnels(session)
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            log.error("tunnel alerts failed: %s", exc)
 
         # ── 疑似暴力破解（每輪一次）──
         # 單一使用者忘記密碼被鎖不是資安事件；**多個帳號同時處於鎖定中**才是形狀。
@@ -590,6 +679,130 @@ async def _run() -> int:
                 log.error("paloalto %s sync failed: %s", name, exc)
                 failed += 1
                 await _hb(session, kind="paloalto.sync", target_type="paloalto_firewall",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── Sophos Firewall（Beta；SFOS XML API 唯讀）──
+        sfs = (
+            await session.execute(
+                select(SophosFirewall).where(SophosFirewall.enabled.is_(True))
+            )
+        ).scalars().all()
+        for inst in sfs:
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await _commit_with_retry(session, inst, f"sophos {name}", sophos_svc.sync_instance, session, inst)
+                log.info("sophos %s: %s", name, summary)
+                await _hb(session, kind="sophos.sync", target_type="sophos_firewall",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                # 先 rollback 再寫 last_error —— 不 rollback 會二次爆並中斷整輪
+                await session.rollback()
+                inst.last_error = str(exc)
+                await session.commit()
+                log.error("sophos %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="sophos.sync", target_type="sophos_firewall",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── VyOS（REST API 唯讀） ──
+        for inst in (await session.execute(select(VyOSRouter).where(VyOSRouter.enabled.is_(True)))).scalars().all():
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await _commit_with_retry(session, inst, f"vyos {name}", vyos_svc.sync_instance, session, inst)
+                log.info("vyos %s: %s", name, summary)
+                await _hb(session, kind="vyos.sync", target_type="vyos_router",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                # 先 rollback 再寫 last_error —— 不 rollback 會二次爆並中斷整輪
+                await session.rollback()
+                inst.last_error = str(exc)
+                await session.commit()
+                log.error("vyos %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="vyos.sync", target_type="vyos_router",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── OpenWrt（LuCI ubus 唯讀） ──
+        for inst in (await session.execute(select(OpenWrtRouter).where(OpenWrtRouter.enabled.is_(True)))).scalars().all():
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await _commit_with_retry(session, inst, f"openwrt {name}", openwrt_svc.sync_instance, session, inst)
+                log.info("openwrt %s: %s", name, summary)
+                await _hb(session, kind="openwrt.sync", target_type="openwrt_router",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                # 先 rollback 再寫 last_error —— 不 rollback 會二次爆並中斷整輪
+                await session.rollback()
+                inst.last_error = str(exc)
+                await session.commit()
+                log.error("openwrt %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="openwrt.sync", target_type="openwrt_router",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── DrayTek Vigor（Beta；SSH 常數查詢指令）──
+        # 沒核對主機金鑰、沒確認警語、上次帳密錯誤或金鑰改變 → 不自動重試（改好設定或手動同步才再連）
+        for inst in (await session.execute(select(DrayTekRouter).where(DrayTekRouter.enabled.is_(True)))).scalars().all():
+            if draytek_svc.blocked_reason(inst):
+                continue
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await _commit_with_retry(session, inst, f"draytek {name}", draytek_svc.sync_instance, session, inst)
+                log.info("draytek %s: %s", name, summary)
+                await _hb(session, kind="draytek.sync", target_type="draytek_router",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                # 失敗狀態（帳密錯誤／金鑰改變）要在 rollback 之後留下來，下一輪才會停止重試
+                status_ = inst.dataset_status
+                await session.rollback()
+                inst.dataset_status = status_
+                inst.last_sync_at = datetime.now(UTC)
+                inst.last_error = str(exc)
+                await session.commit()
+                log.error("draytek %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="draytek.sync", target_type="draytek_router",
+                          target_id=inst.id, target_label=name, ok=False, error=str(exc))
+
+        # ── VigorACS 3（Beta；REST 清冊唯讀）──
+        for inst in (await session.execute(select(DrayTekACS).where(DrayTekACS.enabled.is_(True)))).scalars().all():
+            interval = timedelta(seconds=inst.sync_interval_seconds)
+            if inst.last_sync_at and not _sync_due(inst.last_sync_at, interval):
+                continue
+            name = inst.name
+            try:
+                summary = await _commit_with_retry(session, inst, f"draytek_acs {name}", draytek_acs_svc.sync_instance,
+                                                   session, inst)
+                log.info("draytek_acs %s: %s", name, summary)
+                await _hb(session, kind="draytek_acs.sync", target_type="draytek_acs",
+                          target_id=inst.id, target_label=name, ok=True,
+                          summary=summary if isinstance(summary, dict) else None)
+            except Exception as exc:
+                status_ = inst.dataset_status
+                await session.rollback()
+                inst.dataset_status = status_
+                inst.last_sync_at = datetime.now(UTC)
+                inst.last_error = str(exc)
+                await session.commit()
+                log.error("draytek_acs %s sync failed: %s", name, exc)
+                failed += 1
+                await _hb(session, kind="draytek_acs.sync", target_type="draytek_acs",
                           target_id=inst.id, target_label=name, ok=False, error=str(exc))
 
         # ── Check Point（Beta；管理伺服器的 Management API 唯讀，一台管多個閘道）──
@@ -922,6 +1135,16 @@ async def _run() -> int:
             await session.rollback()
             log.error("cert push sweep failed: %s", exc)
 
+        # ── 憑證更換成功：同一批合併成一則通知（代理與推送目標先記下來，安靜一陣子再送）──
+        try:
+            from app.services.cert_deploy_digest import flush as flush_cert_deployed
+            n = await flush_cert_deployed(session)
+            if n:
+                log.info("cert deployed digests sent: %d", n)
+        except Exception as exc:
+            await session.rollback()
+            log.error("cert deployed digest failed: %s", exc)
+
         # ── 憑證到期 / 飄移告警 ──（去重保證每輪呼叫也不洗版）
         try:
             from app.services.cert_alert import check_cert_alerts
@@ -943,6 +1166,34 @@ async def _run() -> int:
         except Exception as exc:
             await session.rollback()
             log.error("credential expiry check failed: %s", exc)
+
+        # ── 裝置保固／停止支援即將到期 ──（同一個門檻只通知一次，同一輪合成一則）
+        try:
+            from app.services.device_lifecycle import check_device_lifecycle
+            stats = await check_device_lifecycle(session)
+            await session.commit()
+            if stats.get("notified"):
+                log.info("device lifecycle: %s", stats)
+        except Exception as exc:
+            await session.rollback()
+            log.error("device lifecycle check failed: %s", exc)
+
+        # ── 網域：RDAP（到期日、NS、註冊商）每個網域大約一天查一次；到期通知每輪檢查（同一門檻只發一次）──
+        try:
+            from app.services import domains as _dom_svc
+            dsum = await _dom_svc.refresh_all(session, limit=50, pause=1.0, stale_hours=20)
+            await session.commit()
+            if dsum["checked"]:
+                await _hb(session, kind="domain.rdap", target_type="system", target_id=None,
+                          target_label="domains", ok=dsum["failed"] == 0, summary=dsum,
+                          error=None if dsum["failed"] == 0 else f"{dsum['failed']} failed")
+            dstats = await _dom_svc.check_domain_expiry(session)
+            await session.commit()
+            if dstats.get("notified"):
+                log.info("domain expiry: %s", dstats)
+        except Exception as exc:
+            await session.rollback()
+            log.error("domain check failed: %s", exc)
 
         # ── 稽核鏈驗證與外部錨定 ──
         # 雜湊鏈抓得到中間竄改，**抓不到從尾端整段截斷**（被刪的是還沒人引用的最後幾筆）。
@@ -980,6 +1231,24 @@ async def _run() -> int:
         except Exception as exc:
             await session.rollback()
             log.error("ip-device autolink failed: %s", exc)
+
+        # ── 佈線自動推斷（每輪一次；預設開啟，網頁上可關）──
+        # 鄰居宣告（LLDP / CDP）與交換器 MAC 表推得出兩端各是哪個埠的，就自動接線；不明確的只列成建議。
+        # 人建的線一律不動。放在 ARP / FDB / 鄰居都同步完之後（services/cable_inference）
+        try:
+            from app.services.cable_inference import run_if_enabled as _cable_infer
+            cst = await _cable_infer(session)
+            if cst is not None:
+                await session.commit()
+                if cst["created"] or cst["retired"] or cst["conflicts"]:
+                    log.info("cable inference: %s", cst)
+                await _hb(session, kind="cable_inference.run", target_type="system", target_id=None,
+                          target_label="cable-inference", ok=True, summary=cst)
+        except Exception as exc:
+            await session.rollback()
+            log.error("cable inference failed: %s", exc)
+            await _hb(session, kind="cable_inference.run", target_type="system", target_id=None,
+                      target_label="cable-inference", ok=False, error=str(exc))
 
         # ── 裝置類型自動判斷：工作站／伺服器（每輪一次）──
         # 只碰「other 而且沒人定過」或「上次就是自動判斷」的裝置，人工設定的一律不動；
@@ -1068,16 +1337,17 @@ async def _run() -> int:
             log.error("anomaly scheduled scan failed: %s", exc)
 
         # ── 外部 DNS 解析（2026-10-19）── 對外網域底下的名稱，照設定的間隔問外部解析器與權威伺服器。
-        # 沒設定解析器或對外網域就什麼都不做。一輪有名稱上限、每筆查詢 3 秒逾時、併發有上限，
+        # 沒設定解析器、或沒有名稱可查（對外網域、整合的公開 DNS）就什麼都不做。一輪有名稱上限、每筆查詢 3 秒逾時、併發有上限，
         # 不會把這支排程拖過 TimeoutStartSec。
         try:
             from datetime import datetime as _dt
 
             from app.services import external_dns as _xdns
+            from app.services.public_dns import public_names as _public_names
             from app.services.schedule import due as _due
 
             xcfg = await _xdns.get_settings(session)
-            if _xdns.configured(xcfg):
+            if _xdns.configured(xcfg, await _public_names(session)):
                 xlast_raw = (await _xdns.get_state(session)).get("last_run_at")
                 xlast = _dt.fromisoformat(xlast_raw) if xlast_raw else None
                 if _due(xlast, [], frequency="interval", interval_minutes=xcfg["interval_hours"] * 60):

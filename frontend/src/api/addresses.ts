@@ -6,6 +6,8 @@ export async function listAddresses(
     subnetId?: string; sectionId?: string; customerId?: string;
     deviceId?: string; q?: string; exact?: boolean; page?: number; pageSize?: number;
     sort?: string; order?: "asc" | "desc";
+    /** 上線狀態：跟清單燈號、儀表板的數字同一套規則 */
+    live?: "online" | "stale" | "offline" | "unknown";
   } = {},
 ): Promise<Paginated<IPAddress>> {
   const { data } = await apiClient.get<Paginated<IPAddress>>("/api/v1/addresses", {
@@ -16,6 +18,7 @@ export async function listAddresses(
       device_id: params.deviceId,
       q: params.q || undefined,
       exact: params.exact || undefined,
+      live: params.live || undefined,
       sort: params.sort || undefined,
       order: params.order || undefined,
       page: params.page ?? 1,
@@ -31,6 +34,8 @@ export async function getAddress(id: string): Promise<IPAddress> {
 }
 
 export interface IPAddressUpdate {
+  /** 自訂欄位（整份取代；只帶目前有定義的欄位） */
+  custom_fields?: Record<string, unknown>;
   /** 主控台的連線出口（issue #24）：空＝沿用所屬子網路；跳板與掃描代理擇一 */
   jump_host_id?: string | null;
   console_agent_id?: string | null;
@@ -40,6 +45,8 @@ export interface IPAddressUpdate {
   mac?: string | null;
   owner?: string | null;
   device_id?: string | null;
+  /** 共用給裝置群組（堆疊管理 IP、HA 虛擬 IP）；管理員限定。空字串／null＝取消共用 */
+  device_group_id?: string | null;
   switch_port?: string | null;
   exclude_from_ping?: boolean | null;
   excluded_probes?: string[] | null;
@@ -82,6 +89,13 @@ export interface IPAddressCreate {
   /** 主控台的連線出口（issue #24）：空＝沿用所屬子網路 */
   jump_host_id?: string | null;
   console_agent_id?: string | null;
+  // 新增視窗跟編輯一樣顯示的設定（以前新增時沒送，選了也不會存；2026-11-21）
+  excluded_probes?: string[];
+  liveness_from_device?: boolean;
+  ptr_ignore?: boolean;
+  ssh_enabled?: boolean; sftp_enabled?: boolean; rdp_enabled?: boolean; vnc_enabled?: boolean;
+  novnc_enabled?: boolean; bmc_enabled?: boolean; rustdesk_enabled?: boolean; is_dhcp_server?: boolean;
+  custom_fields?: Record<string, unknown>;
 }
 
 export async function createAddress(payload: IPAddressCreate): Promise<IPAddress> {
@@ -182,6 +196,20 @@ export interface UnmanagedAddress {
   mac: string | null;
   vendor: string | null;
   hostname: string | null;
+}
+
+export interface UnmanagedSummary {
+  count: number;
+  subnets: { subnet_id: string; cidr: string; count: number }[];
+  /** 只有管理員才有（一般帳號是 null） */
+  agents_total: number | null;
+  agents_auto_create: number | null;
+}
+
+/** 掃描代理最近看到、但沒有 IP 紀錄的位址有幾個（「IP 位址」總表的提示用；客戶 2026-11-11） */
+export async function getUnmanagedSummary(): Promise<UnmanagedSummary> {
+  const { data } = await apiClient.get<UnmanagedSummary>("/api/v1/addresses/unmanaged-summary");
+  return data;
 }
 
 export async function listUnmanaged(subnetId: string): Promise<UnmanagedAddress[]> {

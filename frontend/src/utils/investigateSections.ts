@@ -9,6 +9,7 @@
  * 段落沒有資料就不回傳（畫面不放空標題）。
  */
 import { fmtClock } from "./datetime";
+import { ptrProblemText } from "./hostnameReports";
 import { virtTech } from "./virt";
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -34,11 +35,11 @@ const SEP = " · ";
 
 /** 防火牆／整合廠牌的顯示名稱（IP 詳細資料「各來源最後出現」與調查共用） */
 export const VENDOR_LABEL: Record<string, string> = {
-  opnsense: "OPNsense", pfsense: "pfSense", fortigate: "FortiGate", paloalto: "Palo Alto", checkpoint: "Check Point",
+  opnsense: "OPNsense", pfsense: "pfSense", fortigate: "FortiGate", paloalto: "Palo Alto", sophos: "Sophos", vyos: "VyOS", openwrt: "OpenWrt", draytek: "DrayTek", checkpoint: "Check Point",
   mikrotik: "MikroTik", librenms: "LibreNMS", windows_dhcp: "Windows DHCP", kea_dhcp: "Kea DHCP",
   technitium: "Technitium DHCP",
   isc_dhcp: "ISC DHCP", isoinsight: "ISOinsight", proxmox: "Proxmox", vmware: "VMware", wazuh: "Wazuh", rustdesk: "RustDesk",
-  ocs: "OCS", zabbix: "Zabbix",
+  ocs: "OCS", zabbix: "Zabbix", checkmk: "Checkmk", k8s: "Kubernetes",
   // SNMP 收集（0217）：`arp:snmp`、`iface:snmp`；`arp:snmp_live`（設備標成 reachable 的項目）見 evidenceVendorLabel
   snmp: "SNMP",
 };
@@ -50,7 +51,7 @@ export function vendorLabel(v: string | null | undefined): string {
 
 /**
  * 證據來源鍵裡的「廠牌」部分：產品名照 VENDOR_LABEL；`snmp_live` 不是產品名，要翻譯
- * （「SNMP，reachable」：IP-MIB 裡設備標成 reachable 的 ARP 項目，會過期、可以宣稱上線）。
+ * （「SNMP，可達」：IP-MIB 裡設備標成 reachable 的 ARP 項目，會過期、可以宣稱上線）。
  */
 export function evidenceVendorLabel(v: string | null | undefined, t: Translate): string {
   if (v === "snmp_live") return t("snmp.vendor_live");
@@ -88,7 +89,8 @@ function mb(v: unknown): string {
 export function conflictLines(d: D | null | undefined, h: SectionHelpers): string[] {
   return ((d?.conflicts ?? []) as D[]).map((c) => {
     const key = `investigate.conflict_${c.code}`;
-    return h.te(key) ? h.t(key, c.params ?? {}) : String(c.code);
+    if (!h.te(key)) return String(c.code);
+    return String(c.code).startsWith("ptr_") ? ptrProblemText(h.t, c.code, c.params ?? {}) : h.t(key, c.params ?? {});
   });
 }
 
@@ -123,6 +125,16 @@ export function monitorLines(d: D | null | undefined, h: SectionHelpers,
       z.available === "up" ? h.t("topology.status_up") : z.available === "down" ? h.t("topology.status_down") : null,
       z.maintenance ? h.t("zabbix.maintenance") : null,
     ]));
+  }
+  for (const c of (m.checkmk ?? []) as D[]) {
+    out.push(join([
+      `Checkmk ${c.host}（${label(h, `checkmk.state_${c.state}`, c.state ?? "—")}）`,
+      c.downtime ? h.t("checkmk.downtime") : null,
+    ]));
+  }
+  for (const k of (m.k8s ?? []) as D[]) {
+    out.push(join([`Kubernetes ${k.cluster ?? ""} ${k.name}（${label(h, `k8s.ip_kind_${k.kind}`, k.kind)}）`,
+                   k.kind === "node" ? (k.ready ? "Ready" : "NotReady") : null]));
   }
   return out;
 }
@@ -315,9 +327,10 @@ const ANOMALY_LABEL: Record<string, string> = {
   ip_conflicts: "anomaly.ip_conflicts", mac_drifts: "anomaly.mac_drifts", mac_drift_reference: "anomaly.mac_drifts",
   ghost_ips: "anomaly.ghost_ips", arp_only_liveness: "anomaly.arp_only", stale_device_links: "anomaly.stale_link",
   mac_flapping: "anomaly.mac_flapping", identity_changes: "anomaly.identity_changes",
+  k8s_conflicts: "anomaly.k8s_conflicts",
   unauthorized_ips: "anomaly.unauthorized", rogue_dhcp: "anomaly.rogue_dhcp", external_exposure: "anomaly.exposure",
   dangling_dns: "anomaly.dangling_dns", duplicate_ip_records: "anomaly.dup_ip", suspicious_changes: "anomaly.changes",
-  fw_rule_rot: "anomaly.fw_rot",
+  fw_rule_rot: "anomaly.fw_rot", public_dns: "anomaly.public_dns",
 };
 
 function anomalyLines(d: D, h: SectionHelpers): string[] {
@@ -334,6 +347,19 @@ function anomalyLines(d: D, h: SectionHelpers): string[] {
 function aiLines(d: D, h: SectionHelpers): string[] {
   return ((d.ai_findings ?? []) as D[]).map((f) => join([
     `[${label(h, `ai_audit.sev_${f.severity}`, f.severity ?? "—")}] ${f.title ?? ""}`, h.fmt(f.at),
+  ]));
+}
+
+/** 網際網路上連得到這台的名稱（公開 DNS）：怎麼到的、哪些埠、紀錄裡的位址 */
+function publicNameLines(d: D, h: SectionHelpers): string[] {
+  return ((d.public_names ?? []) as D[]).map((p) => join([
+    p.name,
+    label(h, `surface.pub_${p.via === "tunnel" ? "tunnel" : p.proxied ? "proxied" : "direct"}`, ""),
+    p.via === "nat" ? h.t("investigate.pub_via_nat", { ip: p.address })
+      : p.via === "tunnel" ? h.t(`investigate.pub_via_tunnel${p.tunnel_up === false ? "_down" : ""}`, { name: p.tunnel }) : p.address,
+    (p.ports ?? []).join("、") || null,
+    p.ambiguous ? h.t("surface.pub_maybe") : null,
+    p.server,
   ]));
 }
 
@@ -382,6 +408,7 @@ export function midSections(d: D | null | undefined, h: SectionHelpers): InvSect
 export function tailSections(d: D | null | undefined, h: SectionHelpers): InvSection[] {
   if (!d?.found) return [];
   return [
+    make("public_names", h.t("investigate.sec_public_names"), publicNameLines(d, h), len(d.public_names)),
     make("fw_refs", h.t("investigate.sec_fw_refs"), fwRefLines(d, h)),
     make("dhcp_rogue", h.t("investigate.sec_dhcp_rogue"), rogueLines(d, h), len(d.dhcp_rogue)),
     make("anomalies", h.t("investigate.sec_anomalies"), anomalyLines(d, h), len(d.anomalies)),
@@ -450,6 +477,14 @@ export function integrationTables(d: D | null | undefined, h: SectionHelpers,
     mon.push(["Zabbix", z.name ?? z.host, label(h, `zabbix.${z.status}`, z.status ?? "—"),
               join([z.available === "up" ? h.t("topology.status_up") : z.available === "down" ? h.t("topology.status_down") : null,
                     z.maintenance ? h.t("zabbix.maintenance") : null]) || null]);
+  }
+  for (const c of (m.checkmk ?? []) as D[]) {
+    mon.push(["Checkmk", c.host, label(h, `checkmk.state_${c.state}`, c.state ?? "—"),
+              join([c.downtime ? h.t("checkmk.downtime") : null, c.folder]) || null]);
+  }
+  for (const k of (m.k8s ?? []) as D[]) {
+    mon.push(["Kubernetes", `${k.cluster ?? ""} / ${k.name}`, label(h, `k8s.ip_kind_${k.kind}`, k.kind),
+              k.kind === "node" ? (k.ready ? "Ready" : "NotReady") : null]);
   }
   out.push(table("mon", h.t("investigate.sec_mon"), [c("system"), c("name"), c("status"), c("note")], mon));
 

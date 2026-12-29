@@ -16,7 +16,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import String, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -278,6 +278,92 @@ async def rules_touching_ip(session: AsyncSession, ip: str, *, ip_id: Any = None
                 "match": _match_payload(why_src, why_dst),
             })
 
+    # ── Sophos 防火牆規則（主機物件：IP Host／IP Host Group；FQDN Host 不是位址，不比對）──
+    from app.models.sophos import SophosFirewall, SophosHostObject, SophosRule
+    sp_names = {f.id: f.name for f in (await session.execute(select(SophosFirewall))).scalars().all()}
+    from types import SimpleNamespace as _SPNS
+    # IP 清單型（IPList）的值是逗號分隔的多個位址 → 當群組交給成員比對
+    sp_objs = _covering_objects([
+        _SPNS(firewall_id=o.firewall_id, name=o.name, kind="group", value=None, description=o.description,
+              members=[x.strip() for x in (o.value or "").split(",") if x.strip()]) if o.obj_type == "IPList" else o
+        for o in (await session.execute(select(SophosHostObject))).scalars().all() if o.kind != "fqdn"], aip)
+    for fid, names in sp_objs.items():
+        for name in sorted(names):
+            out["aliases"].append({"source_type": "sophos", "name": name, "firewall": sp_names.get(fid, "?"),
+                                   "firewall_id": str(fid), "ref": name, "descr": names[name]})
+    for r in (await session.execute(select(SophosRule))).scalars().all():
+        if r.disabled:
+            continue
+        names = alias_names | set(sp_objs.get(r.firewall_id, {}))
+        why_src = _names_match(r.source, aip, names)
+        why_dst = _names_match(r.destination, aip, names)
+        if why_src or why_dst:
+            out["rules"].append({
+                "source_type": "sophos", "firewall": sp_names.get(r.firewall_id, "?"),
+                "firewall_id": str(r.firewall_id), "ref": str(r.id), "action": r.action,
+                "interface": f"{r.source_zones or ''}->{r.dest_zones or ''}",
+                "protocol": str(r.service or ""), "src": str(r.source or ""), "dst": str(r.destination or ""),
+                "dst_port": "", "descr": (r.name or "")[:120], "match": _match_payload(why_src, why_dst),
+            })
+
+    # ── VyOS 防火牆規則（群組寫成 group:<名稱>）──
+    from types import SimpleNamespace as _NS
+
+    from app.models.vyos import VyOSGroup, VyOSRouter, VyOSRule
+    vy_names = {f.id: f.name for f in (await session.execute(select(VyOSRouter))).scalars().all()}
+    # 群組有多個成員（還可以 include 別的群組）→ 一律當群組交給成員比對；名稱跟規則裡的寫法一樣帶 group: 前綴
+    vy_rows = [_NS(firewall_id=g.router_id, name=f"group:{g.name}", kind="group", value=None,
+                   members=g.members, description=g.description)
+               for g in (await session.execute(select(VyOSGroup))).scalars().all()
+               if g.kind in ("address-group", "network-group", "ipv6-address-group", "ipv6-network-group")]
+    vy_objs = _covering_objects(vy_rows, aip)
+    for fid, names in vy_objs.items():
+        for name in sorted(names):
+            out["aliases"].append({"source_type": "vyos", "name": name.removeprefix("group:"),
+                                   "firewall": vy_names.get(fid, "?"), "firewall_id": str(fid),
+                                   "ref": name.removeprefix("group:"), "descr": names[name]})
+    for r in (await session.execute(select(VyOSRule))).scalars().all():
+        if r.disabled:
+            continue
+        names = alias_names | set(vy_objs.get(r.router_id, {}))
+        why_src = _names_match(r.source, aip, names)
+        why_dst = _names_match(r.destination, aip, names)
+        if why_src or why_dst:
+            out["rules"].append({
+                "source_type": "vyos", "firewall": vy_names.get(r.router_id, "?"),
+                "firewall_id": str(r.router_id), "ref": str(r.id), "action": r.action,
+                "interface": r.ruleset, "protocol": str(r.protocol or ""), "src": str(r.source or ""),
+                "dst": str(r.destination or ""), "dst_port": str(r.dst_port or ""),
+                "descr": (r.description or f"{r.ruleset} {r.number}")[:120], "match": _match_payload(why_src, why_dst),
+            })
+
+    # ── OpenWrt 防火牆規則（ipset 寫成 ipset:<名稱>）──
+    from app.models.openwrt import OpenWrtIPSet, OpenWrtRouter, OpenWrtRule
+    ow_names = {f.id: f.name for f in (await session.execute(select(OpenWrtRouter))).scalars().all()}
+    ow_rows = [_NS(firewall_id=x.router_id, name=f"ipset:{x.name}", kind="group", value=None,
+                   members=x.members, description=None)
+               for x in (await session.execute(select(OpenWrtIPSet))).scalars().all()]
+    ow_objs = _covering_objects(ow_rows, aip)
+    for fid, names in ow_objs.items():
+        for name in sorted(names):
+            out["aliases"].append({"source_type": "openwrt", "name": name.removeprefix("ipset:"),
+                                   "firewall": ow_names.get(fid, "?"), "firewall_id": str(fid),
+                                   "ref": name.removeprefix("ipset:"), "descr": names[name]})
+    for r in (await session.execute(select(OpenWrtRule))).scalars().all():
+        if r.disabled:
+            continue
+        names = alias_names | set(ow_objs.get(r.router_id, {}))
+        why_src = _names_match(r.source, aip, names)
+        why_dst = _names_match(r.destination, aip, names)
+        if why_src or why_dst:
+            out["rules"].append({
+                "source_type": "openwrt", "firewall": ow_names.get(r.router_id, "?"),
+                "firewall_id": str(r.router_id), "ref": str(r.id), "action": r.target,
+                "interface": f"{r.src_zone or ''}->{r.dest_zone or ''}", "protocol": str(r.proto or ""),
+                "src": str(r.source or ""), "dst": str(r.destination or ""), "dst_port": str(r.dest_port or ""),
+                "descr": (r.name or r.section)[:120], "match": _match_payload(why_src, why_dst),
+            })
+
     # ── Check Point 存取規則（物件以網域為範圍；帶排除的群組無法單以位址判定，不算命中）──
     from types import SimpleNamespace
 
@@ -383,9 +469,11 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
     保守原則同規則劣化：**只列明確可判定的**——
     - NAT port forward（生效中）：目標經 dst_ip_id 連結，或本來就懸空（那本身是警訊）。
     - WAN 介面上、目的為單一 IP 的放行規則（pfSense JSONB＋OPNsense 規則表）。
+    - 經過 Cloudflare Tunnel 發布的服務（2026-12-23）：防火牆上看不到開口，只有這裡看得到。
     - 目的是別名／any／網段的規則**不列**：展開猜測會產生假清單，假清單比沒有更危險
       （稽核拿去簽名的東西不能有猜的成分）。FortiGate 欄位語意逐一驗證後再納入。
     """
+    from app.core.sqlin import in_values
     from app.models.address import IPAddress
     from app.models.customer import Customer
     from app.models.firewall import OPNsenseFirewall
@@ -394,11 +482,21 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
     from app.models.pfsense import PfSenseFirewall
     from app.models.subnet import Subnet
     from app.models.wazuh import WazuhAgent
+    from app.services.public_dns import attach_to_surface, nat_public_side, port_aliases
 
     items: list[dict[str, Any]] = []
 
+    idents: dict[tuple[str | None, Any], dict[str, Any]] = {}
+
     async def identity(ip_str: str | None, ip_id: Any = None) -> dict[str, Any]:
-        """目標的 IPAM 身分。未登錄不是省略，是警訊 —— 對外開口指向不明主機。"""
+        """目標的 IPAM 身分（同一台只查一次；回傳副本，每一列各自補名稱）。"""
+        key = (None, ip_id) if ip_id is not None else (ip_str, None)
+        if key not in idents:
+            idents[key] = await _identity(ip_str, ip_id)
+        return dict(idents[key])
+
+    async def _identity(ip_str: str | None, ip_id: Any) -> dict[str, Any]:
+        """未登錄不是省略，是警訊 —— 對外開口指向不明主機。"""
         ipa = None
         if ip_id is not None:
             ipa = await session.get(IPAddress, ip_id)
@@ -425,31 +523,31 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
         }
 
     # ── NAT port forwards（各廠牌共用的正規化表）──
-    from app.models.checkpoint import CheckPointServer as _CP
-    from app.models.fortigate import FortiGateFirewall
-    from app.models.mikrotik import MikroTikRouter as _MT
-    from app.models.paloalto import PaloAltoFirewall as _PA
-    inst_names: dict[str, str] = {}
-    for model in (OPNsenseFirewall, PfSenseFirewall, FortiGateFirewall, _PA, _MT, _CP):
-        for f in (await session.execute(select(model))).scalars().all():
-            inst_names[str(f.id)] = f.name
+    from app.services.nat_sources import instance_names, parse_origin
+    inst_names = await instance_names(session)
     nat_stmt = select(NATTranslation).where(
         NATTranslation.type == "port_forward", NATTranslation.disabled.is_(False))
     if nat_limit is not None:
         nat_stmt = nat_stmt.limit(nat_limit)
-    for n in (await session.execute(nat_stmt)).scalars().all():
+    nats = (await session.execute(nat_stmt)).scalars().all()
+    ext_ips = {i: ip for i, ip in (await session.execute(
+        select(IPAddress.id, func.host(IPAddress.ip))
+        .where(in_values(IPAddress.id, {n.src_ip_id for n in nats if n.src_ip_id})))).all()}
+    aliases = await port_aliases(session)
+    for n in nats:
         ident = await identity(None, n.dst_ip_id) if n.dst_ip_id else {"registered": False}
         # 目標 IP 與埠**都**不明（如 OPNsense 的 Anti-Lockout 自動規則）→ 不可判定，
         # 列出來只是一排「? 未登錄」噪音（使用者回饋）；未登錄但有埠的仍要列——懸空轉發是警訊。
         if not ident.get("ip") and not n.dst_port:
             continue
-        origin = (n.source_origin or "manual").split(":")
+        kind, inst = parse_origin(n.source_origin)
         items.append({
-            "via": "nat", "source": origin[0],
-            "firewall": inst_names.get(origin[1]) if len(origin) > 1 else None,
+            "via": "nat", "source": kind,
+            "firewall": inst_names.get(inst) if inst else None,
             "name": n.name, "protocol": n.protocol,
             "port": n.dst_port, "descr": (n.description or "")[:120],
-            "identity": ident,
+            "identity": ident, "origin": str(inst) if inst else None,
+            "_nat": nat_public_side(n, kind, ext_ips.get(n.src_ip_id), aliases),   # 對外那一側（配公開 DNS 的名稱用）
         })
 
     # ── WAN 放行規則、目的為單一 IP ──
@@ -486,7 +584,7 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
                 "name": (r.get("descr") or str(r.get("tracker") or ""))[:120],
                 "protocol": r.get("protocol"), "port": str(r.get("destination_port") or ""),
                 "descr": (r.get("descr") or "")[:120], "src": _src_text(r.get("source")),
-                "identity": await identity(target),
+                "identity": await identity(target), "origin": str(fw.id),
                 "_dup": ("pfsense", fw.name, str(r.get("interface") or ""), str(r.get("ipprotocol") or ""),
                          str(r.get("protocol") or "").lower(), _src_text(r.get("source")),
                          str(r.get("source_port") or ""), target, str(r.get("destination_port") or "")),
@@ -510,7 +608,7 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
             "name": (r.description or "")[:120],
             "protocol": r.protocol, "port": str(getattr(r, "destination_port", "") or ""),
             "descr": (r.description or "")[:120], "src": r.source_net, "sequence": r.sequence,
-            "identity": await identity(target),
+            "identity": await identity(target), "origin": str(r.firewall_id),
             "_dup": ("opnsense", r.firewall_id, str(r.interface or ""), str(r.direction or ""),
                      str((r.raw or {}).get("ipprotocol") or ""), str(r.protocol or "").lower(),
                      str(r.source_net or ""), str(r.source_port or ""), target, str(r.destination_port or "")),
@@ -519,7 +617,11 @@ async def attack_surface(session: AsyncSession, *, limit: int | None = 500,
     items = _merge_duplicate_rules(items)
     if limit is not None:
         items = items[:limit]
+    # 上限只管 NAT 與規則：兩邊各佔名額的話，NAT 多的站台會擠掉 Tunnel 的服務，反過來也一樣
+    from app.services.cloudflare_tunnel import surface_rows
+    items += await surface_rows(session, identity)
     await _attach_fqdns(session, items)
+    await attach_to_surface(session, items)
     return items
 
 
@@ -568,7 +670,7 @@ async def _attach_fqdns(session: AsyncSession, items: list[dict[str, Any]]) -> N
     """
     from app.models.dns import DNSRecord, DNSZone
 
-    ips = {str(it["identity"].get("ip")) for it in items if it["identity"].get("ip")}
+    ips = {str(it["identity"].get("ip")) for it in items if it["identity"].get("ip") and it.get("via") != "tunnel"}
     if not ips:
         return
 
@@ -609,9 +711,19 @@ async def _attach_fqdns(session: AsyncSession, items: list[dict[str, Any]]) -> N
         if not progressed:
             break
 
+    # Kubernetes 的 Ingress／Gateway／Route：名稱指向這個 LB 位址（萬用字元不是一個可以查的名稱，不算）
+    from app.core.sqlin import in_values
+    from app.models.k8s import K8sHostname
+    for host, kip in (await session.execute(
+            select(K8sHostname.host, func.host(K8sHostname.ip))
+            .where(in_values(func.host(K8sHostname.ip), sorted(ips), type_=String())))).all():
+        names = by_ip.setdefault(str(kip), set())
+        if host and not host.startswith("*.") and host not in {n.lower() for n in names}:
+            names.add(host)
+
     for it in items:
         ip = it["identity"].get("ip")
-        if ip:
+        if ip and it.get("via") != "tunnel":       # 指向內部位址的名稱走不到 tunnel
             it["identity"]["fqdns"] = sorted(by_ip.get(str(ip), ()))
 
 

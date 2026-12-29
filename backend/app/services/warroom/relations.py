@@ -51,7 +51,7 @@ MAX_FOCUS = 50
 MAX_VMS = 2
 RACKED_TYPES = ("server", "switch", "storage", "firewall", "router")
 #: IP 記錄上「某個來源最近一次看到它」的欄位（焦點來源）
-SEEN_FIELDS = ("scanner", "arp", "librenms", "wazuh", "zabbix", "ocs", "dns")
+SEEN_FIELDS = ("scanner", "arp", "librenms", "wazuh", "zabbix", "checkmk", "k8s", "ocs", "dns")
 ROWS = ("physical", "virtual", "address")
 
 
@@ -483,8 +483,7 @@ async def _vms_for(session: AsyncSession, ip: Any, subnet: Any) -> list[dict[str
 
 async def build(session: AsyncSession, *, user: Any, cfg: dict[str, Any], page: int = 1,
                 now: datetime | None = None) -> dict[str, Any]:
-    from app.mcp.tools import has_global_read
-    from app.services.permission import visible_ids
+    from app.services.permission import has_global_read, visible_ids
 
     now = now or datetime.now(UTC)
     base = {"key": "relations", "data_at": now.isoformat(), "per_page": 1}

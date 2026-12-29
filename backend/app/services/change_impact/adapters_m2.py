@@ -60,7 +60,7 @@ class _Cabling:
         if device_id not in self.ports_of:
             self.ports_of[device_id] = list((await self.ctx.session.execute(text("""
                 SELECT id, name, type, peer_port_id FROM device_ports
-                 WHERE device_id = :d AND type NOT IN ('power', 'console') ORDER BY name
+                 WHERE device_id = :d AND type NOT IN ('power', 'console', 'sas') ORDER BY name
             """), {"d": device_id})).all())
         return self.ports_of[device_id]
 
@@ -312,14 +312,20 @@ async def workloads(ctx: Ctx) -> None:
 # ─────────────────── 服務 ───────────────────
 
 async def _device_ip_status(ctx: Ctx) -> None:
-    """停機或網路斷掉的裝置，它名下的 IP 跟著同一個狀態（服務常以 IP 登錄依賴）。"""
+    """停機或網路斷掉的裝置，它名下的 IP 跟著同一個狀態（服務常以 IP 登錄依賴）。
+
+    裝置群組的共用 IP：整組成員都在這次受影響的裝置裡才算（停一台堆疊成員，管理 IP 還在）。"""
     devs = {r.split(":", 1)[1]: st for r, st in ctx.status.items() if r.startswith("device:")}
     if not devs:
         return
     for ip_id, dev in (await ctx.session.execute(text("""
-        SELECT id, device_id FROM ip_addresses WHERE device_id = ANY(CAST(:ids AS uuid[]))
+        SELECT a.id, a.device_id FROM ip_addresses a WHERE a.device_id = ANY(CAST(:ids AS uuid[]))
+          AND NOT EXISTS (SELECT 1 FROM devices m WHERE m.group_id = a.device_group_id
+                          AND NOT (m.id = ANY(CAST(:ids AS uuid[]))))
         UNION
-        SELECT primary_ip_id, id FROM devices WHERE id = ANY(CAST(:ids AS uuid[])) AND primary_ip_id IS NOT NULL
+        SELECT d.primary_ip_id, d.id FROM devices d WHERE d.id = ANY(CAST(:ids AS uuid[])) AND d.primary_ip_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM ip_addresses a JOIN devices m ON m.group_id = a.device_group_id
+                          WHERE a.id = d.primary_ip_id AND NOT (m.id = ANY(CAST(:ids AS uuid[]))))
     """), {"ids": list(devs)})).all():
         _mark(ctx, _ref("ip", ip_id), devs[str(dev)])
 
@@ -484,6 +490,47 @@ async def services(ctx: Ctx, *, report_unmodeled: bool = True) -> None:
                                payload={"criticality": svcs[sid].criticality}, freshness="fresh"))
         ctx.find(Finding("service.cycle", "service", svcs[sid].name, [key], subject_id=uuid.UUID(sid),
                          params={"service": svcs[sid].name}))
+
+
+async def public_names(ctx: Ctx) -> None:
+    """公開 DNS 上的哪些名稱會連不到（使用者 2026-12-23）：經過 NAT 或 Cloudflare Tunnel 連到這次會停的主機，
+    或那條 tunnel 的 cloudflared 就跑在會停的主機上。登錄服務是選用的，這個不用登錄就有。"""
+    from app.services.cloudflare_tunnel import load
+    from app.services.fw_lookup import attack_surface
+    from app.services.public_dns import public_names as read_names
+    hit = {uuid.UUID(r.split(":", 1)[1]): st for r, st in ctx.status.items() if r.startswith("ip:") and st != AVAILABLE}
+    if not hit:
+        return
+    known = await read_names(ctx.session)
+    if not known or not ctx.allowed("dns") or not ctx.allowed("nat"):
+        return
+    names: dict[str, list[tuple[str, uuid.UUID | None, str]]] = defaultdict(list)
+    for row in await attack_surface(ctx.session, limit=None, nat_limit=None):
+        raw = row["identity"].get("ip_id")
+        ip_id = uuid.UUID(str(raw)) if raw else None
+        via = f"Cloudflare Tunnel {row['tunnel']['name']}" if row["via"] == "tunnel" else "NAT"
+        for n in row.get("public_names") or []:
+            names[n["name"]].append((hit.get(ip_id, AVAILABLE) if ip_id else AVAILABLE, ip_id, via))
+    for t in await load(ctx.session, names=known):
+        if t.host is None or t.host.ip_id not in hit:
+            continue
+        # 同一條 tunnel 在別台也有 cloudflared：這台停了，連線會走另一台，但沒辦法確認那台連不連得到服務
+        st = UNKNOWN if len(t.connectors) > 1 else hit[t.host.ip_id]
+        for n in {n for x in t.services for n in x.names}:
+            names[n] = [(_worse(s, st), t.host.ip_id if s == AVAILABLE else i, f"Cloudflare Tunnel {t.name}")
+                        for s, i, _ in names.get(n) or [(AVAILABLE, None, "")]]
+    for name, rows in sorted(names.items()):
+        bad = [r for r in rows if r[0] != AVAILABLE]
+        if not bad:
+            continue
+        down = all(r[0] == UNAVAILABLE for r in rows)
+        via = ", ".join(sorted({r[2] for r in bad}))
+        key = ctx.add(Evidence(key=f"public_name:{name}", source_type="dns", object_type="public_name", label=name[:300],
+                               payload={"via": via, "hosts": sorted({str(r[1]) for r in bad if r[1]})},
+                               freshness="unknown"))
+        ctx.find(Finding("service.public_name_down" if down else "service.public_name_unverified", "public_name",
+                         name[:300], [key], subject_key=f"public_name:{name}", params={"name": name, "via": via},
+                         links=[(f"ip_address:{i}", "requires_service") for i in sorted({r[1] for r in bad if r[1]}, key=str)]))
 
 
 # ─────────────────── 改址、除役也要看服務 ───────────────────

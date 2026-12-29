@@ -216,8 +216,17 @@ const hierLayers = computed(() => [
 const statusTotal = computed(() => {
   const s = data.value?.status;
   if (!s) return 0;
-  return s.online + s.offline + s.unknown;
+  return s.online + s.stale + s.offline + s.unknown;
 });
+type LiveKind = "online" | "stale" | "offline" | "unknown";
+const LIVE_DOT: Record<LiveKind, string> = { online: "dot-on", stale: "dot-stale", offline: "dot-off", unknown: "dot-unknown" };
+const statusRows = computed(() => (Object.keys(LIVE_DOT) as LiveKind[]).map((kind) => ({
+  kind, dot: LIVE_DOT[kind], label: t(`dashboard.status_${kind}`), hint: t(`dashboard.live_hint_${kind}`),
+  count: data.value?.status[kind] ?? 0,
+})));
+function openLive(kind: LiveKind) {
+  router.push({ name: "addresses", query: { live: kind } }).catch(() => {});
+}
 
 function go(name: string, params?: Record<string, string>) {
   router.push({ name, params }).catch(() => {});
@@ -325,38 +334,35 @@ onMounted(() => { void load(); void loadPins(); });
              以前是全部加總的一個圓環，只要有一個 /8 就永遠接近 0%，網段一多就沒有用途 -->
         <DashboardSubnetUsage class="row-card" />
 
-        <!-- 狀態指示燈 -->
-        <n-card class="row-card">
+        <!-- 狀態指示燈。跟左邊 IP 使用率同一列、會被拉成一樣高：內容要填滿卡片（三列平均分布、進度條與來源
+             說明在底部），不然下面空一大片（使用者 2026-11-05） -->
+        <n-card class="row-card indicator-card">
           <template #header>
             <CardTitle :icon="LiveIcon" :text="t('dashboard.card_indicator')" />
           </template>
-          <n-space vertical :size="16">
-            <div class="indicator-row">
-              <span class="dot dot-on"></span>
-              <span class="indicator-label">{{ t("dashboard.status_online") }}</span>
-              <span class="indicator-value">{{ data.status.online }}</span>
+          <div class="indicator-body">
+            <div class="indicator-rows">
+              <!-- 數字跟 IP 位址清單的燈號同一套規則；點進去就是那幾筆（客戶 2026-12-26：找不到「未知」是哪一個） -->
+              <button v-for="r in statusRows" :key="r.kind" type="button" class="indicator-row" :title="r.hint"
+                      :data-testid="`dash-live-${r.kind}`" @click="openLive(r.kind)">
+                <span class="dot" :class="r.dot"></span>
+                <span class="indicator-label">{{ r.label }}</span>
+                <span class="indicator-value">{{ r.count }}</span>
+              </button>
             </div>
-            <div class="indicator-row">
-              <span class="dot dot-off"></span>
-              <span class="indicator-label">{{ t("dashboard.status_offline") }}</span>
-              <span class="indicator-value">{{ data.status.offline }}</span>
+            <div class="indicator-foot">
+              <n-progress
+                v-if="statusTotal > 0"
+                :percentage="(data.status.online / statusTotal) * 100"
+                :show-indicator="false"
+                status="success"
+                type="line"
+              />
+              <p style="font-size: 12px; opacity: 0.7; margin: 0">
+                {{ indicatorSourceText }}
+              </p>
             </div>
-            <div class="indicator-row">
-              <span class="dot dot-unknown"></span>
-              <span class="indicator-label">{{ t("dashboard.status_unknown") }}</span>
-              <span class="indicator-value">{{ data.status.unknown }}</span>
-            </div>
-            <n-progress
-              v-if="statusTotal > 0"
-              :percentage="(data.status.online / statusTotal) * 100"
-              :show-indicator="false"
-              status="success"
-              type="line"
-            />
-            <p style="font-size: 12px; opacity: 0.7; margin: 0">
-              {{ indicatorSourceText }}
-            </p>
-          </n-space>
+          </div>
         </n-card>
       </div>
 
@@ -617,6 +623,12 @@ onMounted(() => { void load(); void loadPins(); });
 </template>
 
 <style scoped>
+/* IP 指示計：卡片內容撐滿整張卡（同列的 IP 使用率比較高時不留空白） */
+.indicator-card { display: flex; flex-direction: column; }
+.indicator-card :deep(.n-card-content) { flex: 1; display: flex; flex-direction: column; }
+.indicator-body { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.indicator-rows { flex: 1; display: flex; flex-direction: column; justify-content: space-around; gap: 4px; }
+.indicator-foot { display: flex; flex-direction: column; gap: 10px; }
 /* widget 標題列：加品牌色 tint 的標籤背景條（KPI 卡無 header，不受影響） */
 :deep(.n-card > .n-card-header) {
   /* 中性灰底標題列：沉穩、有高級感，與頁面背景明顯區隔 */
@@ -802,7 +814,21 @@ onMounted(() => { void load(); void loadPins(); });
   display: flex;
   align-items: center;
   gap: 12px;
+  /* 是按鈕（點進去列出那些 IP），外觀維持一列文字 */
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s;
 }
+.indicator-row:hover, .indicator-row:focus-visible { background: rgba(127, 127, 127, 0.14); }
+.indicator-row:focus-visible { outline: 2px solid var(--primary-color, #18a058); outline-offset: -2px; }
 .dot {
   width: 16px;
   height: 16px;
@@ -813,6 +839,10 @@ onMounted(() => { void load(); void loadPins(); });
 .dot-on {
   background: #22c55e;
   color: rgba(34, 197, 94, 0.5);
+}
+.dot-stale {
+  background: #f59e0b;
+  color: rgba(245, 158, 11, 0.5);
 }
 .dot-off {
   background: #ef4444;

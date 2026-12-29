@@ -1,15 +1,8 @@
 <template>
   <n-card>
     <template #header>
-      <CardTitle :icon="VirtualizationIcon" :text="t('esxi.page_title')">
-        <n-tag size="small" type="warning" :bordered="false" style="margin-left:8px">Beta</n-tag>
-      </CardTitle>
+      <CardTitle :icon="VirtualizationIcon" :text="t('esxi.page_title')" />
     </template>
-
-    <!-- 沒有實機驗證過就要說出來，而不是等使用者自己踩到欄位對不上 -->
-    <n-alert type="warning" :bordered="false" :show-icon="true" style="margin-bottom:12px">
-      {{ t("esxi.beta_note") }}
-    </n-alert>
 
     <n-space align="center" style="margin: 8px 0">
       <n-input v-model:value="query" clearable style="width:180px" :placeholder="t('common.filter')" />
@@ -97,8 +90,8 @@
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="show = false">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" :loading="saving" @click="save">{{ t("common.save") }}</n-button>
+          <n-button @click="show = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" :loading="saving" @click="save"><template #icon><n-icon><SaveIcon /></n-icon></template>{{ t("common.save") }}</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -122,7 +115,7 @@
 
 <script setup lang="ts">
 /**
- * ESXi / vCenter 整合設定（Beta）。
+ * ESXi / vCenter 整合設定。
  *
  * 與 Proxmox 各自獨立設定、獨立同步，但寫進同一組虛擬化資料表 ——
  * 所以拓樸、AI 對話、MCP 的 list_vms 不必為了新平台改一行。
@@ -143,9 +136,10 @@ import { useColumnPrefs } from "@/composables/useColumnPrefs";
 import { listSubnets } from "@/api/subnets";
 import { ESXi, type ESXiDiagStep, type ESXiInstance, type ESXiPayload } from "@/api/esxi";
 import { apiErrMsg } from "@/api/client";
-import { DeleteIcon, EditIcon, PlusIcon, RefreshIcon, SyncIcon, TestIcon, VirtualizationIcon } from "@/icons";
+import { DeleteIcon, EditIcon, PlusIcon, RefreshIcon, SyncIcon, TestIcon, VirtualizationIcon, CancelIcon, SaveIcon } from "@/icons";
 import { useTablePagination } from "@/composables/useTablePagination";
 import { fmtDateTime } from "@/utils/datetime";
+import { autoSort } from "@/composables/useTableSort";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -262,11 +256,11 @@ const filtered = computed(() => {
     .some((v) => String(v ?? "").toLowerCase().includes(q)));
 });
 
-const cols: DataTableColumns<ESXiInstance> = [
+const cols: DataTableColumns<ESXiInstance> = autoSort<ESXiInstance>([
   { title: () => t("common.name"), key: "name" },
   {
     title: "URL", key: "api_url",
-    render: (r) => {
+    render: (r: ESXiInstance) => {
       const extra = (r.extra_api_urls || "").replace(/,/g, "\n").split("\n")
         .map((x) => x.trim()).filter(Boolean).length;
       return h("span", null, [
@@ -281,22 +275,23 @@ const cols: DataTableColumns<ESXiInstance> = [
   { title: () => t("common.username"), key: "username" },
   {
     title: () => t("common.enabled"), key: "enabled",
-    render: (r) => h(NTag, { size: "small", bordered: false, type: r.enabled ? "success" : "default" },
+    sorter: (a: ESXiInstance, b: ESXiInstance) => Number(a.enabled) - Number(b.enabled),
+    render: (r: ESXiInstance) => h(NTag, { size: "small", bordered: false, type: r.enabled ? "success" : "default" },
       { default: () => (r.enabled ? t("common.yes") : t("common.no")) }),
   },
   {
     title: () => t("cols.last_sync"), key: "last_sync_at",
-    render: (r) => (r.last_sync_at ? fmtDateTime(r.last_sync_at) : "—"),
+    render: (r: ESXiInstance) => (r.last_sync_at ? fmtDateTime(r.last_sync_at) : "—"),
   },
   {
     title: () => t("cols.last_error"), key: "last_error",
-    render: (r) => (r.last_error
+    render: (r: ESXiInstance) => (r.last_error
       ? h("span", { style: "color:#d03050", title: r.last_error }, r.last_error.slice(0, 60))
       : "—"),
   },
   {
     title: () => t("common.actions"), key: "actions",
-    render: (r) => h(NSpace, { size: 4 }, {
+    render: (r: ESXiInstance) => h(NSpace, { size: 4 }, {
       default: () => [
         h(NButton, { size: "tiny", onClick: () => runTest(r) },
           { icon: () => h(NIcon, null, { default: () => h(TestIcon) }) }),
@@ -312,7 +307,7 @@ const cols: DataTableColumns<ESXiInstance> = [
       ],
     }),
   },
-];
+]);
 
 
 const ALL_KEYS = ["name", "api_url", "username", "enabled", "last_sync_at", "last_error"];

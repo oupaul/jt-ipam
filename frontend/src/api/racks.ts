@@ -1,10 +1,13 @@
 import { apiClient } from "@/api/client";
+import type { RackGroupInfo } from "@/utils/rackGroups";
+import type { FloorObjectType } from "@/utils/floorplan";
+import type { RackStat } from "@/utils/floorStyle";
 
 /** 機架型態。以 U 計：rack / industrial / lackrack；其餘以「層」計。 */
 export type RackKind = "rack" | "industrial" | "shelf" | "wire_shelf" | "wood_shelf"
   | "angle_shelf" | "kallax" | "lackrack";
 /** 表面顏色（各型態可用的見 utils/rackFinish.ts） */
-export type RackFinish = "black" | "white" | "galvanized" | "black_brown" | "oak" | "brown";
+export type RackFinish = "gray" | "black" | "white" | "galvanized" | "black_brown" | "oak" | "brown";
 
 export interface RackDeviceSlot {
   rack_slot?: number;
@@ -19,6 +22,22 @@ export interface RackDeviceSlot {
   primary_ip: string | null;
   rack_face?: "front" | "rear" | null;
   rack_side?: "full" | "left" | "right";
+  /** 裝置群組（堆疊／HA／叢集）：機櫃圖用同色括線把同組成員框起來 */
+  group?: RackGroupInfo | null;
+  /** 有沒有裝機架耳（安裝托架） */
+  rack_ears?: boolean;
+  /** 可拆的前蓋板：null＝照型號預設 */
+  front_bezel?: boolean | null; front_layout?: string | null; rear_layout?: string | null;
+  /** 連了型號：full_depth＝機身整櫃深；front / rear＝這一面有沒有上傳照片 */
+  photo?: { id: string; full_depth?: boolean | null; front: boolean; rear: boolean } | null;
+  /** 裝了哪些擴充卡 */
+  cards?: { id: string; bay_key: string; kind: string; height: string | null; name: string; ports: { type: string | null; media: string | null }[] }[];
+}
+
+export interface RackReservationSlot {
+  id: string; name: string; u_position: number; u_size: number;
+  /** null＝前後都留 */
+  rack_face: "front" | "rear" | null; expires_at: string | null; planning_w: number | null;
 }
 
 export interface RackDiagram {
@@ -49,6 +68,8 @@ export interface RackDiagram {
   render_divider_px?: number;
   devices: RackDeviceSlot[];
   conflicts: Record<string, unknown>[];
+  /** 還沒過期的預留 */
+  reservations?: RackReservationSlot[];
 }
 
 export async function getRackDiagram(id: string): Promise<RackDiagram> {
@@ -91,12 +112,15 @@ export async function listRacksByLocation(locationId: string): Promise<Rack[]> {
   return data.items;
 }
 
-/** 取機房平面圖底圖（需授權）→ 回 object URL，呼叫端用完要 revokeObjectURL。 */
-export async function getFloorplanObjectURL(locationId: string): Promise<string> {
+/** 取機房平面圖底圖（需授權）→ 原檔與顯示用的 object URL，呼叫端用完要 revokeObjectURL。 */
+export async function getFloorplanImage(locationId: string): Promise<{ blob: Blob; url: string }> {
   const { data } = await apiClient.get<Blob>(
     `/api/v1/locations/${locationId}/floorplan`, { responseType: "blob" },
   );
-  return URL.createObjectURL(data);
+  return { blob: data, url: URL.createObjectURL(data) };
+}
+export async function getFloorplanObjectURL(locationId: string): Promise<string> {
+  return (await getFloorplanImage(locationId)).url;
 }
 
 export async function uploadFloorplan(locationId: string, file: File): Promise<void> {
@@ -114,11 +138,39 @@ export async function deleteFloorplan(locationId: string): Promise<void> {
 export async function setRackPositions(
   locationId: string,
   positions: { id: string; pos_x: number; pos_y: number; pos_rot: number; pos_w?: number | null; pos_h?: number | null }[],
-): Promise<{ updated: number }> {
-  const { data } = await apiClient.put<{ updated: number }>(
-    `/api/v1/locations/${locationId}/rack-positions`, { positions },
+  revision?: string | null,
+): Promise<{ updated: number; revision?: string }> {
+  // revision：載入時拿到的版本；別人剛存過會回 409 floorplan_conflict，不會靜靜蓋掉
+  const { data } = await apiClient.put<{ updated: number; revision?: string }>(
+    `/api/v1/locations/${locationId}/rack-positions`, { positions, ...(revision ? { revision } : {}) },
   );
   return data;
+}
+
+/** 房間物件：x / y 中心、w / h 轉正時的寬深，都是 0..1（相對房間或底圖） */
+export interface FloorObject {
+  id: string; type: FloorObjectType; x: number; y: number; w: number; h: number; rot: number; label: string | null;
+}
+export interface FloorLayout {
+  /** 版本：機櫃座標、房間、物件與底圖算出來的，存檔時帶回去 */
+  revision: string;
+  /** 房間大小（mm）；null＝還沒設定 */
+  room: { width_mm: number; depth_mm: number } | null;
+  objects: FloorObject[]; plan_opacity: number | null; has_floor_plan: boolean;
+}
+export async function getFloorLayout(locationId: string): Promise<FloorLayout> {
+  return (await apiClient.get<FloorLayout>(`/api/v1/locations/${locationId}/layout`)).data;
+}
+/** 整份平面配置一起存（positions 是完整擺放狀態，沒列到的機櫃會變回未擺放）；別人剛存過回 409 floorplan_conflict */
+export async function saveFloorLayout(locationId: string, body: {
+  positions: { id: string; pos_x: number; pos_y: number; pos_rot: number; pos_w: number | null; pos_h: number | null }[];
+  room: FloorLayout["room"]; objects: FloorObject[]; plan_opacity: number | null; revision: string | null;
+}): Promise<{ updated: number; revision: string }> {
+  return (await apiClient.put<{ updated: number; revision: string }>(`/api/v1/locations/${locationId}/rack-positions`, body)).data;
+}
+/** 每個機櫃的使用率、電力、離線與異常（平面圖上色與摘要用） */
+export async function getFloorStats(locationId: string): Promise<{ racks: RackStat[]; alerts_visible: boolean }> {
+  return (await apiClient.get<{ racks: RackStat[]; alerts_visible: boolean }>(`/api/v1/locations/${locationId}/floor-stats`)).data;
 }
 
 

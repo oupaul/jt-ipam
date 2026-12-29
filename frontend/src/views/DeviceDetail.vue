@@ -10,8 +10,9 @@ import {
   useMessage, type DataTableColumns,
 } from "naive-ui";
 import { ArrowLeft as ArrowLeftIcon } from "@iconoir/vue";
-import { DevicesIcon, RefreshIcon, EditIcon, DeleteIcon, TopologyIcon, AddressesIcon, LibreNMSIcon, WazuhIcon, VirtualizationIcon, SubnetsIcon, LinkIcon , DhcpServerIcon, OpenNewWindowIcon, RustDeskIcon, ChangeImpactIcon } from "@/icons";
+import { DevicesIcon, RefreshIcon, EditIcon, DeleteIcon, TopologyIcon, AddressesIcon, LibreNMSIcon, WazuhIcon, VirtualizationIcon, SubnetsIcon, LinkIcon , DhcpServerIcon, OpenNewWindowIcon, RustDeskIcon, ChangeImpactIcon, CancelIcon, CheckIcon, LockIcon } from "@/icons";
 import ChangeImpactWizard from "@/components/ChangeImpactWizard.vue";
+import MaintenanceQuickButton from "@/components/MaintenanceQuickButton.vue";
 import type { ScenarioType } from "@/api/changeImpact";
 import { useChangeImpact } from "@/composables/useChangeImpact";
 import CopyButton from "@/components/CopyButton.vue";
@@ -22,14 +23,20 @@ import { getDeviceRelations, type RelationNode } from "@/api/relations";
 import RelationChain from "@/components/RelationChain.vue";
 import UptimeBar from "@/components/UptimeBar.vue";
 import RackDiagram from "@/components/RackDiagram.vue";
+import DeviceCardsPanel from "@/components/DeviceCardsPanel.vue";
 import DevicePortsPanel from "@/components/DevicePortsPanel.vue";
 import DevicePowerPortsPanel from "@/components/DevicePowerPortsPanel.vue";
+import DeviceGroupCard from "@/components/DeviceGroupCard.vue";
+import DeviceLeaseCard from "@/components/DeviceLeaseCard.vue";
 import SnmpDeviceCard from "@/components/SnmpDeviceCard.vue";
 import { getSnmpTargetForDevice } from "@/api/snmp";
 import SwitchPortLabel from "@/components/SwitchPortLabel.vue";
 import { getRackDiagram } from "@/api/racks";
 type RackDiagramData = Awaited<ReturnType<typeof getRackDiagram>>;
 import IPAddressEditModal from "@/components/IPAddressEditModal.vue";
+import DueDate from "@/components/DueDate.vue";
+import MgmtLinks from "@/components/MgmtLinks.vue";
+import { LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
 import DeviceEditModal from "@/components/DeviceEditModal.vue";
 import LiveStatusDot from "@/components/LiveStatusDot.vue";
 import type { IPAddress } from "@/types";
@@ -44,6 +51,13 @@ import { useAuthStore } from "@/stores/auth";
 import { storeToRefs } from "pinia";
 import { useTablePagination } from "@/composables/useTablePagination";
 import { shortOcsAgent } from "@/utils/ocsAgent";
+import CertDeliveryPanel from "@/components/CertDeliveryPanel.vue";
+import type { CertDelivery } from "@/api/certificates";
+import { useDescColumns } from "@/composables/useDescColumns";
+
+// 標題在左的描述表格：寬度不夠三欄就改兩欄（iPad 橫向）
+const deviceDescEl = ref<any>(null);
+const descCols = useDescColumns(deviceDescEl);
 const pg = useTablePagination();
 const { t, te } = useI18n();
 
@@ -136,6 +150,7 @@ const router = useRouter();
 const msg = useMessage();
 
 const device = ref<Device | null>(null);
+const portsPanel = ref<{ refresh: () => void } | null>(null);
 const editShow = ref(false);
 const relations = ref<RelationNode[]>([]);
 const location = ref<Location | null>(null);
@@ -215,7 +230,7 @@ async function doLinkIp() {
 const vlans = ref<DeviceVLAN[]>([]);
 const lnms = ref<DeviceLibreNMS | null>(null);
 const hasSnmpTarget = ref(false);   // 這台有 SNMP 收集目標才顯示 SNMP 卡片
-const integrations = ref<{ wazuh: any; vm: any; ocs: any; rustdesk?: any } | null>(null);
+const integrations = ref<{ wazuh: any; vm: any; ocs: any; rustdesk?: any; cert_delivery?: CertDelivery | null } | null>(null);
 
 // OCS 硬體摘要（後端 services/ocs.hardware_summary）。記憶體與顯示記憶體是 MiB；
 // 磁碟照 OCS 回報的 MB（廠商標示的容量是十進位，所以用 1000 進位比較對得上）。
@@ -478,6 +493,8 @@ onMounted(() => {
         </template>
 <!-- 控制元件移到卡片內文最上方（標題列不放控制元件） -->
         <n-space align="center" justify="end" style="margin-bottom: 10px">
+          <!-- 維護：這台與它名下的 IP 暫時不告警（2026-11-01） -->
+          <MaintenanceQuickButton object-type="device" :object-id="device.id" :label="device.name" />
           <!-- 變更評估：除役（拆之前看還有誰引用它）；網路設備多「維護」、伺服器多「停機」（M2：誰跟著停、服務還剩不剩依賴）。
                功能開啟才顯示，後端會再檢查權限 -->
           <n-dropdown v-if="impact.settings.value.enabled && me?.can_edit !== false" trigger="click"
@@ -508,12 +525,13 @@ onMounted(() => {
         </n-space>
         <div class="dev-head-row">
           <div class="dev-head-info">
-        <n-descriptions bordered :column="3" size="small" label-placement="left">
+        <n-descriptions ref="deviceDescEl" bordered :column="descCols" size="small" label-placement="left">
           <n-descriptions-item :label="t('common.name')">{{ device.name }}</n-descriptions-item>
           <n-descriptions-item :label="t('common.type')">{{ t(`devices.type_${device.type}`) }}</n-descriptions-item>
           <n-descriptions-item :label="t('devices.vendor')">{{ device.vendor ?? "—" }}</n-descriptions-item>
           <n-descriptions-item :label="t('devices.model')">{{ device.model ?? "—" }}</n-descriptions-item>
           <n-descriptions-item :label="t('devices.serial')">{{ device.serial ?? "—" }}</n-descriptions-item>
+          <n-descriptions-item :label="t('devices.mgmt')" :span="descCols"><MgmtLinks :links="device.mgmt_links" /></n-descriptions-item>
           <n-descriptions-item :label="t('nav.locations')">
             <a v-if="location" href="#" class="entity-link"
                @click.prevent="router.push({ name: 'locations' })">{{ location.name }}</a>
@@ -531,6 +549,13 @@ onMounted(() => {
             {{ (device as any).rack_face === "rear" ? t("devices.rack_face_rear")
                : (device as any).rack_face === "front" ? t("devices.rack_face_front") : "—" }}
           </n-descriptions-item>
+          <n-descriptions-item :label="t('devices.lifecycle')">
+            <n-tag size="small" :bordered="false" :type="LIFECYCLE_TAG[device.lifecycle]">{{ t(`devices.life_${device.lifecycle}`) }}</n-tag>
+          </n-descriptions-item>
+          <n-descriptions-item :label="t('devices.asset_tag')">{{ device.asset_tag ?? "—" }}</n-descriptions-item>
+          <n-descriptions-item :label="t('devices.purchased_on')">{{ device.purchased_on ?? "—" }}</n-descriptions-item>
+          <n-descriptions-item :label="t('devices.warranty_until')"><DueDate :day="device.warranty_until" :lifecycle="device.lifecycle" /></n-descriptions-item>
+          <n-descriptions-item :label="t('devices.support_until')" :span="2"><DueDate :day="device.support_until" :lifecycle="device.lifecycle" /></n-descriptions-item>
           <n-descriptions-item :label="t('nav.customers')" :span="3">
             <a v-if="device.customer_id" href="#" class="entity-link"
                @click.prevent="router.push({ name: 'customers' })">
@@ -563,9 +588,15 @@ onMounted(() => {
         <relation-chain :nodes="relations" :current-id="device.id" />
       </n-card>
 
-      <DevicePortsPanel v-if="device" :device-id="device.id" :device-name="device.name" :admin="isAdmin" />
+      <DeviceGroupCard v-if="device && device.group" :device-id="device.id" :group="device.group" />
+
+      <DeviceCardsPanel v-if="device" :device-id="device.id" :model-id="device.device_model_id" :admin="isAdmin"
+                        :front-layout="device.front_layout" :rear-layout="device.rear_layout" @changed="portsPanel?.refresh()" />
+
+      <DevicePortsPanel v-if="device" ref="portsPanel" :device-id="device.id" :device-name="device.name" :admin="isAdmin" />
 
       <DevicePowerPortsPanel v-if="device" :device-id="device.id" :device-name="device.name" :admin="isAdmin" />
+      <DeviceLeaseCard v-if="device" :device-id="device.id" :admin="isAdmin" />
 
       <n-card v-if="device" :title="() => cardHead(AddressesIcon, `${t('addresses.ip_list_title')} (${addresses.length})`)">
 <!-- 控制元件移到卡片內文最上方（標題列不放控制元件） -->
@@ -835,6 +866,14 @@ onMounted(() => {
         </n-descriptions>
       </n-card>
 
+      <!-- 憑證派送：裝在這台主機上的派送代理、jt-ipam 推憑證過去的推送目標（IP 頁同一份元件） -->
+      <n-card v-if="integrations && integrations.cert_delivery" id="card-certdelivery"
+              :class="{ 'card-focus': focusedCard === 'certdelivery' }"
+              :title="() => cardHead(LockIcon, t('cert_delivery.title'))" style="margin-top: 16px"
+              data-testid="device-cert-delivery-card">
+        <CertDeliveryPanel :data="integrations.cert_delivery" />
+      </n-card>
+
       <n-card v-if="device && vlans.length" :title="() => cardHead(SubnetsIcon, `VLAN (${vlans.length})`)">
         <n-space :size="8" style="flex-wrap: wrap">
           <n-tag v-for="v in vlans" :key="v.vlan_id" type="info" :bordered="false" size="small">
@@ -853,8 +892,8 @@ onMounted(() => {
                 remote :loading="linkLoading" @search="onLinkSearch"
                 :placeholder="t('devices.link_ip_ph')" />
       <n-space justify="end">
-        <n-button @click="showLinkIp = false">{{ t("common.cancel") }}</n-button>
-        <n-button type="success" :loading="linking" :disabled="!linkIpId" @click="doLinkIp">
+        <n-button @click="showLinkIp = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+        <n-button type="success" :loading="linking" :disabled="!linkIpId" @click="doLinkIp"><template #icon><n-icon><CheckIcon /></n-icon></template>
           {{ t("common.ok") }}
         </n-button>
       </n-space>
@@ -918,6 +957,7 @@ onMounted(() => {
 :deep(.n-card) { min-width: 0; }
 :deep(.n-data-table) { max-width: 100%; }
 .dev-head-info { flex: 1 1 420px; min-width: 0; }
-.dev-head-rack { flex: 0 0 auto; max-width: 320px; cursor: pointer; }
-@media (max-width: 900px) { .dev-head-rack { max-width: 100%; flex: 1 1 100%; } }
+/* 寬度固定：縮圖依這個寬度縮到整張放得下 */
+.dev-head-rack { flex: 0 0 320px; min-width: 0; cursor: pointer; }
+@media (max-width: 900px) { .dev-head-rack { flex: 1 1 100%; } }
 </style>

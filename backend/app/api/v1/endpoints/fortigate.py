@@ -10,18 +10,27 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import CurrentUser, require_global_read, require_ops_admin
+from app.api.v1.dependencies import (
+    CurrentUser,
+    FirewallScope,
+    firewall_scope,
+    require_ops_admin,
+)
 from app.core.audit import append_audit
 from app.core.db import get_session
+from app.core.sqlin import in_values
 from app.core.ui_error import detail_of
 from app.models.fortigate import (
     FortiGateAddressObject,
     FortiGateFirewall,
     FortiGatePolicy,
+    FortiGateSdwanHealth,
+    FortiGateSdwanMember,
+    FortiGateSdwanRule,
 )
 from app.schemas.base import Paginated
 from app.schemas.fortigate import FortiGateCreate, FortiGateRead, FortiGateUpdate
@@ -32,7 +41,7 @@ router = APIRouter(prefix="/fortigate", tags=["fortigate"],
                    dependencies=[Depends(require_ops_admin)])
 # 政策 / 位址物件屬「全域基礎設施資料」→ 唯讀檢視給具全域讀取權者
 view_router = APIRouter(prefix="/fortigate", tags=["fortigate"],
-                        dependencies=[Depends(require_global_read)])
+                        dependencies=[Depends(firewall_scope)])
 
 
 async def _get_or_404(session: AsyncSession, fw_id: uuid.UUID) -> FortiGateFirewall:
@@ -47,13 +56,15 @@ async def _get_or_404(session: AsyncSession, fw_id: uuid.UUID) -> FortiGateFirew
 @view_router.get("", response_model=Paginated[FortiGateRead])
 async def list_firewalls(
     session: Annotated[AsyncSession, Depends(get_session)],
+    scope: FirewallScope,
     page: int = Query(1, ge=1, le=10_000),
     page_size: int = Query(50, ge=1, le=500),
 ) -> Paginated[FortiGateRead]:
-    stmt = (select(FortiGateFirewall).order_by(FortiGateFirewall.name)
+    cond = true() if scope is None else in_values(FortiGateFirewall.id, scope)
+    stmt = (select(FortiGateFirewall).where(cond).order_by(FortiGateFirewall.name)
             .offset((page - 1) * page_size).limit(page_size))
     rows = list((await session.execute(stmt)).scalars().all())
-    total = int(await session.scalar(select(func.count()).select_from(FortiGateFirewall)) or 0)
+    total = int(await session.scalar(select(func.count()).select_from(FortiGateFirewall).where(cond)) or 0)
     return Paginated[FortiGateRead](
         items=[FortiGateRead.model_validate(r) for r in rows],
         total=total, page=page, page_size=page_size,
@@ -226,3 +237,45 @@ async def list_addresses(
         "id": str(r.id), "vdom": r.vdom, "name": r.name, "kind": r.kind,
         "obj_type": r.obj_type, "value": r.value, "members": r.members, "comment": r.comment,
     } for r in rows]}
+
+
+@view_router.get("/{fw_id}/sdwan")
+async def list_sdwan(
+    fw_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    vdom: str | None = Query(None),
+) -> dict[str, Any]:
+    """SD-WAN 成員、效能 SLA 狀態與規則（上一次同步存下來的；Beta，依文件實作）。"""
+    def _q(model: Any, *order: Any) -> Any:
+        stmt = select(model).where(model.firewall_id == fw_id)
+        if vdom:
+            stmt = stmt.where(model.vdom == vdom)
+        return stmt.order_by(model.vdom, *order)
+    members = (await session.execute(_q(FortiGateSdwanMember, FortiGateSdwanMember.seq_num))).scalars().all()
+    health = (await session.execute(_q(FortiGateSdwanHealth, FortiGateSdwanHealth.name,
+                                       FortiGateSdwanHealth.interface))).scalars().all()
+    rules = (await session.execute(_q(FortiGateSdwanRule, FortiGateSdwanRule.rule_id))).scalars().all()
+
+    def _iso(v: Any) -> str | None:
+        return v.isoformat() if v else None
+    return {
+        "members": [{
+            "id": str(m.id), "vdom": m.vdom, "seq_num": m.seq_num, "interface": m.interface, "zone": m.zone,
+            "gateway": m.gateway, "source": m.source, "priority": m.priority, "cost": m.cost, "weight": m.weight,
+            "enabled": m.enabled, "comment": m.comment, "last_sync_at": _iso(m.last_sync_at),
+        } for m in members],
+        "health": [{
+            "id": str(h.id), "vdom": h.vdom, "name": h.name, "interface": h.interface, "parent": h.parent,
+            "server": h.server, "protocol": h.protocol, "sla_targets": h.sla_targets or [], "status": h.status,
+            "latency_ms": h.latency_ms, "jitter_ms": h.jitter_ms, "packet_loss": h.packet_loss,
+            "sla_met": h.sla_met or [], "session_count": h.session_count, "tx_bandwidth": h.tx_bandwidth,
+            "rx_bandwidth": h.rx_bandwidth, "state_changed_at": _iso(h.state_changed_at),
+            "last_sync_at": _iso(h.last_sync_at),
+        } for h in health],
+        "rules": [{
+            "id": str(r.id), "vdom": r.vdom, "rule_id": r.rule_id, "name": r.name, "mode": r.mode,
+            "enabled": r.enabled, "src": r.src, "dst": r.dst, "members": r.members or [],
+            "health_checks": r.health_checks or [], "last_sync_at": _iso(r.last_sync_at),
+        } for r in rules],
+    }
+

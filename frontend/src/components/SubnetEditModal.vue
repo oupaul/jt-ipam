@@ -28,11 +28,12 @@ import {
 import { listSections } from "@/api/sections";
 import { listScanAgents } from "@/api/phase3";
 import { listVLANs, listVRFs, listLocations, type VLAN, type VRF } from "@/api/basic";
-import type { Subnet, Section, ScanScope } from "@/types";
-import { EditIcon, PlusIcon, SaveIcon, CancelIcon } from "@/icons";
+import type { Subnet, Section, ScanScope, ScanIntensity } from "@/types";
+import { EditIcon, PlusIcon, SaveIcon, CancelIcon, InfoIcon } from "@/icons";
 import { probeInstall } from "@/utils/probeInstall";
 import { useCustomers } from "@/composables/useCustomers";
 import ConsoleEgressSelect from "@/components/ConsoleEgressSelect.vue";
+import CustomFieldInputs from "@/components/CustomFieldInputs.vue";
 import { useSubnetTree } from "@/composables/useSubnetTree";
 import { useScanProbes, probeLabel } from "@/api/scanProbes";
 import { useAuthStore } from "@/stores/auth";
@@ -47,6 +48,12 @@ const emit = defineEmits<{
   (e: "update:show", v: boolean): void;
   (e: "saved"): void;
 }>();
+// 自訂欄位：定義沒載到就不送（不清掉既有的值）
+const cfRef = ref<InstanceType<typeof CustomFieldInputs> | null>(null);
+function cfPart(): { custom_fields?: Record<string, unknown> } {
+  const cf = cfRef.value?.payload();
+  return cf === undefined ? {} : { custom_fields: cf };
+}
 
 const { t, locale } = useI18n();
 const auth = useAuthStore();
@@ -129,6 +136,7 @@ const form = ref({
   threshold_pct: null as number | null,
   scan_agent_id: null as string | null,
   scan_scope: "auto" as ScanScope,
+  scan_intensity: "normal" as ScanIntensity,
   gateway: "" as string,
   dns_servers: "" as string,
   location_id: null as string | null,
@@ -151,6 +159,10 @@ function usableV4(cidr: string): number | null {
   const n = 2 ** (32 - p);
   return p < 31 ? n - 2 : n;
 }
+const scanIntensityOpts = computed(() => (["normal", "gentle"] as const)
+  .map((v) => ({ label: t(`subnets.scan_intensity_${v}`), value: v })));
+// 只有 OS 偵測或連接埠探測（nmap）才有差：其餘探測本來就很輕
+const intensityMatters = computed(() => form.value.scan_method.some((m) => m === "os" || m === "ports"));
 const scanScopeHint = computed<{ type: "info" | "warning"; text: string } | null>(() => {
   const scope = form.value.scan_scope;
   const n = usableV4(form.value.cidr);
@@ -230,6 +242,7 @@ function resetForm() {
       // 既有已啟用掃描但沒代理的子網路＝本機直掃 → 顯示為「本機直接掃」(不強迫重選)
       scan_agent_id: r.scan_agent_id ?? (r.scan_enabled ? LOCAL_SCAN : null),
       scan_scope: r.scan_scope ?? "auto",
+      scan_intensity: r.scan_intensity ?? "normal",
       gateway: r.gateway ?? "",
       dns_servers: r.dns_servers ?? "",
       location_id: r.location_id ?? null,
@@ -249,6 +262,7 @@ function resetForm() {
       threshold_pct: null,
       scan_agent_id: null,
       scan_scope: "auto",
+      scan_intensity: "normal",
       gateway: "", dns_servers: "", location_id: null,
       allow_overlap: false,
     };
@@ -302,9 +316,11 @@ async function submit() {
         threshold_pct: form.value.threshold_pct ?? null,
         scan_agent_id: scanAgentId,
         scan_scope: form.value.scan_scope,
+        scan_intensity: form.value.scan_intensity,
         gateway: form.value.gateway.trim() || null,
         dns_servers: form.value.dns_servers.trim() || null,
         location_id: form.value.location_id ?? null,
+        ...cfPart(),
       };
       await updateSubnet(props.editing.id, patch);
     } else {
@@ -325,10 +341,12 @@ async function submit() {
         threshold_pct: form.value.threshold_pct ?? null,
         scan_agent_id: scanAgentId,
         scan_scope: form.value.scan_scope,
+        scan_intensity: form.value.scan_intensity,
         gateway: form.value.gateway.trim() || null,
         dns_servers: form.value.dns_servers.trim() || null,
         location_id: form.value.location_id ?? null,
         allow_overlap: form.value.allow_overlap,
+        ...cfPart(),
       });
     }
     msg.success(t("common.ok"));
@@ -447,7 +465,7 @@ async function submit() {
                   <n-popover v-if="probeUnsupported(p.key)" trigger="click" placement="right">
                     <template #trigger>
                       <n-button text size="tiny" type="primary" style="font-size:11px"
-                                @click.stop.prevent>
+                                @click.stop.prevent><template #icon><n-icon><InfoIcon /></n-icon></template>
                         {{ t("scan_probes.install_help") }}
                       </n-button>
                     </template>
@@ -492,10 +510,19 @@ async function submit() {
           </n-alert>
         </n-space>
       </n-form-item>
+      <n-form-item v-if="form.scan_enabled && intensityMatters" :label="t('subnets.scan_intensity')">
+        <n-space vertical :size="6" style="width:100%">
+          <n-select v-model:value="form.scan_intensity" :options="scanIntensityOpts" data-testid="subnet-scan-intensity" />
+          <n-alert :show-icon="false" :bordered="false" type="info" data-testid="subnet-scan-intensity-hint">
+            {{ t(`subnets.scan_intensity_${form.scan_intensity}_hint`) }}
+          </n-alert>
+        </n-space>
+      </n-form-item>
       <n-form-item :label="t('subnets.threshold_pct')">
         <n-input-number v-model:value="form.threshold_pct" :min="0" :max="100" clearable
                         :placeholder="t('subnets.threshold_ph')" />
       </n-form-item>
+      <CustomFieldInputs ref="cfRef" object-type="subnet" :initial="props.editing?.custom_fields ?? null" />
     </n-form>
     <n-space justify="end">
       <n-button @click="showModel = false">

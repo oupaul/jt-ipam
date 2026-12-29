@@ -2,9 +2,9 @@
 
 > 繁體中文版：[INSTALL_zh-TW.md](INSTALL_zh-TW.md) · 日本語：[INSTALL_ja.md](INSTALL_ja.md)
 
-For **Proxmox LXC, bare metal, and VMs** on Debian 12 / 13 or Ubuntu 22.04 / 24.04 / 26.04, x86_64 (see
-[Supported distributions](#supported-distributions)). The **primary, recommended** install
-uses **systemd + apt** directly (no Docker). A Docker Compose path exists but is **optional / secondary, not
+For **Proxmox LXC, bare metal, and VMs** on Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04 or RHEL / Rocky Linux /
+AlmaLinux 9 and 10, x86_64 (see [Supported distributions](#supported-distributions)). The **primary, recommended**
+install uses **systemd + apt** (or **dnf** on the RHEL family) directly (no Docker). A Docker Compose path exists but is **optional / secondary, not
 the preferred mode**; see [§2.7](#27-optional-docker-compose-not-the-preferred-mode).
 
 > Security is a day-one requirement: HTTPS is enforced in all environments; the cert can be
@@ -17,18 +17,20 @@ the preferred mode**; see [§2.7](#27-optional-docker-compose-not-the-preferred-
 
 | Item | Minimum | Recommended | Notes |
 |---|---|---|---|
-| OS | Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04 (x86_64) | **Ubuntu 24.04 LTS** | only these (see below); 24.04 ships Python 3.12 + PG 16, saving effort |
+| OS | Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04, RHEL / Rocky Linux / AlmaLinux 9 and 10 (x86_64) | **Ubuntu 24.04 LTS** | only these (see below); 24.04 ships Python 3.12 + PG 16, saving effort |
 | CPU | 2 vCPU | 4 vCPU | upgrades build the frontend (about a minute); RDP consoles (guacd) and the local scan agent (nmap) use CPU. Embeddings run on the LLM server, not here |
 | RAM | 4 GB | 8 GB | about 1.8 GB in use with 4 workers; the frontend build during an upgrade peaks at about 1.6 GB. With 4 GB or 2 cores the backend runs 2 workers and is paused during the build if memory is short (2 GB of swap avoids that). Each RDP console takes a few hundred MB. An LLM server on the same machine needs 8 GB+ on top |
 | Disk | 20 GB | 50 GB | the install takes about 2 GB (Python packages, node_modules, caches) plus the OS; the database, audit log, IP history and backups grow with the network; journald caps its logs |
-| Python | 3.11 | 3.12 | 24.04 defaults to 3.12 |
-| PostgreSQL | 16 + pgvector | None | 22.04 needs the PGDG repo (the script adds it automatically) |
-| Redis | 7 | None | 24.04 defaults to 7.0.15 |
-| Node | 22 LTS | None | only for building the frontend; `jt-ipam.sh` installs NodeSource 22 on install (only Ubuntu 26.04 ships 22 itself) and moves an older Node to 22 on upgrade |
+| Python | 3.11 | 3.12 | 24.04 defaults to 3.12; the RHEL family uses `python3.12` (EL9) or the system `python3` (EL10) |
+| PostgreSQL | 16 + pgvector | None | 22.04 needs the PGDG repo (the script adds it automatically); the RHEL family uses its own 16 (the `postgresql:16` module stream on EL9) and pgvector from AppStream |
+| Redis | 7 | None | 24.04 defaults to 7.0.15; the RHEL family uses Valkey 8 (Redis-compatible; RHEL 10 ships no Redis) |
+| Node | 22 LTS | None | only for building the frontend; `jt-ipam.sh` installs NodeSource 22 on install (only Ubuntu 26.04 ships 22 itself) and moves an older Node to 22 on upgrade. The RHEL family uses its own Node 22 (the `nodejs:22` module stream on EL9) |
 | guacd | jt-ipam build for this OS | None | **Required**: the RDP / VNC console engine. `jt-ipam.sh` installs it (see [guacd](#guacd-console-engine-default-for-rdp--vnc)); aardwolf, the old engine, is optional |
 | Recog | latest release | None | **Optional**: fingerprint database the IP probe uses to recognise devices and OS versions; downloaded by `jt-ipam.sh`, checked weekly (see [Recog](#recog-fingerprint-database-optional)) |
-| CJK font | `fonts-noto-cjk` | None | **Needed for PDF reports**: the Chinese / Japanese font the backend embeds into PDF exports (about 60 MB download). `jt-ipam.sh` installs it on install and upgrade; if apt cannot reach a mirror the upgrade only warns, PDF export then says the font is missing (DOCX / ODT still work). Fix later with `sudo apt install fonts-noto-cjk` |
-| SNMP client tools | `snmp` (net-snmp) | None | **Optional**: `snmpget` / `snmpbulkwalk` for SNMP collection by the local scan agent (collector "server"). `jt-ipam.sh` installs it on install and upgrade (the upgrade only warns if it cannot); remote scan agents get it from their installer (`snmp` on apt, `net-snmp-utils` on dnf, `net-snmp-tools` on apk). Without it that agent simply has no SNMP capability |
+| Device model library | bundled, updated weekly | None | **Optional**: U heights, ports, power supplies and other specifications of devices (public data from the NetBox community; see [Device model library](#device-model-library-optional)) |
+| Sunshine gateway | moonlight-web-stream 3.1.0 | None | **Optional**: use a PC running Sunshine in the browser, gamepads included; downloaded and checked by `jt-ipam.sh`, off by default (see the Sunshine section below) |
+| CJK font | `fonts-noto-cjk` (RHEL family: `google-noto-sans-cjk-ttc-fonts` / `google-noto-sans-cjk-fonts`) | None | **Needed for PDF reports**: the Chinese / Japanese font the backend embeds into PDF exports (about 60 MB download). `jt-ipam.sh` installs it on install and upgrade; if apt cannot reach a mirror the upgrade only warns, PDF export then says the font is missing (DOCX / ODT still work). Fix later with `sudo apt install fonts-noto-cjk` |
+| SNMP client tools | `snmp` (net-snmp; RHEL family: `net-snmp-utils`) | None | **Optional**: `snmpget` / `snmpbulkwalk` for SNMP collection by the local scan agent (collector "server"). `jt-ipam.sh` installs it on install and upgrade (the upgrade only warns if it cannot); remote scan agents get it from their installer (`snmp` on apt, `net-snmp-utils` on dnf, `net-snmp-tools` on apk). Without it that agent simply has no SNMP capability |
 
 ### Supported distributions
 
@@ -36,20 +38,42 @@ the preferred mode**; see [§2.7](#27-optional-docker-compose-not-the-preferred-
 |---|---|---|
 | Debian | 12 (bookworm), 13 (trixie) | x86_64 (amd64) |
 | Ubuntu | 22.04 LTS, 24.04 LTS, 26.04 LTS | x86_64 (amd64) |
+| RHEL, Rocky Linux, AlmaLinux | 9, 10 | x86_64 (amd64) |
 
 Why exactly these: guacd, the engine behind the RDP and VNC consoles, is a **required component**, and no
 distribution ships a usable one (Debian dropped it; Ubuntu only has 1.3.0 with known remote-code-execution
-bugs). jt-ipam builds guacd for each version above; `install` stops on anything else, and `upgrade` warns.
-The installer picks the build from `/etc/os-release` (`ID` + `VERSION_ID`), so:
+bugs; the RHEL family has none). jt-ipam builds guacd for each version above; `install` stops on anything
+else, and `upgrade` warns. The installer picks the build from `/etc/os-release`: `ID` + `VERSION_ID` on
+Debian / Ubuntu, the major version on the RHEL family (`el9`, `el10`: RHEL, Rocky Linux and AlmaLinux of the
+same major version are binary compatible and share one build). So:
 
 - **Proxmox LXC templates, VMs and bare metal** of the versions above all work, including a Proxmox VE host
   itself (it is Debian).
-- **Derivatives** (Linux Mint, Pop!_OS, Zorin, …), **other versions** (e.g. Debian 11, Ubuntu 20.04 or a
-  non-LTS release without a build) and **ARM** (Raspberry Pi, Ampere) are not supported.
+- **Derivatives** (Linux Mint, Pop!_OS, Zorin, …), **other versions** (e.g. Debian 11, Ubuntu 20.04, RHEL 8,
+  or a non-LTS release without a build), **Fedora** and **ARM** (Raspberry Pi, Ampere) are not supported.
+  Oracle Linux and CentOS Stream 9 / 10 get the RHEL build but are not tested by us.
 - **New OS releases** are checked every release (`scripts/guacd/check-new-os.sh`) and added once built and
   verified. Do not upgrade a jt-ipam host to a new OS release until it appears in this table.
 - Advanced: a build for another Debian / Ubuntu version can be made with `scripts/guacd/build.sh` (Docker)
   and installed with `jt-ipam.sh install --guacd-tarball <file>`; it is not tested by us.
+
+### RHEL / Rocky Linux / AlmaLinux
+
+Install and upgrade are the same commands (`jt-ipam.sh install`, `jt-ipam.sh upgrade`). What the script does
+differently on the RHEL family:
+
+| What | Debian / Ubuntu | RHEL family (EL9, EL10) |
+|---|---|---|
+| Packages | apt | dnf; **EPEL** is enabled (`epel-release`) because guacd needs `libvncserver` and `libssh2` from it. CRB is not needed |
+| PostgreSQL | `postgresql-N` + `postgresql-N-pgvector` | `postgresql-server` 16 (EL9: the `postgresql:16` module stream) + `pgvector`; the cluster is initialised with `postgresql-setup --initdb`, and the two `ident` lines for 127.0.0.1 / ::1 in `pg_hba.conf` become `scram-sha-256` (a copy is kept as `pg_hba.conf.pre-jt-ipam`) |
+| Redis | `redis-server` | `valkey` (Redis-compatible; `/etc/valkey/valkey.conf`, `valkey.service`) |
+| nginx layout | `sites-available` / `sites-enabled` | the same directories are created and included from `/etc/nginx/conf.d/jt-ipam-sites.conf`, so the site file is at the same path everywhere |
+| SELinux | none | enforcing is kept on. The script sets `httpd_can_network_connect` (nginx proxies to the backend), labels `/opt/jt-ipam/frontend/dist` as `httpd_sys_content_t` (again after every frontend build) and adds port 8088 to `http_port_t` (Graylog DSV over plain HTTP). `jt-ipam.sh doctor` checks the first two |
+| Firewall | none by default | if firewalld is running, HTTPS and HTTP are allowed (`--tls-mode nginx`), or the backend port (direct modes). Port 8088 stays closed: open it yourself if you use Graylog DSV over plain HTTP |
+| FreeRDP console engine | optional (`--with-freerdp`) | **not available** (it needs ffmpeg, which these systems do not ship); RDP uses guacd, the default engine |
+
+RHEL itself needs an active subscription (BaseOS / AppStream). RHEL 10, Rocky Linux 10 and AlmaLinux 10 need
+an x86-64-v3 CPU (AlmaLinux also publishes an x86-64-v2 edition for older CPUs; jt-ipam's EL10 guacd runs on both).
 
 **Virtualization note**: on Proxmox VM / LXC, load avg may spike for 1-2 minutes right after boot/reboot (other VMs on the hypervisor contending for CPU; see `%steal` in `mpstat`); this isn't the VM itself being busy, you can just run the install.
 
@@ -67,13 +91,20 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get -y -qq upgrade
 sudo systemctl reboot
 ```
 
+RHEL / Rocky Linux / AlmaLinux:
+
+```bash
+sudo dnf -y upgrade
+sudo systemctl reboot
+```
+
 ### 2.2 One-shot install
 
 Fastest: one-shot bootstrap (auto-clones to /opt/jt-ipam, then runs the unified deploy script; install flags can be passed through):
 
 ```bash
 # prerequisite: a minimal system may not ship curl (the one-liner needs it)
-sudo apt-get update && sudo apt-get install -y curl
+sudo apt-get update && sudo apt-get install -y curl      # RHEL family: curl is already there
 curl -fsSL https://raw.githubusercontent.com/jasoncheng7115/jt-ipam/main/scripts/bootstrap.sh \
   | sudo bash -s -- --tls-mode nginx --public-fqdn ipam.example.com
 ```
@@ -374,6 +405,13 @@ cd jt-ipam/deploy/docker
 To upgrade an air-gapped host, re-export on the online host after `git pull`, copy the newer archive over,
 and run `./offline-import.sh <newer-archive>` again (`.env` stays put).
 
+**Air-gapped RHEL / Rocky Linux / AlmaLinux host**: the same images work. If the host has no Docker, add
+`--rhel 9` (or `--rhel 10`) to `offline-export.sh`: it also writes `jt-ipam-docker-rpms-el9.tar.gz` with the
+Docker CE packages (signature-checked) and an `INSTALL.txt` (`rpm --import docker.gpg && dnf install ./*.rpm`;
+dependencies such as container-selinux come from the OS media or local repo). Podman works too when a compose
+provider is installed. SELinux stays enforcing (the certificate folder is mounted with `:z`); open HTTPS / HTTP
+in firewalld yourself. Details: [`deploy/docker/README.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README.md#rhel--rocky-linux--almalinux-hosts).
+
 > Not bundled in the Compose setup: the plaintext Graylog DSV port 8088, and the GeoIP / OUI scheduled
 > refreshes. See [`deploy/docker/README.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README.md)
 > for full details.
@@ -493,6 +531,29 @@ still works; it just identifies less.
   [releases page](https://github.com/rapid7/recog/releases), then
   `sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --recog-zip <file>` (or `install --recog-zip <file>`).
 
+### Device model library (optional)
+
+Heights, ports and power supplies of devices come from the
+[NetBox community's device type library](https://github.com/netbox-community/devicetype-library) (CC0, public domain), used on the Devices → Models page.
+Common models it does not have are added by the [jt-ipam project](https://github.com/jasoncheng7115/jt-ipam). Both sources are on GitHub and each is updated by the weekly
+check; when one cannot be reached, the other is still updated.
+
+- All realistic and line drawings are original work of the jt-ipam project, made from public product specifications. They are illustrations, not manufacturer images, and contain no vendor logos. Product names and trademarks belong to their owners and are used only to identify the models.
+- Every update is checked automatically; nobody has to confirm it. When the height, number of ports, power supplies, outlets, weight or wattage becomes implausible, or a specification verified by jt-ipam would be undone, the installed data is kept and the model is listed at the top of the Models page.
+- The models and corrections added by jt-ipam are released under CC0 as well and can be used freely.
+- `jt-ipam.sh install` and `upgrade` import a bundled copy; no Internet access is needed.
+- `jt-ipam-device-library-refresh.timer` checks every Tuesday and downloads only the models that changed (outbound HTTPS
+  to `api.github.com` and `raw.githubusercontent.com`). GitHub allows 60 anonymous requests an hour per public address;
+  when the limit is reached the timer tries again an hour later. The Models page can turn automatic updates off or update
+  now, and the system diagnosis warns when the library is missing or has not been updated for too long.
+- Offline hosts: export from another jt-ipam that has Internet access, copy the file over and import it. A file from an
+  older version can be imported by a newer one, but not the other way round: upgrade the offline host first.
+
+```bash
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library export /tmp/device-library.json.gz'
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library update --file /tmp/device-library.json.gz'
+```
+
 ### External DNS resolution (optional)
 
 The FQDN tab of **Exposed services** can show what each name resolves to on the internet. Set it up under
@@ -610,7 +671,7 @@ curl -X POST https://ipam.example.com/api/v1/audit/verify \
 
 ## 6. Upgrade
 
-One-shot upgrade via the unified script (git pull → backup → pip → alembic → build → restart):
+One-shot upgrade via the unified script (git pull → backup → pip → stop writes → baseline inventory → alembic → per-record check → build → restart):
 
 ```bash
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
@@ -624,10 +685,14 @@ cd /opt/jt-ipam
 git pull
 sudo systemctl stop jt-ipam-backend
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/pip install -e backend
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify snapshot --out /var/lib/jt-ipam/upgrade-checks/manual/before.json'
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/alembic -c backend/alembic.ini upgrade head
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify compare --before /var/lib/jt-ipam/upgrade-checks/manual/before.json --report /var/lib/jt-ipam/upgrade-checks/manual/report.json'
 cd frontend && sudo -u jtipam pnpm install --frozen-lockfile && sudo -u jtipam pnpm run build
 sudo systemctl start jt-ipam-backend
 ```
+
+**Data check.** An in-place upgrade must not lose existing data. Before the migration the script stops writes (the backend and the jt-ipam timers) and records every location, rack, device placement, power and cabling record, the device–IP links and the permissions; after the migration it compares them **record by record and field by field** (not just counts; floor-plan files by checksum). Data problems that already existed are reported separately; only new ones fail. If anything is missing or changed the script stops, prints how to restore the backup it took, and **leaves the backend and timers stopped** so nothing writes on top of a damaged database. The inventory and the report (`/var/lib/jt-ipam/upgrade-checks/<time>/`) contain site data and are readable by the service account only (0600).
 
 ---
 
@@ -765,6 +830,9 @@ sudo systemctl restart jt-ipam-backend
 **Q: the installer warns `nginx: ssl_stapling ignored, issuer certificate not found`?**
 A: self-signed certs have no issuer chain so OCSP stapling can't be used, which is harmless. It disappears once you switch to a real cert or Let's Encrypt.
 
+**Q: `nginx -t` warns `the "listen ... http2" directive is deprecated`?**
+A: Harmless: the configuration is valid as long as the output ends with `test is successful`. Since nginx 1.25.1 HTTP/2 is set with a separate line, `http2 on;`, which older nginx (Debian 12, Ubuntu 24.04) does not know. Install and upgrade pick the form that fits the installed nginx.
+
 **Q: integration tests need `JTIPAM_TEST_DATABASE_URL`; does production too?**
 A: No. Production only needs `POSTGRES_*` in `backend.env`. `JTIPAM_TEST_DATABASE_URL` is just a separate DB for pytest (to avoid polluting prod data).
 
@@ -772,7 +840,7 @@ A: No. Production only needs `POSTGRES_*` in `backend.env`. `JTIPAM_TEST_DATABAS
 A: Known issue (before 0.3.1): apt enables nginx's `default` site, which grabs IP-only access. 0.3.1+ `install-debian.sh` will: (1) auto `rm /etc/nginx/sites-enabled/default`, (2) add `listen ... default_server` to the jt-ipam site, so IP / FQDN / any hostname goes to jt-ipam. On an old machine, do it manually:
 ```bash
 sudo rm /etc/nginx/sites-enabled/default
-sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|' /etc/nginx/sites-available/jt-ipam
+sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|; s|listen 443 ssl;|listen 443 ssl default_server;|' /etc/nginx/sites-available/jt-ipam
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -890,3 +958,194 @@ sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --guacd-tarball ./jt-ipam-guacd-...
 Licensing: guacd is Apache-2.0, and each package includes its LICENSE, NOTICE and a SOURCE file
 naming the exact source and build scripts. These builds are made by jt-ipam; they are not
 official Apache releases.
+
+## Relay nodes (optional)
+
+The pictures of RDP, VNC and Sunshine remote desktops pass through the jt-ipam server by default. When there are many
+connections, when the server is busy, or when a site is far from jt-ipam, install a **relay node** on another host and
+browsers connect to that node directly. Without a node there is nothing to configure and nothing changes.
+
+- Accounts, permissions, auditing and settings stay with jt-ipam. A node exchanges a one-time ticket for what that one connection needs, and stores no passwords.
+- SSH, SFTP, BMC and the other consoles, and connections through a jump host or a scan agent, do not use relay nodes.
+- Pairing with Sunshine, checking its state and ending applications are still done by the jt-ipam server, so **both the jt-ipam server and the node must reach that PC**.
+
+### What you need
+
+| Item | Notes |
+|---|---|
+| A Linux host | Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04, RHEL / Rocky / AlmaLinux 9 or 10, with systemd. **Not the jt-ipam server itself** |
+| A name | One the users' browsers can resolve, for example `relay1.example.com` |
+| A certificate | Covers that name and is trusted by the browsers. Use one from **Admin → Certificates**, or files on the node. With the first, the node picks up renewals by itself |
+
+| Direction | Port |
+|---|---|
+| Browser → node | The node's HTTPS port (443, or the port in the address) |
+| Node → jt-ipam | jt-ipam's HTTPS port |
+| Node → target computers | RDP 3389, VNC 5900 and up; for Sunshine see "[Network](#network)" below |
+
+jt-ipam never connects to the node.
+
+### Install and enable
+
+1. In Admin → Relay nodes choose "Add", enter the address browsers will use (for example `https://relay1.example.com`) and select a certificate.
+2. After saving, the install command appears. Run it as root on the node. The registration code is valid for 30 minutes and works once.
+3. Back in the list choose "Check", then "Test from this browser".
+4. When everything passes choose "Enable". New connections then go through the node, and the toolbar of the connection says "Via relay node".
+
+You can install several nodes. Nodes limited to sections or subnets come first, then the priority counts, then the least busy node.
+On the same page you decide what happens when no responsible node is available: the jt-ipam server takes over (default), or the connection is refused.
+
+### Settings on the node
+
+They are in `/etc/jt-ipam-relay.env`; run `sudo systemctl restart jt-ipam-relay-node` after a change:
+
+| Setting | Notes |
+|---|---|
+| `JT_IPAM_RELAY_LISTEN` | Address and port to listen on, `:443` by default (or the port in the address) |
+| `JT_IPAM_RELAY_ALLOW` | The only networks this node may connect to, separated by commas; empty means whatever jt-ipam asks for. jt-ipam cannot change this |
+| `JT_IPAM_RELAY_CERT`, `JT_IPAM_RELAY_CERT_KEY` | Paths, when you use certificate files on the host. Changed files are picked up within 5 minutes without a restart |
+
+```bash
+sudo /opt/jt-ipam-relay/setup.sh update       # update now (it checks every 5 minutes and waits for open connections)
+sudo /opt/jt-ipam-relay/setup.sh uninstall    # remove; delete the node in the web UI as well
+journalctl -u jt-ipam-relay-node -n 50 --no-pager
+```
+
+After jt-ipam is upgraded the nodes follow by themselves. They only install releases signed by jt-ipam and never go back to an older one.
+While someone is connected an update waits, for 24 hours at most. If guacd or the Sunshine gateway could not be downloaded, the node tries again every hour.
+
+> **Protect a node like the jt-ipam server itself.** During a connection the node uses its account and password, or the Sunshine pairing of that PC.
+> If you suspect that a node was compromised, delete it, change the passwords that were used through it, and pair the Sunshine PCs again.
+> The connections that went through the node are listed under **Admin → Audit Log**.
+On hosts without internet access, replace the final `bash` of the install command with
+`bash -s -- --guacd-tarball <file> --sunshine-tarball <file>`; the files are the same as for an offline jt-ipam server.
+
+### nginx on the jt-ipam server
+
+A browser only connects to places the page's security policy (CSP) allows, so the jt-ipam backend sends the connection
+pages itself and lists the enabled nodes. `jt-ipam.sh upgrade` adds a block marked `jt-ipam-console-pages` to the nginx site.
+
+**If your own reverse proxy sits in front of jt-ipam**, add the same block there (look for `jt-ipam-console-pages` in
+[`deploy/nginx/jt-ipam-external-proxy.conf`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/nginx/jt-ipam-external-proxy.conf)),
+and do not replace `Content-Security-Policy` for `/rdp/`, `/vnc/`, `/sunshine/` and `/relay-check/`.
+Without it, "Test from this browser" tells you that this is the reason. Sites without relay nodes are not affected.
+
+## Sunshine remote desktop (optional, Beta)
+
+Do 3D drawing, play games or work on a PC's desktop in a browser: gamepads (up to 4, with vibration), a game mouse mode and
+up to 120 fps. Nothing is installed on the user's computer; the PC runs [Sunshine](https://github.com/LizardByte/Sunshine). Off by default.
+
+The picture travels browser → jt-ipam (HTTPS) → the Sunshine gateway on the same host → PC, so the browser never connects to
+the PC. The gateway is the official release of [moonlight-web-stream](https://github.com/MrCreativ3001/moonlight-web-stream).
+`install` and `upgrade` download it, check it against `scripts/sunshine-gateway/SHA256SUMS` and install it. When that
+fails you only get a warning; everything else works.
+
+### Getting started
+
+1. Install Sunshine on the PC and make sure it starts by itself after boot or sign-in. For a Linux PC, read "[Linux PCs](#linux-pcs)" below first.
+2. Turn on "Admin → System Settings → Sunshine remote desktop". The gateway must show "Running".
+3. Edit the IP of the PC, turn on "Enable Sunshine remote desktop", open "Sunshine settings", then choose "Pair". A 4-digit PIN appears.
+4. On the PC open the Sunshine admin page (`https://localhost:47990`), go to the PIN page, enter the PIN and use `jt-ipam` as the device name.
+5. Back in the settings, choose the applications that may be opened, add the people who may connect, and save.
+6. The people on the list can start from the IP detail page or from the Connections page.
+
+### Linux PCs
+
+A Linux desktop first asks the person at the PC whether the screen may be shared; nobody can connect until somebody chooses "Allow".
+In the "Sunshine settings" window open "Linux PC: automatic setup", copy the command and run it once on that PC
+**with the account that is signed in to the desktop** (no sudo; it is safe to run again):
+
+```
+curl -fsSL https://ipam.example.com/api/v1/sunshine/pc-setup.sh | bash
+```
+
+| What it does | Why |
+|---|---|
+| KDE Plasma no longer asks before Sunshine shares the screen | Adds Sunshine to KDE's list of allowed programs (`kde-authorized`), the one KDE's own remote desktop server uses |
+| `capture = kwin` becomes `capture = portal` | From Plasma 6.8 on, the Flatpak version of Sunshine can no longer use `kwin`. Changed only for the Flatpak version and only when it is set to `kwin` |
+| Adds the watch service `jt-ipam-sunshine-watch` | Sunshine before 2026.1106 can miss the answer from the desktop and then waits forever ([fixed upstream](https://github.com/LizardByte/Sunshine/pull/6044)). Sunshine is restarted after hanging for about 15 seconds. Fixed versions are never restarted |
+| The same service gives the sound back to the PC after a connection | During a connection Sunshine sends the sound to a device of its own. When the screen was off as the connection began, or Sunshine was restarted, it does not switch back and the PC stays silent. The service switches back when nobody is connected; during a connection it changes nothing |
+| Starts Sunshine with the desktop, restarts it and tests the port | Without anything to change it does not restart Sunshine, so nobody using it is interrupted |
+
+- Afterwards Sunshine **no longer asks the person at the PC** before it shows the screen or uses the keyboard and mouse. Connecting still needs pairing and a place on the list in jt-ipam.
+- Sunshine runs only while somebody is signed in to the desktop. To connect after the PC restarts, set up automatic sign-in on the PC.
+- GNOME has no such list. Somebody has to allow it at the screen the first time and let it remember the choice; it may ask again after an update.
+- To look without changing anything, add ` -s -- --check` to the command. To undo, add ` -s -- --undo`.
+- The script installs no packages, does not change the firewall and does not touch passwords or pairings. Log of the watch service: `journalctl --user -u jt-ipam-sunshine-watch`.
+
+### Network
+
+The jt-ipam host must reach these ports on the PC (they all move together when the base port 47989 is changed). The direction is always jt-ipam host to PC:
+
+| Port | Used for |
+|---|---|
+| TCP 47984 | control after pairing (base port - 5) |
+| TCP 47989 | base port |
+| TCP 48010 | setting up the stream (base port + 21) |
+| UDP 47998 | picture (base port + 9) |
+| UDP 47999 | keyboard, mouse and gamepads (base port + 10) |
+| UDP 48000 | sound (base port + 11) |
+
+- The user's computer only needs HTTPS to jt-ipam. **No port to the PC has to be open for it.**
+- jt-ipam does not use the Sunshine admin page (TCP 47990); keep it reachable from the PC itself only.
+- Jump hosts and scan agent relays are not supported yet: the jt-ipam host must reach the PC directly.
+- When another reverse proxy sits in front of jt-ipam, it has to allow WebSocket and must not buffer.
+
+### Permissions
+
+- **Connecting is a separate permission**: only the users and groups listed in the Sunshine settings of that IP may connect, and
+  administrators have to be listed too. Being able to see the IP, or to use RDP or VNC, does not grant it. People on the
+  list also need read access to the subnet, otherwise they cannot find the IP.
+- Settings and pairing: administrators, or people with admin access to that subnet.
+- Only one person at a time per PC. The site-wide number of connections, the idle time, the maximum length and the highest frame rate (30 by default) are in the system settings; each PC can be set lower.
+- Start, end, failures, pairing and settings changes are audited. Keystrokes and pictures are never recorded.
+
+### Disconnecting and ending
+
+- **Leave for now** (closing the tab does the same): the program on the PC is kept for the time set for that application (30 minutes by default) and can be picked up again; after that jt-ipam ends it.
+- **End and close program**: ends the Sunshine session and the program it opened, and restores display settings changed on the PC (a virtual monitor, for example). The PC is not shut down and nobody is signed out.
+- For applications that must be restored every time, such as a virtual monitor, set "After disconnecting" to "End soon (for virtual monitors)".
+
+### When the picture is not smooth: see which part is slow
+
+While connected, click the fps figure in the toolbar to open "Which part is slow":
+
+- The top line says where it is slow (the PC, the network from the PC to the server, the jt-ipam server, the network from the server to this computer, decoding, display or the browser) and what to do about it.
+- The timeline shows the time spent in each part over the last 30 or 120 seconds. Click a bar for the figures at that moment.
+- The figures are how much longer it took than at the smoothest recent moment, not the total time from a key press to the picture changing.
+- Everything is worked out in the browser and nothing extra is stored.
+
+### Host resources
+
+Measured with one PC on 2026-12-23: a 1440p, 60 fps, 23 Mbit/s H.264 connection used about 0.2 CPU core for the gateway and about 0.1 for the relay in jt-ipam.
+With nobody connected the gateway uses about 4 MB of memory. The stream enters and leaves the jt-ipam host once each, so count twice the bitrate per person.
+Video is not transcoded; the PC's graphics card does the encoding.
+
+### Gamepads
+
+- After connecting a gamepad press any button on it, because browsers only report a gamepad after that.
+- A Windows PC needs ViGEmBus (the Sunshine installer and admin page say so).
+- On a Linux PC the account running Sunshine must be able to write to `/dev/uinput`; some gamepad types also use `/dev/uhid`.
+
+### Limits to know
+
+- When somebody already uses the PC with a native Moonlight client, jt-ipam shows it as busy and does not take over. A native
+  client that joins after jt-ipam started cannot be told apart: it ends together with the session when the time is up or "End and close program" is chosen.
+- Signing out of jt-ipam disconnects a running connection. A program that was already kept after a disconnect still ends at its original time.
+- Pairing data is stored **encrypted** in the jt-ipam database and handed to the gateway only when it is used (on a memory file system, removed afterwards). It is part of the daily backup and of the system export, so moving to another host does not need pairing again.
+  Upgrading from 1.0.32 moves the pairings out of the gateway's old file automatically; that file (not encrypted) is then deleted.
+- After unpairing in jt-ipam, Sunshine on the PC still lists `jt-ipam`; remove it on the Sunshine admin page if you want.
+- No microphone, HDR or two-way clipboard (text can be sent to the PC).
+
+### Offline hosts and checks
+
+```
+sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --sunshine-tarball ./moonlight-web-x86_64-unknown-linux-musl.tar.gz
+sudo /opt/jt-ipam/scripts/jt-ipam.sh doctor                     # shows the state of the gateway
+journalctl -u jt-ipam-sunshine-gateway -n 50 --no-pager
+```
+
+- Get the file from the [moonlight-web-stream releases](https://github.com/MrCreativ3001/moonlight-web-stream/releases); the version must be the one in `scripts/sunshine-gateway/source.env`.
+- It runs as the `jt-ipam-sunshine-gateway` systemd service, **bound to 127.0.0.1:18111 only**. Never open it on another interface.
+
+Licensing: moonlight-web-stream is GPL-3.0-or-later. It runs unmodified as a separate program and its source is on the project page above. jt-ipam does not distribute its files; your host downloads them from the official release.

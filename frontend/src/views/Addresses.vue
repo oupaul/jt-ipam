@@ -15,18 +15,19 @@ import {
   NPopconfirm,
   NTooltip,
   NProgress,
+  NAlert,
   useMessage,
   type DataTableColumns,
   type SelectOption,
   type DataTableRowKey,
 } from "naive-ui";
-import { listAddresses, bulkDeleteAddresses } from "@/api/addresses";
+import { listAddresses, bulkDeleteAddresses, getUnmanagedSummary, type UnmanagedSummary } from "@/api/addresses";
 import { listSubnets, getSubnetUsage } from "@/api/subnets";
 import type { SubnetUsage } from "@/types";
 import { listSections } from "@/api/sections";
 import { useCustomers } from "@/composables/useCustomers";
 import type { IPAddress, Subnet } from "@/types";
-import { AddressesIcon, RefreshIcon, DeleteIcon, DevicesIcon, CancelIcon } from "@/icons";
+import { AddressesIcon, RefreshIcon, DeleteIcon, DevicesIcon, CancelIcon, ScanAgentsIcon, SubnetsIcon } from "@/icons";
 import { useAuthStore } from "@/stores/auth";
 import { useBulkCreateDevices } from "@/composables/useBulkCreateDevices";
 import IPAddressEditModal from "@/components/IPAddressEditModal.vue";
@@ -39,6 +40,7 @@ import OsIcon from "@/components/OsIcon.vue";
 import { renderDeviceKind } from "@/utils/deviceKindCell";
 import { useScanProbes, osDisplayLabel } from "@/api/scanProbes";
 import { useColumnPrefs } from "@/composables/useColumnPrefs";
+import { useCustomFieldColumns } from "@/composables/useCustomFieldColumns";
 import { computed } from "vue";
 import { renderMacWithVendor } from "@/utils/macVendor";
 import { listDhcpRanges } from "@/api/integrations";
@@ -65,6 +67,11 @@ const sectionId = ref<string | null>(
 const customerId = ref<string | null>(
   typeof route.query.customer_id === "string" ? route.query.customer_id : null,
 );
+// 上線狀態：儀表板的數字點進來帶 ?live=，跟這頁的燈號同一套規則
+const LIVE_KINDS = ["online", "stale", "offline", "unknown"] as const;
+type LiveKind = (typeof LIVE_KINDS)[number];
+const live = ref<LiveKind | null>(LIVE_KINDS.find((k) => k === route.query.live) ?? null);
+const liveOptions = computed(() => LIVE_KINDS.map((k) => ({ label: t(`dashboard.status_${k}`), value: k })));
 const subnets = ref<Subnet[]>([]);
 const subnetOptions = ref<SelectOption[]>([]);
 const subnetUsage = ref<SubnetUsage | null>(null);
@@ -187,6 +194,12 @@ watch(sectionId, (v) => {
   void refresh();
 });
 
+watch(live, (v) => {
+  router.replace({ query: { ...route.query, live: v || undefined } }).catch(() => {});
+  page.value = 1;
+  void refresh();
+});
+
 watch(customerId, (v) => {
   router.replace({ query: { ...route.query, customer_id: v || undefined } }).catch(() => {});
   page.value = 1;
@@ -287,7 +300,7 @@ const allColumns: DataTableColumns<IPAddress> = [
   },
   {
     title: () => t("cols.device"), key: "device", width: 150, ellipsis: { tooltip: true }, sorter: true,
-    render: (r) => renderDeviceLink(r, (id) => { void router.push({ name: "device-detail", params: { id } }); }),
+    render: (r) => renderDeviceLink(r, (id) => { void router.push({ name: "device-detail", params: { id } }); }, t),
   },
   {
     title: () => t("common.description"), key: "description", width: 200, ellipsis: { tooltip: true },
@@ -332,16 +345,18 @@ const allColumns: DataTableColumns<IPAddress> = [
 ];
 
 // 欄位顯示偏好 (per-user，後端 user_preferences.table_columns)
+// 自訂欄位也列進「欄位」選單（GitHub issue #62），預設不顯示；這張表是後端分頁排序，自訂欄位不給點欄排序
+const cf = useCustomFieldColumns("ip", { remoteSort: true });
 const { visibleKeys, setVisible, reset, order, setOrder, orderColumns } = useColumnPrefs(
   "addresses",
-  ["live", "ip", "hostname", "mac", "state", "owner", "switch_port", "note", "discovery_source", "os",
-   "device_kind", "dhcp", "mac_vendor", "device", "description", "last_seen", "stale_days"],
+  () => ["live", "ip", "hostname", "mac", "state", "owner", "switch_port", "note", "discovery_source", "os",
+   "device_kind", "dhcp", "mac_vendor", "device", "description", "last_seen", "stale_days", ...cf.keys.value],
   ["live", "ip", "hostname", "mac", "state", "discovery_source"],
 );
 
 // selection column 永遠顯示；其他依 visibleKeys，再照使用者拖拉的順序排
 const columns = computed<DataTableColumns<IPAddress>>(() => {
-  return orderColumns(allColumns.filter((c: any) => {
+  return orderColumns(cf.withColumns(allColumns as any[]).filter((c: any) => {
     if (c.type === "selection") return true;
     if (!c.key) return true;
     return visibleKeys.value.includes(String(c.key));
@@ -380,6 +395,7 @@ const columnPickerItems = computed(() => [
   { key: "stale_days", label: t("stale.col_stale") },
   { key: "note", label: t("cols.note") },
   { key: "discovery_source", label: t("cols.source") },
+  ...cf.pickerItems.value,
 ]);
 
 const sortField = ref<string | null>(null);
@@ -403,6 +419,7 @@ async function fetchAllForExport(): Promise<IPAddress[]> {
       subnetId: subnetId.value || undefined,
       sectionId: sectionId.value || undefined,
       customerId: customerId.value || undefined,
+      live: live.value || undefined,
       sort: sortField.value || undefined,
       order: sortDir.value,
       page: p,
@@ -424,6 +441,7 @@ async function refresh() {
       subnetId: subnetId.value || undefined,
       sectionId: sectionId.value || undefined,
       customerId: customerId.value || undefined,
+      live: live.value || undefined,
       sort: sortField.value || undefined,
       order: sortDir.value,
       page: page.value,
@@ -448,7 +466,20 @@ async function refresh() {
 let pendingOpenId: string | null =
   typeof route.query.open === "string" ? route.query.open : null;
 
+// 掃描代理看到、但沒有紀錄的位址（客戶 2026-11-11：新站台開了掃描，這頁卻是空的，不知道要去哪裡開）。
+// 預設不自動收錄是刻意的（未授權 IP 偵測），所以只提示、可以關掉；關掉存在這台瀏覽器
+const UM_HINT_KEY = "unmanaged_hint_dismissed";
+const umSummary = ref<UnmanagedSummary | null>(null);
+const umHintDismissed = ref(false);
+try { umHintDismissed.value = localStorage.getItem(UM_HINT_KEY) === "1"; } catch { /* 私密視窗 */ }
+const showUmHint = computed(() => !umHintDismissed.value && (umSummary.value?.count ?? 0) > 0);
+function dismissUmHint() {
+  umHintDismissed.value = true;
+  try { localStorage.setItem(UM_HINT_KEY, "1"); } catch { /* 私密視窗 */ }
+}
+
 onMounted(() => {
+  getUnmanagedSummary().then((s) => { umSummary.value = s; }).catch(() => { umSummary.value = null; });
   void loadDhcpRanges();
   void loadSubnets();
   void loadSections();
@@ -465,6 +496,23 @@ onMounted(() => {
         <span>{{ t("nav.addresses") }}</span>
       </n-space>
     </template>
+    <n-alert v-if="showUmHint && umSummary" type="info" :bordered="false" closable style="margin-bottom: 12px"
+             data-testid="unmanaged-hint" @close="dismissUmHint">
+      <div>{{ t("addresses.um_hint", { n: umSummary.count }) }}</div>
+      <div style="margin-top: 4px">{{ isAdmin ? t("addresses.um_hint_admin") : t("addresses.um_hint_user") }}</div>
+      <n-space size="small" style="margin-top: 8px" :wrap-item="false">
+        <n-button v-if="isAdmin" size="small" type="primary" ghost data-testid="unmanaged-hint-agents"
+                  @click="router.push({ name: 'scan_agents' })">
+          <template #icon><n-icon><ScanAgentsIcon /></n-icon></template>
+          {{ t("addresses.um_hint_go_agents") }}
+        </n-button>
+        <n-button v-for="sn in umSummary.subnets" :key="sn.subnet_id" size="small"
+                  @click="router.push({ name: 'subnet-detail', params: { id: sn.subnet_id } })">
+          <template #icon><n-icon><SubnetsIcon /></n-icon></template>
+          {{ t("addresses.um_hint_subnet", { cidr: sn.cidr, n: sn.count }) }}
+        </n-button>
+      </n-space>
+    </n-alert>
     <n-space style="margin-bottom: 12px" align="center">
       <n-button @click="refresh" :loading="loading">
         <template #icon><n-icon><RefreshIcon /></n-icon></template>
@@ -490,6 +538,14 @@ onMounted(() => {
         :placeholder="t('addresses.filter_customer_placeholder')"
         clearable filterable
         style="width: 200px"
+      />
+      <n-select
+        v-model:value="live"
+        :options="liveOptions"
+        :placeholder="t('addresses.filter_live_placeholder')"
+        clearable
+        style="width: 170px"
+        data-testid="addr-live-filter"
       />
       <n-input v-model:value="q" clearable
                :placeholder="t('addresses.search_placeholder')"

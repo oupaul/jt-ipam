@@ -2,8 +2,8 @@
 
 > English: [INSTALL.md](INSTALL.md) · 繁體中文版：[INSTALL_zh-TW.md](INSTALL_zh-TW.md)
 
-対象は **Proxmox LXC、ベアメタル、仮想マシン**で、OS は Debian 12/13 または Ubuntu 22.04/24.04/26.04（x86_64、[対応ディストリビューション](#対応ディストリビューション)を参照）です。
-**主たる推奨の導入方法**は、**systemd + apt** を直接使う方式です（Docker は使いません）。
+対象は **Proxmox LXC、ベアメタル、仮想マシン**で、OS は Debian 12/13、Ubuntu 22.04/24.04/26.04 または RHEL / Rocky Linux / AlmaLinux 9、10（x86_64、[対応ディストリビューション](#対応ディストリビューション)を参照）です。
+**主たる推奨の導入方法**は、**systemd + apt**（RHEL 系は **dnf**）を直接使う方式です（Docker は使いません）。
 Docker Compose の経路もありますが、**任意かつ副次的で、優先される方式ではありません**。
 [§2.8](#28-任意docker-composeこれは優先される方式ではありません) を参照してください。
 
@@ -19,18 +19,20 @@ Docker Compose の経路もありますが、**任意かつ副次的で、優先
 
 | 項目 | 最低 | 推奨 | 備考 |
 |---|---|---|---|
-| OS | Debian 12/13、Ubuntu 22.04/24.04/26.04（x86_64） | **Ubuntu 24.04 LTS** | 対応はこれらのみ（下記参照）。24.04 は Python 3.12 + PG 16 を同梱しており手間が省けます |
+| OS | Debian 12/13、Ubuntu 22.04/24.04/26.04、RHEL / Rocky Linux / AlmaLinux 9、10（x86_64） | **Ubuntu 24.04 LTS** | 対応はこれらのみ（下記参照）。24.04 は Python 3.12 + PG 16 を同梱しており手間が省けます |
 | CPU | 2 vCPU | 4 vCPU | アップグレード時にフロントエンドをビルドします（約 1 分）。RDP コンソール（guacd）とローカルのスキャンエージェント（nmap）が CPU を使います。埋め込みは LLM サーバー側で計算され、このマシンではありません |
 | メモリ | 4 GB | 8 GB | ワーカー 4 つで通常約 1.8 GB を使用し、アップグレード時のフロントエンドのビルドは最大約 1.6 GB。4 GB または 2 コアのマシンではワーカーは 2 つになり、メモリが足りなければビルド中はバックエンドを一時停止します（2 GB のスワップがあれば停止しません）。RDP コンソールは 1 セッションあたり数百 MB。LLM サーバーを同居させるならさらに 8 GB 以上 |
 | ディスク | 20 GB | 50 GB | インストール自体は約 2 GB（Python パッケージ、node_modules、キャッシュ）と OS。データベース、監査ログ、IP 変更履歴、バックアップはネットワークの規模に応じて増えます。journald のログには上限があります |
-| Python | 3.11 | 3.12 | 24.04 の既定は 3.12 |
-| PostgreSQL | 16 + pgvector | なし | 22.04 では PGDG リポジトリが必要です（スクリプトが自動で追加します） |
-| Redis | 7 | なし | 24.04 の既定は 7.0.15 |
-| Node | 22 LTS | なし | フロントエンドのビルドにだけ使います。`jt-ipam.sh` がインストール時に NodeSource 22 を入れ（22 を同梱しているのは Ubuntu 26.04 だけ）、アップグレード時に古い Node を 22 に上げます |
+| Python | 3.11 | 3.12 | 24.04 の既定は 3.12。RHEL 系は `python3.12`（EL9）またはシステムの `python3`（EL10） |
+| PostgreSQL | 16 + pgvector | なし | 22.04 では PGDG リポジトリが必要です（スクリプトが自動で追加します）。RHEL 系はディストリビューション自身の 16（EL9 は `postgresql:16` モジュールストリーム）と AppStream の pgvector |
+| Redis | 7 | なし | 24.04 の既定は 7.0.15。RHEL 系は Valkey 8（Redis 互換。RHEL 10 には Redis がありません） |
+| Node | 22 LTS | なし | フロントエンドのビルドにだけ使います。`jt-ipam.sh` がインストール時に NodeSource 22 を入れ（22 を同梱しているのは Ubuntu 26.04 だけ）、アップグレード時に古い Node を 22 に上げます。RHEL 系はディストリビューション自身の Node 22（EL9 は `nodejs:22` モジュールストリーム） |
 | guacd | jt-ipam がこの OS 向けにビルドしたもの | なし | **必須**：RDP/VNC コンソールの接続エンジン。`jt-ipam.sh` が入れます（下の guacd の節）。旧エンジンの aardwolf は任意 |
+| Sunshine Gateway | moonlight-web-stream 3.1.0 | なし | **任意**：Sunshine を入れた PC をブラウザーで操作（ゲームパッド対応）。`jt-ipam.sh` がダウンロードして照合、既定ではオフ（後述の Sunshine の節を参照） |
 | Recog | 最新リリース | なし | **任意**：IP 探索が機器や OS バージョンを識別するためのフィンガープリント DB。`jt-ipam.sh` がダウンロードし、毎週新版を確認（下の Recog の節） |
-| CJK フォント | `fonts-noto-cjk` | なし | **PDF レポートに必要**：バックエンドが PDF に埋め込む中国語・日本語フォント（ダウンロード約 60 MB）。`jt-ipam.sh` がインストール時とアップグレード時に入れます。アップグレード時に apt のミラーへ接続できない場合は警告だけで、PDF のエクスポートはフォント不足を表示します（DOCX/ODT は使えます）。あとから `sudo apt install fonts-noto-cjk` で追加できます |
-| SNMP クライアントツール | `snmp`（net-snmp） | なし | **任意**：ローカルのスキャンエージェントによる SNMP 収集（収集者「サーバー」）で使う `snmpget`/`snmpbulkwalk`。`jt-ipam.sh` がインストール時とアップグレード時に入れます（アップグレードで入れられない場合は警告のみ）。リモートのスキャンエージェントはそのインストーラーが入れます（apt は `snmp`、dnf は `net-snmp-utils`、apk は `net-snmp-tools`）。入っていないエージェントは SNMP 機能がないだけです |
+| 型番ライブラリ | 同梱、毎週更新 | なし | **任意**：機器の U 数、ポート、電源、写真（NetBox コミュニティの公開データ。下の「型番ライブラリ」の節） |
+| CJK フォント | `fonts-noto-cjk`（RHEL 系：`google-noto-sans-cjk-ttc-fonts` / `google-noto-sans-cjk-fonts`） | なし | **PDF レポートに必要**：バックエンドが PDF に埋め込む中国語・日本語フォント（ダウンロード約 60 MB）。`jt-ipam.sh` がインストール時とアップグレード時に入れます。アップグレード時に apt のミラーへ接続できない場合は警告だけで、PDF のエクスポートはフォント不足を表示します（DOCX/ODT は使えます）。あとから `sudo apt install fonts-noto-cjk` で追加できます |
+| SNMP クライアントツール | `snmp`（net-snmp。RHEL 系：`net-snmp-utils`） | なし | **任意**：ローカルのスキャンエージェントによる SNMP 収集（収集者「サーバー」）で使う `snmpget`/`snmpbulkwalk`。`jt-ipam.sh` がインストール時とアップグレード時に入れます（アップグレードで入れられない場合は警告のみ）。リモートのスキャンエージェントはそのインストーラーが入れます（apt は `snmp`、dnf は `net-snmp-utils`、apk は `net-snmp-tools`）。入っていないエージェントは SNMP 機能がないだけです |
 
 ### 対応ディストリビューション
 
@@ -38,19 +40,39 @@ Docker Compose の経路もありますが、**任意かつ副次的で、優先
 |---|---|---|
 | Debian | 12（bookworm）、13（trixie） | x86_64（amd64） |
 | Ubuntu | 22.04 LTS、24.04 LTS、26.04 LTS | x86_64（amd64） |
+| RHEL、Rocky Linux、AlmaLinux | 9、10 | x86_64（amd64） |
 
 これらに限られる理由：RDP と VNC コンソールのエンジンである guacd は**必須コンポーネント**ですが、使える guacd を
-提供しているディストリビューションはありません（Debian は削除、Ubuntu にはリモートコード実行の脆弱性がある 1.3.0 のみ）。
+提供しているディストリビューションはありません（Debian は削除、Ubuntu にはリモートコード実行の脆弱性がある 1.3.0 のみ、RHEL 系にはなし）。
 jt-ipam は上記の各バージョン向けにビルドしており、それ以外では `install` が止まり、`upgrade` は警告します。
-インストーラは `/etc/os-release` の `ID` ＋ `VERSION_ID` で対応するビルドを選ぶため：
+インストーラは `/etc/os-release` で対応するビルドを選びます。Debian / Ubuntu は `ID` ＋ `VERSION_ID`、RHEL 系はメジャーバージョンだけ
+（`el9`、`el10`。同じメジャーバージョンの RHEL、Rocky Linux、AlmaLinux はバイナリ互換で、1 つのビルドを共用）。そのため：
 
 - 上記バージョンの **Proxmox LXC テンプレート、仮想マシン、ベアメタル**で動きます。Proxmox VE ホスト自体（Debian）も可。
-- **派生ディストリビューション**（Linux Mint、Pop!_OS、Zorin など）、**その他のバージョン**（Debian 11、Ubuntu 20.04、
-  ビルドのない非 LTS など）、**ARM**（Raspberry Pi、Ampere）は対象外です。
+- **派生ディストリビューション**（Linux Mint、Pop!_OS、Zorin など）、**その他のバージョン**（Debian 11、Ubuntu 20.04、RHEL 8、
+  ビルドのない非 LTS など）、**Fedora**、**ARM**（Raspberry Pi、Ampere）は対象外です。Oracle Linux と CentOS Stream 9 / 10 は
+  RHEL のビルドを使いますが、当方では未検証です。
 - **OS の新バージョン**はリリースごとに確認し（`scripts/guacd/check-new-os.sh`）、ビルドと検証が済んでから追加します。
   この表に載るまで、jt-ipam ホストの OS をメジャーアップグレードしないでください。
 - 上級者向け：他の Debian/Ubuntu バージョン用は `scripts/guacd/build.sh`（Docker が必要）でビルドし、
   `jt-ipam.sh install --guacd-tarball <ファイル>` で入れられます（当方では未検証）。
+
+### RHEL / Rocky Linux / AlmaLinux
+
+インストールとアップグレードのコマンドは同じです（`jt-ipam.sh install`、`jt-ipam.sh upgrade`）。RHEL 系でスクリプトが行うことの違い：
+
+| 項目 | Debian / Ubuntu | RHEL 系（EL9、EL10） |
+|---|---|---|
+| パッケージ | apt | dnf。guacd が `libvncserver` と `libssh2` を必要とするため **EPEL**（`epel-release`）を有効にします。CRB は不要 |
+| PostgreSQL | `postgresql-N` ＋ `postgresql-N-pgvector` | `postgresql-server` 16（EL9 は `postgresql:16` モジュールストリーム）＋ `pgvector`。`postgresql-setup --initdb` でクラスタを作成し、`pg_hba.conf` の 127.0.0.1 / ::1 の `ident` 2 行を `scram-sha-256` に変更します（元のファイルは `pg_hba.conf.pre-jt-ipam` として保存） |
+| Redis | `redis-server` | `valkey`（Redis 互換。`/etc/valkey/valkey.conf`、`valkey.service`） |
+| nginx の構成 | `sites-available` / `sites-enabled` | 同じディレクトリを作り、`/etc/nginx/conf.d/jt-ipam-sites.conf` から読み込みます。サイト設定ファイルはどの OS でも同じパスです |
+| SELinux | なし | enforcing のまま使います。スクリプトは `httpd_can_network_connect` を有効にし（nginx がバックエンドへ転送するため）、`/opt/jt-ipam/frontend/dist` に `httpd_sys_content_t` を付け（フロントエンドのビルドのたびに付け直し）、8088 番ポートを `http_port_t` に追加します（Graylog DSV の平文 HTTP 用）。最初の 2 つは `jt-ipam.sh doctor` が確認します |
+| ファイアウォール | 既定ではなし | firewalld が動いていれば、HTTPS と HTTP（`--tls-mode nginx`）またはバックエンドのポート（direct モード）を許可します。8088 番は開けません。Graylog DSV を平文 HTTP で使う場合は自分で開けてください |
+| FreeRDP コンソールエンジン | 任意（`--with-freerdp`） | **使えません**（ffmpeg が必要で、これらのシステムには含まれていません）。RDP は既定のエンジン guacd を使います |
+
+RHEL 本体には有効なサブスクリプション（BaseOS / AppStream）が必要です。RHEL 10、Rocky Linux 10、AlmaLinux 10 は x86-64-v3 対応の CPU が
+必要です（AlmaLinux には古い CPU 向けの x86-64-v2 版もあり、jt-ipam の EL10 用 guacd はどちらでも動きます）。
 
 **仮想環境での注意**：Proxmox の VM / LXC では、起動や再起動の直後 1〜2 分ほど load average が
 跳ね上がることがあります（ハイパーバイザ上の他の VM が CPU を取り合っているためで、`mpstat` の
@@ -70,6 +92,13 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get -y -qq upgrade
 sudo systemctl reboot
 ```
 
+RHEL / Rocky Linux / AlmaLinux：
+
+```bash
+sudo dnf -y upgrade
+sudo systemctl reboot
+```
+
 ### 2.2 一発インストール
 
 最も手早いのはブートストラップです（/opt/jt-ipam へ自動的に clone し、統合された導入スクリプトを
@@ -77,7 +106,7 @@ sudo systemctl reboot
 
 ```bash
 # 前提：最小構成のシステムには curl が無いことがあります（一行インストールに必要です）
-sudo apt-get update && sudo apt-get install -y curl
+sudo apt-get update && sudo apt-get install -y curl      # RHEL 系には curl があります
 curl -fsSL https://raw.githubusercontent.com/jasoncheng7115/jt-ipam/main/scripts/bootstrap.sh \
   | sudo bash -s -- --tls-mode nginx --public-fqdn ipam.example.com
 ```
@@ -391,6 +420,13 @@ cd jt-ipam/deploy/docker
 閉域のホストを更新するには、オンラインのホストで `git pull` してから再度 export し、新しい書庫を
 コピーして `./offline-import.sh <新しい書庫>` を実行します（`.env` はそのままです）。
 
+**閉域の RHEL / Rocky Linux / AlmaLinux ホスト**：イメージはそのまま使えます。ホストに Docker がない場合は
+`offline-export.sh` に `--rhel 9`（または `--rhel 10`）を付けると、Docker CE のパッケージ（署名確認済み）と `INSTALL.txt`
+を入れた `jt-ipam-docker-rpms-el9.tar.gz` も作られます（`rpm --import docker.gpg && dnf install ./*.rpm`。container-selinux
+などの依存パッケージは OS のメディアか社内リポジトリから入れます）。compose プロバイダーを入れた Podman でも動きます。
+SELinux は enforcing のまま（証明書フォルダーは `:z` でマウント）。firewalld で HTTPS / HTTP は自分で開けてください。
+詳しくは [`deploy/docker/README.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README.md) を参照。
+
 > Compose の構成に含まれないもの：平文の Graylog DSV ポート 8088 と、GeoIP / OUI の定期更新です。
 > 詳細は [`deploy/docker/README.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README.md)
 > を参照してください。
@@ -512,6 +548,29 @@ IP 探索は、ホスト自身が返す文字列（SSH バナー、HTTP `Server`
 - オフラインの場合：[リリースページ](https://github.com/rapid7/recog/releases) から `recog-content-<バージョン>.zip` を
   ダウンロードし、`sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --recog-zip <ファイル>`（または
   `install --recog-zip <ファイル>`）を実行します。
+
+### 型番ライブラリ（任意）
+
+機器の高さ、ポート、電源は [NetBox コミュニティの型番ライブラリ](https://github.com/netbox-community/devicetype-library)（CC0、パブリックドメイン）から取得し、
+「機器 → 型番」ページで使います。
+そこにない一般的な型番は [jt-ipam プロジェクト](https://github.com/jasoncheng7115/jt-ipam)が追加しています。データ元はどちらも GitHub にあり、毎週の確認でそれぞれ更新します。
+一方に接続できなくても、もう一方は更新されます。
+
+- リアルな図と線画は、すべて jt-ipam プロジェクトが独自に描いたものです。公開されている製品仕様をもとにしたイメージ図です。メーカーの画像ではなく、メーカーのロゴも含みません。製品名と商標は各所有者に帰属し、機種の識別のためだけに使用しています。
+- 更新は毎回自動でチェックされ、人による確認は不要です。高さ、ポート数、電源、コンセント、重量、電力が不自然になる場合や、jt-ipam が確認済みの仕様を変えてしまう場合は、元のデータを保持し、「型番」ページの上部に一覧を表示します。
+- jt-ipam が追加した型番と修正も CC0 で公開しており、自由に利用できます。
+- `jt-ipam.sh install` と `upgrade` は同梱の 1 部を取り込みます。インターネット接続は不要です。
+- `jt-ipam-device-library-refresh.timer` が毎週火曜に確認し、変更のあったモデルだけをダウンロードします（`api.github.com` と
+  `raw.githubusercontent.com` への HTTPS 接続が必要）。GitHub の匿名リクエストはグローバルアドレスごとに 1 時間 60 回までで、
+  上限に達した場合は 1 時間後に再試行します。「型番」ページで自動更新の停止と今すぐの更新ができ、未導入または長期間
+  更新に成功していない場合はシステム診断が警告します。
+- オフラインのホスト：インターネットに接続できる別の jt-ipam で書き出し、ファイルをコピーして取り込みます。旧版で書き出した
+  ファイルは新版で取り込めますが、逆はできません。先にオフラインのホストをアップグレードしてください。
+
+```bash
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library export /tmp/device-library.json.gz'
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library update --file /tmp/device-library.json.gz'
+```
 
 ### 外部 DNS の名前解決（任意）
 
@@ -648,7 +707,7 @@ curl -X POST https://ipam.example.com/api/v1/audit/verify \
 
 ## 6. アップグレード
 
-統合スクリプトによる一括アップグレード（git pull → バックアップ → pip → alembic → ビルド → 再起動）：
+統合スクリプトによる一括アップグレード（git pull → バックアップ → pip → 書き込み停止 → 基準の一覧 → alembic → 1 件ずつの照合 → ビルド → 再起動）：
 
 ```bash
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
@@ -662,10 +721,14 @@ cd /opt/jt-ipam
 git pull
 sudo systemctl stop jt-ipam-backend
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/pip install -e backend
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify snapshot --out /var/lib/jt-ipam/upgrade-checks/manual/before.json'
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/alembic -c backend/alembic.ini upgrade head
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify compare --before /var/lib/jt-ipam/upgrade-checks/manual/before.json --report /var/lib/jt-ipam/upgrade-checks/manual/report.json'
 cd frontend && sudo -u jtipam pnpm install --frozen-lockfile && sudo -u jtipam pnpm run build
 sudo systemctl start jt-ipam-backend
 ```
+
+**データの照合。**インプレースのアップグレードで既存データを失ってはいけません。マイグレーションの前にスクリプトは書き込みを止め（バックエンドと jt-ipam のタイマー）、ロケーション、ラック、機器の配置、電源、配線、機器と IP の関連付け、権限をすべて記録し、マイグレーション後に**1 件ずつ・項目ごとに**照合します（件数だけではなく、フロアプランのファイルはハッシュで比較）。以前からあったデータの問題は別に表示し、新しく生じたものだけを失敗とします。欠けたり変わったりしていればスクリプトは停止し、取得したバックアップの復元方法を表示して、**バックエンドとタイマーを停止したまま**にします。一覧とレポート（`/var/lib/jt-ipam/upgrade-checks/<時刻>/`）にはサイトのデータが含まれ、サービスアカウントだけが読めます（0600）。
 
 0.4.x からの移行には、専用の手順書 [UPGRADE_FROM_0.4_ja.md](UPGRADE_FROM_0.4_ja.md) があります。
 
@@ -814,6 +877,11 @@ sudo systemctl restart jt-ipam-backend
 A：自己署名証明書には発行者チェーンが無いため OCSP stapling を使えません。無害な警告で、
 正式な証明書や Let's Encrypt に切り替えれば出なくなります。
 
+**Q：`nginx -t` が `the "listen ... http2" directive is deprecated` と警告します。**
+A：無害です。最後に `test is successful` と出ていれば設定は有効です。nginx 1.25.1 以降、HTTP/2 は独立した行
+`http2 on;` で設定しますが、古い nginx（Debian 12、Ubuntu 24.04）はこの行を認識しません。
+インストールとアップグレードの際に、入っている nginx のバージョンに合う書き方を自動で選びます。
+
 **Q：統合テストには `JTIPAM_TEST_DATABASE_URL` が必要ですが、本番にも必要ですか。**
 A：不要です。本番に必要なのは `backend.env` の `POSTGRES_*` だけです。
 `JTIPAM_TEST_DATABASE_URL` は pytest 用の別 DB を指すもので（本番のデータを汚さないため）、
@@ -827,7 +895,7 @@ A：既知の問題です（0.3.1 より前）。apt が nginx の `default` サ
 
 ```bash
 sudo rm /etc/nginx/sites-enabled/default
-sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|' /etc/nginx/sites-available/jt-ipam
+sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|; s|listen 443 ssl;|listen 443 ssl default_server;|' /etc/nginx/sites-available/jt-ipam
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -916,3 +984,191 @@ sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --guacd-tarball ./jt-ipam-guacd-...
 
 ライセンス：guacd は Apache-2.0 です。各パッケージには LICENSE、NOTICE、正確なソースとビルドスクリプトを記した SOURCE ファイルが含まれます。
 これらは jt-ipam がビルドしたもので、Apache の公式リリースではありません。
+
+## 中継ノード（任意）
+
+RDP・VNC・Sunshine リモートデスクトップの映像は、既定では jt-ipam サーバーを経由します。同時接続が多い、サーバーの負荷が高い、
+または拠点が jt-ipam から遠いときは、別のホストに**中継ノード**をインストールすると、ブラウザーがそのノードへ直接接続します。
+ノードがなければ設定は不要で、動作は以前と同じです。
+
+- アカウント・権限・監査・設定は jt-ipam に残ります。ノードは 1 回限りのチケットと引き換えに、その接続に必要な内容だけを受け取り、パスワードは保存しません。
+- SSH・SFTP・BMC などのコンソールと、踏み台ホストやスキャンエージェントを経由する接続では、中継ノードを使用しません。
+- Sunshine のペアリング・状態の確認・アプリの終了は引き続き jt-ipam サーバーが行うため、**jt-ipam サーバーとノードの両方がその PC に到達できる必要があります**。
+
+### 必要なもの
+
+| 項目 | 説明 |
+|---|---|
+| Linux ホスト | Debian 12 / 13、Ubuntu 22.04 / 24.04 / 26.04、RHEL / Rocky / AlmaLinux 9 または 10。systemd が必要。**jt-ipam サーバー自身は不可** |
+| 名前 | 利用者のブラウザーが名前解決できるもの。例：`relay1.example.com` |
+| 証明書 | この名前を含み、ブラウザーが信頼するもの。「管理 → 証明書配布」の証明書（更新後はノードが自動で入れ替え）か、ノード上のファイルを使用 |
+
+| 方向 | ポート |
+|---|---|
+| ブラウザー → ノード | ノードの HTTPS ポート（既定 443、またはアドレスに書いたポート） |
+| ノード → jt-ipam | jt-ipam の HTTPS |
+| ノード → 接続先 | RDP 3389、VNC 5900 以降。Sunshine は下の「[ネットワーク](#ネットワーク)」を参照 |
+
+jt-ipam からノードへ接続することはありません。
+
+### インストールと有効化
+
+1. 「管理 → 中継ノード」で「追加」を押し、ブラウザーが接続するアドレス（例：`https://relay1.example.com`）を入力して証明書を選びます。
+2. 保存するとインストールコマンドが表示されます。ノードにするホストで root として実行します。登録コードは 30 分間有効で、1 回だけ使えます。
+3. 一覧に戻って「確認」を押し、「このブラウザーからテスト」を実行します。
+4. すべて合格したら「有効化」を押します。以後の新しい接続はノードが処理し、接続画面のツールバーに「中継ノード経由」と表示されます。
+
+ノードは複数インストールできます。セクションやサブネットを指定したノードが優先され、次に優先順位、最後に負荷の低さで選ばれます。
+担当ノードがすべて使用できないときに jt-ipam サーバーが処理する（既定）か、接続を拒否するかは、同じページで決めます。
+
+### ノード側の設定
+
+設定は `/etc/jt-ipam-relay.env` にあります。変更後は `sudo systemctl restart jt-ipam-relay-node` を実行します。
+
+| 設定 | 説明 |
+|---|---|
+| `JT_IPAM_RELAY_LISTEN` | 待ち受けるアドレスとポート。既定は `:443`（またはアドレスのポート） |
+| `JT_IPAM_RELAY_ALLOW` | このノードが接続してよいネットワーク（カンマ区切り）。空なら jt-ipam の指示どおり。jt-ipam からは変更できません |
+| `JT_IPAM_RELAY_CERT`、`JT_IPAM_RELAY_CERT_KEY` | ホスト上の証明書ファイルを使うときのパス。ファイルの変更は 5 分以内に反映され、再起動は不要 |
+
+```bash
+sudo /opt/jt-ipam-relay/setup.sh update       # 今すぐ更新（通常は 5 分ごとに確認し、接続中のものがあれば終了を待つ）
+sudo /opt/jt-ipam-relay/setup.sh uninstall    # 削除。Web 画面のノードも削除してください
+journalctl -u jt-ipam-relay-node -n 50 --no-pager
+```
+
+jt-ipam をアップグレードすると、ノードは自動で追従します。jt-ipam の署名がある版だけをインストールし、古い版には戻しません。
+接続中の利用者がいるときの更新は最長 24 時間待ちます。guacd や Sunshine Gateway をダウンロードできなかった場合は、1 時間ごとに再試行します。
+
+> **ノードのホストは jt-ipam サーバーと同じように保護してください。** 接続中、ノードはその接続のアカウントとパスワード、または Sunshine のペアリング情報を使用します。
+> 侵害が疑われる場合は、ノードを削除し、そのノード経由で使ったパスワードを変更し、Sunshine の PC を再度ペアリングしてください。
+> ノードを経由した接続は「管理 → 監査ログ」で確認できます。
+インターネットに接続できないホストでは、インストールコマンドの最後の `bash` を
+`bash -s -- --guacd-tarball <ファイル> --sunshine-tarball <ファイル>` に置き換えます。ファイルはオフラインの jt-ipam サーバーと同じものです。
+
+### jt-ipam サーバーの nginx
+
+ブラウザーはページのセキュリティ設定（CSP）が許可した先にしか接続できません。そのため接続ページは jt-ipam バックエンドが配信し、
+有効なノードを CSP に含めます。`jt-ipam.sh upgrade` が nginx の設定に `jt-ipam-console-pages` というブロックを自動で追加します。
+
+**jt-ipam の前段に独自のリバースプロキシがある場合**は、同じブロックを自分で追加してください
+（[`deploy/nginx/jt-ipam-external-proxy.conf`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/nginx/jt-ipam-external-proxy.conf) の
+`jt-ipam-console-pages`）。また `/rdp/`・`/vnc/`・`/sunshine/`・`/relay-check/` の `Content-Security-Policy` を上書きしないでください。
+追加していない場合は「このブラウザーからテスト」がその旨を表示します。中継ノードを使わなければ影響はありません。
+
+## Sunshine リモートデスクトップ（任意、Beta）
+
+PC での 3D 作図、ゲーム、デスクトップ作業をブラウザーで行えます。ゲームパッド（最大 4 台、振動対応）、ゲームマウス、最大 120 fps に対応します。
+利用者のパソコンには何もインストールしません。PC には [Sunshine](https://github.com/LizardByte/Sunshine) が必要です。既定ではオフです。
+
+映像の経路は「ブラウザー → jt-ipam（HTTPS）→ 同じホスト上の Sunshine Gateway → PC」で、ブラウザーが PC に直接つながることはありません。
+Gateway は [moonlight-web-stream](https://github.com/MrCreativ3001/moonlight-web-stream) の公式リリースです。
+`install` と `upgrade` が自動でダウンロードし、`scripts/sunshine-gateway/SHA256SUMS` と照合してから導入します。導入できないときは警告だけで、ほかの機能には影響しません。
+
+### 使い始める
+
+1. PC に Sunshine をインストールし、起動時またはサインイン時に自動で動くことを確認します。Linux の PC の場合は、先に下の「[Linux の PC](#linux-の-pc)」を読んでください。
+2. 「管理 → システム設定 → Sunshine リモートデスクトップ」を有効にします。Gateway が「稼働中」と表示されている必要があります。
+3. その PC の IP を編集し、「Sunshine リモートデスクトップを有効化」をオンにして「Sunshine 設定」を開き、「ペアリング」を押します。4 桁の PIN が表示されます。
+4. PC で Sunshine の管理ページ（`https://localhost:47990`）を開き、PIN ページにこの PIN を入力します。デバイス名は `jt-ipam` にします。
+5. 設定画面に戻り、開けるアプリと接続できる人を選んで保存します。
+6. 一覧に入っている人は、IP の詳細ページか「接続」ページから開始できます。
+
+### Linux の PC
+
+Linux のデスクトップは、画面を共有してよいか PC の前の人に確認します。誰かが「許可」を押すまで接続できません。
+「Sunshine 設定」の画面で「Linux の PC：自動設定」を開いてコマンドをコピーし、その PC で
+**デスクトップにサインインしているアカウント**で一度実行します（sudo は不要、何度実行しても問題ありません）：
+
+```
+curl -fsSL https://ipam.example.com/api/v1/sunshine/pc-setup.sh | bash
+```
+
+| 行うこと | 理由 |
+|---|---|
+| KDE Plasma が Sunshine の画面共有を確認しなくなる | KDE の許可リスト（`kde-authorized`）に Sunshine を追加します。KDE 自身のリモートデスクトップサーバーも同じリストを使います |
+| `capture = kwin` を `capture = portal` に変更 | Plasma 6.8 以降、Flatpak 版の Sunshine は `kwin` を使えません。Flatpak 版で `kwin` に設定されているときだけ変更します |
+| 監視サービス `jt-ipam-sunshine-watch` を追加 | 2026.1106 より前の Sunshine はデスクトップの応答を取りこぼし、そのまま待ち続けることがあります（[上流で修正済み](https://github.com/LizardByte/Sunshine/pull/6044)）。約 15 秒止まると Sunshine を再起動します。修正済みの版は再起動しません |
+| 同じサービスが接続の終了後に音声を PC に戻す | 接続中、Sunshine は音声を自分の仮想デバイスに送ります。接続開始時に画面がオフだった場合や Sunshine が再起動された場合は元に戻らず、PC から音が出ないままになります。誰も接続していないときに、このサービスが元のデバイスに戻します。接続中は何も変更しません |
+| デスクトップと一緒に起動、Sunshine の再起動、ポートの確認 | 変更がなければ再起動しないので、使用中の人には影響しません |
+
+- 実行後、Sunshine は画面の表示やキーボード・マウスの操作について **PC の前の人に確認しなくなります**。接続には引き続きペアリングと、jt-ipam の一覧への登録が必要です。
+- Sunshine はデスクトップにサインインしている間だけ動きます。PC の再起動後も接続したい場合は、PC で自動サインインを設定してください。
+- GNOME にはこのリストがありません。最初の 1 回は画面の前で許可し、選択を記憶させてください。更新後に再び確認されることがあります。
+- 変更せずに状態だけを見るときは、コマンドの最後に ` -s -- --check` を付けます。元に戻すときは ` -s -- --undo` を付けます。
+- スクリプトはパッケージのインストールもファイアウォールの変更も行わず、パスワードやペアリングにも触れません。監視サービスのログ：`journalctl --user -u jt-ipam-sunshine-watch`。
+
+### ネットワーク
+
+jt-ipam ホストから PC の次のポートに届く必要があります（基準ポート 47989 を変えると、ほかのポートも一緒に動きます）。向きはすべて jt-ipam ホストから PC です：
+
+| ポート | 用途 |
+|---|---|
+| TCP 47984 | ペアリング後の制御（基準ポート - 5） |
+| TCP 47989 | 基準ポート |
+| TCP 48010 | ストリームの確立（基準ポート + 21） |
+| UDP 47998 | 映像（基準ポート + 9） |
+| UDP 47999 | キーボード・マウス・ゲームパッド（基準ポート + 10） |
+| UDP 48000 | 音声（基準ポート + 11） |
+
+- 利用者のパソコンは jt-ipam の HTTPS に届けば十分です。**PC へのポートを開ける必要はありません。**
+- Sunshine の管理ページ（TCP 47990）は jt-ipam では使いません。その PC 自身からだけ開ける状態のままにしてください。
+- 踏み台とスキャンエージェントの中継にはまだ対応していません。jt-ipam ホストから PC に直接届く必要があります。
+- jt-ipam の前に別のリバースプロキシがある場合は、WebSocket を許可し、バッファリングを切ってください。
+
+### 権限
+
+- **接続は独立した権限です**：その IP の Sunshine 設定に載っているユーザーとグループだけが接続できます。システム管理者も一覧に入れる必要があります。
+  IP が見えることや、RDP・VNC が使えることでは接続できません。一覧に載っている人には、そのサブネットの閲覧権限も必要です。
+- 設定とペアリング：システム管理者、またはそのサブネットの管理権限を持つ人。
+- 1 台の PC に同時に接続できるのは 1 人です。サイト全体の同時接続数、無操作の時間、1 回の最長時間、フレームレートの上限（既定は 30）はシステム設定で変えられます。PC ごとにさらに低くできます。
+- 開始・終了・失敗・ペアリング・設定変更は監査に残ります。キー入力と画面の内容は記録しません。
+
+### 切断と終了
+
+- **一時的に離れる**（タブを閉じた場合も同じ）：PC 上のプログラムは、アプリごとに設定した時間（既定 30 分）だけ残り、その間は再接続できます。時間が来ると jt-ipam が終了させます。
+- **終了してプログラムを閉じる**：Sunshine のセッションと、それが開いたプログラムを終了し、PC で変わった画面設定（仮想モニターなど）を元に戻します。PC の電源は切れず、サインアウトもしません。
+- 仮想モニターのように必ず元に戻すものは、「切断した後」を「すぐに終了（仮想モニター向け）」にしてください。
+
+### 映像が滑らかでないとき：どの区間が遅いかを見る
+
+接続中にツールバーの fps の数字をクリックすると、どの区間が遅いかを表示します。
+
+- 一番上に、遅い場所（PC、PC からサーバーまでのネットワーク、jt-ipam サーバー、サーバーからこのコンピューターまでのネットワーク、デコード、表示、ブラウザー）と対処方法が出ます。
+- タイムラインは直近 30 秒または 120 秒に各区間でかかった時間です。棒をクリックすると、その時点の数値が出ます。
+- 数値は「最近で最も滑らかだったときより、どれだけ長くかかったか」で、キーを押してから画面が変わるまでの合計時間ではありません。
+- 計算はブラウザーの中だけで行い、別に保存はしません。
+
+### ホストのリソース
+
+2026-12-23 に PC 1 台で測定：1440p・60 fps・23 Mbit/s の H.264 接続で、Gateway が CPU 約 0.2 コア、jt-ipam の中継が約 0.1 コアでした。
+誰も接続していないとき、Gateway のメモリは約 4 MB です。映像は jt-ipam ホストに入って出るので、1 人あたりビットレートの 2 倍の通信量になります。
+映像の変換はせず、エンコードは PC のグラフィックカードが行います。
+
+### ゲームパッド
+
+- 接続したら、まずどれかのボタンを押してください。ブラウザーはそれまでゲームパッドを知らせません。
+- Windows の PC には ViGEmBus が必要です（Sunshine のインストーラーと管理ページに案内があります）。
+- Linux の PC では、Sunshine を動かすアカウントが `/dev/uinput` に書き込める必要があります。種類によっては `/dev/uhid` も使います。
+
+### 知っておきたい制限
+
+- 誰かがネイティブの Moonlight で PC を使っているときは「使用中」と表示し、奪いません。逆に、jt-ipam の開始後に加わったネイティブの Moonlight は区別できず、時間切れや「終了してプログラムを閉じる」で一緒に終わります。
+- jt-ipam からログアウトすると進行中の接続は切れます。すでに切断してプログラムだけ残っているものは、元の時刻に終了します。
+- ペアリングのデータは jt-ipam のデータベースに**暗号化して**保存し、使うときだけ Gateway に渡します（メモリー上のファイルシステムに置き、終わると消します）。毎日のバックアップとシステムのエクスポートに含まれるので、別のホストに移してもペアリングのやり直しは不要です。
+  1.0.32 からのアップグレードでは、Gateway の古いファイルにあるペアリングを自動で移し、そのファイル（暗号化されていません）は削除します。
+- jt-ipam でペアリングを解除しても、PC の Sunshine には `jt-ipam` が残ります。必要なら Sunshine の管理ページで削除してください。
+- マイク、HDR、双方向のクリップボードには対応していません（文字を PC に送ることはできます）。
+
+### オフラインのホストと確認
+
+```
+sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --sunshine-tarball ./moonlight-web-x86_64-unknown-linux-musl.tar.gz
+sudo /opt/jt-ipam/scripts/jt-ipam.sh doctor                     # Gateway の状態を表示
+journalctl -u jt-ipam-sunshine-gateway -n 50 --no-pager
+```
+
+- ファイルは [moonlight-web-stream のリリース](https://github.com/MrCreativ3001/moonlight-web-stream/releases)から取得します。版は `scripts/sunshine-gateway/source.env` に書かれたものと同じにしてください。
+- `jt-ipam-sunshine-gateway` systemd サービスとして動き、**127.0.0.1:18111 だけで待ち受けます**。ほかのインターフェースで開いてはいけません。
+
+ライセンス：moonlight-web-stream は GPL-3.0-or-later です。改変せず独立したプログラムとして動かし、ソースは上記のプロジェクトページにあります。jt-ipam はそのファイルを配布せず、インストール時にホストが公式から取得します。

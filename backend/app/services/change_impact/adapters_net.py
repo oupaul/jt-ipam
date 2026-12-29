@@ -39,6 +39,7 @@ def _addresses(ctx: Ctx) -> list[TargetAddr]:
 
 async def dns(ctx: Ctx) -> None:
     from app.services.dns_compare import merge_key
+    from app.services.public_dns import is_public
 
     srcs = ctx.sources_of("dns")
     if not srcs or not ctx.allowed("dns"):
@@ -56,7 +57,7 @@ async def dns(ctx: Ctx) -> None:
     for root in _addresses(ctx):
         rows = (await ctx.session.execute(text(f"""
             SELECT r.id, r.name, r.type, r.value, r.ttl, r.source, r.last_seen_at, z.name AS zone, z.server_id,
-                   r.name_norm, r.value_norm
+                   r.name_norm, r.value_norm, r.proxied
               FROM dns_records r JOIN dns_zones z ON z.id = r.zone_id
              WHERE r.type IN ('A', 'AAAA') AND {_CAST_INET.format(c="r.value")} = CAST(:ip AS inet)
         """), {"ip": root.ip_text})).all()  # noqa: S608 -- 片段是本檔常數
@@ -71,7 +72,7 @@ async def dns(ctx: Ctx) -> None:
             rel = rp[: -len(zn) - 1] if rp != zn else "@"
             ptr_rows += (await ctx.session.execute(text("""
                 SELECT r.id, r.name, r.type, r.value, r.ttl, r.source, r.last_seen_at, CAST(:zn AS text) AS zone,
-                       CAST(:sid AS uuid) AS server_id, r.name_norm, r.value_norm
+                       CAST(:sid AS uuid) AS server_id, r.name_norm, r.value_norm, r.proxied
                   FROM dns_records r WHERE r.zone_id = :zid AND r.type = 'PTR'
                    AND rtrim(lower(r.name), '.') IN (:rel, :full)
             """), {"zid": z.id, "zn": z.name, "sid": z.server_id, "rel": rel, "full": rp})).all()
@@ -91,7 +92,9 @@ async def dns(ctx: Ctx) -> None:
                                    integration_ref=src.ref, label=label[:300],
                                    payload={"name": fqdn, "type": r.type, "value": r.value, "ttl": r.ttl,
                                             "ttl_known": ttl_known, "zone": r.zone, "server": src.name,
-                                            "origin": r.source},
+                                            "origin": r.source,
+                                            **({"public": True, "proxied": r.proxied}
+                                               if is_public(types.get(r.server_id)) else {})},
                                    observed_at=r.last_seen_at, freshness=src.freshness))
             gid = groups.get(r.server_id, (None, None))[0]
             mk = merge_key(gid, r.server_id, r.name_norm, fqdn, r.type, r.value_norm, r.value)
@@ -99,6 +102,8 @@ async def dns(ctx: Ctx) -> None:
         for mk, items in merged.items():
             r, src, _key, _tk, fqdn, label = items[0]
             rule = "dns.ptr_record" if r.type == "PTR" else "dns.address_record"
+            if rule == "dns.address_record" and is_public(types.get(r.server_id)):
+                rule = "dns.public_origin" if r.proxied else "dns.public_record"
             known_ttls = [it[0].ttl for it in items if it[3]]
             ttl = max(known_ttls) if known_ttls else None
             servers = ", ".join(sorted(str(it[1].name) for it in items))
@@ -117,7 +122,87 @@ async def dns(ctx: Ctx) -> None:
         names = sorted(str(s.name) for s in uniq.values())
         ctx.gap("dns", "ttl_unknown", scope=next(iter(uniq.values())).ref, server=", ".join(names))
     await _cnames(ctx, srcs, a_names)
+    if any(is_public(types.get(s.id)) for s in srcs):
+        await _public_names(ctx, srcs)
+        await _tunnels(ctx, srcs)
     await _adguard(ctx, [s for s in srcs if s.kind == "adguard"])
+
+
+async def _public_names(ctx: Ctx, srcs: list[Any]) -> None:
+    """公開 DNS 上經過 NAT 連到根位址的名稱。NAT 本身由 nat 類別列出，看不到 NAT 的人也看不到這個。"""
+    from app.services.public_dns import names_for_host
+    if not ctx.allowed("nat"):
+        return
+    by_name = {s.name: s for s in srcs}
+    for root in _addresses(ctx):
+        for n in await names_for_host(ctx.session, root.ip_text, root.ip_id):
+            if n["via"] != "nat":
+                continue                     # 直接指向根位址的，上面的 DNS 記錄已經列了
+            src = by_name.get(n["server"])
+            ports = ", ".join(str(p) for p in n["ports"]) or None
+            key = ctx.add(Evidence(key=f"public_name:{n['name']}:{root.ip_id}", source_type="dns",
+                                   object_type="public_name", label=f"{n['name']} → {n['address']}"[:300],
+                                   payload={k: n[k] for k in ("name", "address", "proxied", "ambiguous", "ports")},
+                                   integration_ref=src.ref if src else None,
+                                   freshness=src.freshness if src else "unknown"))
+            ctx.find(Finding("dns.public_name", "public_name", f"{n['name']} → {n['address']}"[:300], [key],
+                             subject_key=f"public_name:{n['name']}", match_kind="exact",
+                             strength="inferred" if n["ambiguous"] else "explicit",
+                             params={"address": root.ip_text, "name": n["name"], "public_address": n["address"],
+                                     "ports": ports, "server": n["server"]}))
+
+
+async def _tunnels(ctx: Ctx, srcs: list[Any]) -> None:
+    """Cloudflare Tunnel 用到根位址的地方：發布的服務、cloudflared 自己、給 WARP 使用者的私有路由
+    （cf_tunnel_ingress 的 host 與 hostname、cf_tunnel_routes 的 network，由 cloudflare_tunnel.load 一起讀）。"""
+    from app.services.cloudflare_tunnel import load
+    by_id = {s.id: s for s in srcs}
+    new = ctx.scenario.new_aip
+    for t in await load(ctx.session):
+        src = by_id.get(t.server_id)
+        if src is None:
+            continue
+        ref = {"source_type": "dns", "integration_ref": src.ref, "freshness": src.freshness}
+        for root in _addresses(ctx):
+            if ctx.in_scope(src, root) is False:
+                continue
+            base = {"address": root.ip_text, "tunnel": t.name, "server": src.name}
+            for x in t.services:
+                literal = x.host == root.ip_text
+                if not x.serves or x.resolved_by == "tunnel_host" or not (
+                        literal or (x.target and x.target.ip_id == root.ip_id)):
+                    continue
+                if literal and x.target is not None and x.target.ip_id != root.ip_id:
+                    continue                 # 同一個位址有兩筆（重疊網段），已經確定是另一筆
+                name = (x.hostname or "*") + (x.path or "")
+                label = f"{name} → {x.service}"[:300]
+                key = ctx.add(Evidence(key=f"cf_ingress:{t.id}:{x.position}", object_type="cf_tunnel", label=label,
+                                       payload={"tunnel": t.name, "status": t.status, "hostname": x.hostname,
+                                                "path": x.path, "service": x.service, "published": x.published}, **ref))
+                ctx.find(Finding("dns.tunnel_service" if literal else "dns.tunnel_service_name", "cf_tunnel", label, [key],
+                                 subject_id=t.id, subject_key=f"cf_ingress:{t.id}:{name}", match_kind="exact",
+                                 strength=ctx.strength_for(src, root) if x.target else "inferred",
+                                 params={**base, "name": name, "service": x.service}))
+            if t.host is not None and t.host.ip_id == root.ip_id:
+                names = sorted({n for x in t.services for n in x.names} | {n.name for n in t.names})
+                key = ctx.add(Evidence(key=f"cf_tunnel:{t.id}", object_type="cf_tunnel", object_id=t.id, label=t.name,
+                                       payload={"status": t.status, "found_by": t.host_by, "names": names[:50],
+                                                "routes": [str(r.network) for r in t.routes][:50],
+                                                "connectors": len(t.connectors)}, **ref))
+                ctx.find(Finding("dns.tunnel_host", "cf_tunnel", t.name[:300], [key], subject_id=t.id, match_kind="exact",
+                                 strength="explicit" if t.host_by in ("manual", "connector") else None,
+                                 params={**base, "names": ", ".join(names[:10]) or None, "count": len(names)}))
+            for r in t.routes:
+                net = ipaddress.ip_network(str(r.network))
+                if root.aip not in net or (new in net if new is not None else net.num_addresses > 1):
+                    continue
+                label = f"{t.name}: {net}"[:300]
+                key = ctx.add(Evidence(key=f"cf_route:{r.id}", object_type="cf_tunnel", label=label,
+                                       payload={"network": str(net), "comment": r.comment,
+                                                "virtual_network": r.virtual_network}, **ref))
+                ctx.find(Finding("dns.tunnel_route", "cf_tunnel", label, [key], subject_id=t.id,
+                                 subject_key=f"cf_route:{t.id}:{net}", match_kind="range_contains",
+                                 strength=ctx.strength_for(src, root), params={**base, "network": str(net)}))
 
 
 def _fqdn_norm(name: str) -> str:
@@ -658,6 +743,73 @@ async def _load_firewalls(ctx: Ctx) -> list[_FwScope]:
             "dst_not": str(raw.get("negate-destination", "")).lower() == "yes",
             "enabled": not p.disabled, "action": p.action,
             "interface": f"{p.from_zone or ''}->{p.to_zone or ''}", "observed": p.last_sync_at})
+    # Sophos（沒有 vsys／VDOM，一台一個範圍）。IP Host 的清單型（IPList）是逗號分隔的多個位址
+    from app.models.sophos import SophosFirewall, SophosHostObject, SophosRule
+    sps = {f.id: f.name for f in (await s.execute(select(SophosFirewall))).scalars().all()
+           if ("sophos", f.id) in enabled}
+    for o in (await s.execute(select(SophosHostObject))).scalars().all():
+        if o.firewall_id not in sps:
+            continue
+        sc = scope("sophos", o.firewall_id, sps[o.firewall_id])
+        if o.kind == "group":
+            members = [str(x) for x in (o.members or [])]
+        elif o.obj_type == "IPList":
+            members = [x.strip() for x in (o.value or "").split(",") if x.strip()]
+        else:
+            members = [str(o.value)] if o.value else []
+        if o.kind != "group" and any(norm_ip(m) is None and not _is_net(m) for m in members):
+            sc.dynamic_objects += 1          # FQDN、範圍：只看名稱判斷不了
+        sc.groups[o.name] = members
+        sc.objects[o.name] = {"id": o.id, "descr": (o.description or "")[:120], "enabled": True, "type": o.kind,
+                              "members": len(members)}
+    for p in (await s.execute(select(SophosRule))).scalars().all():
+        if p.firewall_id not in sps:
+            continue
+        scope("sophos", p.firewall_id, sps[p.firewall_id]).rules.append({
+            "id": p.id, "key": None, "label": p.name[:120], "src": _split_names(p.source),
+            "dst": _split_names(p.destination), "src_not": False, "dst_not": False,
+            "enabled": not p.disabled, "action": p.action,
+            "interface": f"{p.source_zones or ''}->{p.dest_zones or ''}", "observed": p.last_sync_at})
+    # VyOS（群組名稱在規則裡寫成 group:<名稱>）與 OpenWrt（ipset 寫成 ipset:<名稱>）：一台一個範圍
+    from app.models.openwrt import OpenWrtIPSet, OpenWrtRouter, OpenWrtRule
+    from app.models.vyos import VyOSGroup, VyOSRouter, VyOSRule
+    vys = {f.id: f.name for f in (await s.execute(select(VyOSRouter))).scalars().all() if ("vyos", f.id) in enabled}
+    for g in (await s.execute(select(VyOSGroup))).scalars().all():
+        if g.router_id not in vys or g.kind == "port-group":
+            continue
+        sc = scope("vyos", g.router_id, vys[g.router_id])
+        members = [str(x) for x in (g.members or [])]
+        if g.kind == "domain-group":
+            sc.dynamic_objects += 1
+        sc.groups[f"group:{g.name}"] = members
+        sc.objects[f"group:{g.name}"] = {"id": g.id, "descr": (g.description or "")[:120], "enabled": True,
+                                         "type": g.kind, "members": len(members)}
+    for p in (await s.execute(select(VyOSRule))).scalars().all():
+        if p.router_id not in vys:
+            continue
+        raw = p.raw or {}
+        scope("vyos", p.router_id, vys[p.router_id]).rules.append({
+            "id": p.id, "key": None, "label": (p.description or f"{p.ruleset} {p.number}")[:120],
+            "src": _split_names(p.source), "dst": _split_names(p.destination),
+            "src_not": str((raw.get("source") or {}).get("address") or "").startswith("!"),
+            "dst_not": str((raw.get("destination") or {}).get("address") or "").startswith("!"),
+            "enabled": not p.disabled, "action": p.action, "interface": p.ruleset, "observed": p.last_sync_at})
+    ows = {f.id: f.name for f in (await s.execute(select(OpenWrtRouter))).scalars().all() if ("openwrt", f.id) in enabled}
+    for x in (await s.execute(select(OpenWrtIPSet))).scalars().all():
+        if x.router_id not in ows:
+            continue
+        sc = scope("openwrt", x.router_id, ows[x.router_id])
+        members = [str(m).split(",")[0] for m in (x.members or [])]
+        sc.groups[f"ipset:{x.name}"] = members
+        sc.objects[f"ipset:{x.name}"] = {"id": x.id, "descr": "", "enabled": True, "type": "ipset",
+                                         "members": len(members)}
+    for p in (await s.execute(select(OpenWrtRule))).scalars().all():
+        if p.router_id not in ows:
+            continue
+        scope("openwrt", p.router_id, ows[p.router_id]).rules.append({
+            "id": p.id, "key": None, "label": (p.name or p.section)[:120], "src": _split_names(p.source),
+            "dst": _split_names(p.destination), "src_not": False, "dst_not": False, "enabled": not p.disabled,
+            "action": p.target, "interface": f"{p.src_zone or ''}->{p.dest_zone or ''}", "observed": p.last_sync_at})
     # Check Point（物件與規則以網域為範圍；單一管理伺服器是空網域）
     from app.models.checkpoint import CheckPointObject, CheckPointRule, CheckPointServer
     cps = {f.id: f.name for f in (await s.execute(select(CheckPointServer))).scalars().all()
@@ -825,6 +977,61 @@ async def firewall(ctx: Ctx) -> None:
                                  strength=strength))
         if sc.iface_nets:
             ctx.gap("firewall", "interface_network_not_evaluated", scope=sc.ref, firewall=sc.label)
+    await _fortigate_sdwan(ctx)
+
+
+async def _fortigate_sdwan(ctx: Ctx) -> None:
+    """FortiGate SD-WAN 設定裡寫著這個位址：成員的下一跳閘道 / 來源位址、效能 SLA 的探測目標（0255）。"""
+    fgs = {s.id: s for s in ctx.sources_of("firewall") if s.kind == "fortigate"}
+    if not fgs:
+        return
+    for root in _addresses(ctx):
+        for m in (await ctx.session.execute(text("""
+            SELECT m.id, m.firewall_id, m.vdom, m.seq_num, m.interface, m.gateway, m.source, m.last_sync_at,
+                   f.name AS fw_name
+              FROM fortigate_sdwan_members m JOIN fortigate_firewalls f ON f.id = m.firewall_id
+             WHERE f.sync_sdwan AND (m.gateway = :ip OR m.source = :ip)
+             ORDER BY f.name, m.vdom, m.seq_num
+        """), {"ip": root.ip_text})).all():
+            src = fgs.get(m.firewall_id)
+            if src is None or ctx.in_scope(src, root) is False:
+                continue
+            label = f"{m.fw_name} SD-WAN #{m.seq_num} {m.interface or ''}".strip()
+            key = ctx.add(Evidence(key=f"fortigate_sdwan_member:{m.id}", source_type="firewall",
+                                   object_type="sdwan_member", object_id=m.id, integration_ref=f"fortigate:{m.firewall_id}",
+                                   label=label[:300], payload={"firewall": m.fw_name, "vdom": m.vdom,
+                                                               "interface": m.interface, "gateway": m.gateway,
+                                                               "source": m.source},
+                                   observed_at=m.last_sync_at, freshness=src.freshness))
+            for role in ("gateway", "source"):
+                if getattr(m, role) == root.ip_text:
+                    ctx.find(Finding(f"fw.sdwan_{role}", "sdwan_member", label[:300], [key], subject_id=m.id,
+                                     subject_key=role, match_kind="exact",
+                                     params={"address": root.ip_text, "firewall": m.fw_name,
+                                             "interface": m.interface or "", "seq": m.seq_num},
+                                     strength=ctx.strength_for(src, root)))
+        for h in (await ctx.session.execute(text("""
+            SELECT DISTINCT ON (h.firewall_id, h.vdom, h.name) h.id, h.firewall_id, h.vdom, h.name, h.server,
+                   h.protocol, h.last_sync_at, f.name AS fw_name
+              FROM fortigate_sdwan_health h JOIN fortigate_firewalls f ON f.id = h.firewall_id
+             WHERE f.sync_sdwan AND h.server ILIKE :like
+             ORDER BY h.firewall_id, h.vdom, h.name, h.interface
+        """), {"like": f"%{root.ip_text}%"})).all():
+            src = fgs.get(h.firewall_id)
+            if src is None or root.ip_text not in (h.server or "").split():
+                continue
+            label = f"{h.fw_name} SD-WAN {h.name}"
+            key = ctx.add(Evidence(key=f"fortigate_sdwan_health:{h.firewall_id}:{h.vdom}:{h.name}",
+                                   source_type="firewall", object_type="sdwan_health_check", object_id=h.id,
+                                   integration_ref=f"fortigate:{h.firewall_id}", label=label[:300],
+                                   payload={"firewall": h.fw_name, "vdom": h.vdom, "health_check": h.name,
+                                            "server": h.server, "protocol": h.protocol},
+                                   observed_at=h.last_sync_at, freshness=src.freshness))
+            ctx.find(Finding("fw.sdwan_health_server", "sdwan_health_check", label[:300], [key], subject_id=h.id,
+                             subject_key=h.name, match_kind="exact",
+                             params={"address": root.ip_text, "firewall": h.fw_name, "health_check": h.name,
+                                     "protocol": h.protocol or ""},
+                             strength=ctx.strength_for(src, root)))
 
 
 def _object_rule(ctx: Ctx, kind: str, member: str, old: Any, new: Any, meta: dict[str, Any]) -> str:
@@ -847,12 +1054,15 @@ async def nat(ctx: Ctx) -> None:
         ctx.gap("nat", "nat_unresolved_address_not_stored", affected="nat")
     ids = [r.ip_id for r in ctx.roots]
     by_id = {r.ip_id: r for r in ctx.roots}
+    by_ip = {r.ip_text: r for r in ctx.roots}
+    # ext_address：規則上寫的對外位址。已經連到某一筆 IP 記錄的以連結為準（重疊網段不可只比文字）
     rows = (await ctx.session.execute(text("""
-        SELECT id, name, type, src_ip_id, dst_ip_id, disabled, source_origin, protocol, dst_port, device_id
+        SELECT id, name, type, src_ip_id, dst_ip_id, disabled, source_origin, protocol, dst_port, device_id, ext_address
           FROM nat_translations WHERE src_ip_id = ANY(:ids) OR dst_ip_id = ANY(:ids)
-    """), {"ids": ids})).all() if ids else []
+            OR (src_ip_id IS NULL AND ext_address = ANY(:ips))
+    """), {"ids": ids, "ips": list(by_ip)})).all() if ids else []
     for n in rows:
-        root = by_id.get(n.dst_ip_id) or by_id.get(n.src_ip_id)
+        root = by_id.get(n.dst_ip_id) or by_id.get(n.src_ip_id) or by_ip.get(n.ext_address)
         side = "dst" if n.dst_ip_id in by_id else "src"
         # 名稱帶上防火牆與埠：同名的「Reverse Proxy」好幾條才分得出來（2026-10-21 稽核）
         fw_name = _origin_name(ctx, n.source_origin)
@@ -909,7 +1119,7 @@ async def monitoring(ctx: Ctx) -> None:
     texts = [r.ip_text for r in ctx.roots]
     by_text = {r.ip_text: r for r in ctx.roots}
     by_id = {r.ip_id: r for r in ctx.roots}
-    # Zabbix 與 LibreNMS 的清單是全域讀取（比照各自的唯讀頁面）
+    # Zabbix、Checkmk 與 LibreNMS 的清單是全域讀取（比照各自的唯讀頁面）
     if ctx.global_read:
         for h in (await ctx.session.execute(text("""
             SELECT h.id, h.host, h.name, host(h.ip) AS ip, h.jt_ipam_address_id, h.instance_id, h.synced_at
@@ -926,6 +1136,24 @@ async def monitoring(ctx: Ctx) -> None:
                                    label=(h.name or h.host)[:300], payload={"host": h.host, "ip": h.ip},
                                    observed_at=h.synced_at, freshness=src.freshness if src else "unknown"))
             ctx.find(Finding("monitoring.zabbix_host", "zabbix_host", (h.name or h.host)[:300], [key],
+                             subject_id=h.id, match_kind="exact", params={"address": root.ip_text},
+                             strength=ctx.strength_for(src, root)))
+        # Checkmk：同 Zabbix（主機的監控位址寫在 Checkmk 的設定裡，改址要一起改）
+        for h in (await ctx.session.execute(text("""
+            SELECT h.id, h.host_name, h.alias, host(h.ip) AS ip, h.jt_ipam_address_id, h.instance_id, h.synced_at
+              FROM checkmk_hosts h WHERE h.jt_ipam_address_id = ANY(:ids) OR host(h.ip) = ANY(:texts)
+        """), {"ids": ids, "texts": texts})).all():
+            root = by_id.get(h.jt_ipam_address_id) or by_text.get(h.ip)
+            if root is None:
+                continue
+            src = ctx.source("checkmk", h.instance_id)
+            if ctx.in_scope(src, root) is False:
+                continue
+            key = ctx.add(Evidence(key=f"checkmk_host:{h.id}", source_type="monitoring", object_type="checkmk_host",
+                                   object_id=h.id, integration_ref=f"checkmk:{h.instance_id}",
+                                   label=h.host_name[:300], payload={"host": h.host_name, "alias": h.alias, "ip": h.ip},
+                                   observed_at=h.synced_at, freshness=src.freshness if src else "unknown"))
+            ctx.find(Finding("monitoring.checkmk_host", "checkmk_host", h.host_name[:300], [key],
                              subject_id=h.id, match_kind="exact", params={"address": root.ip_text},
                              strength=ctx.strength_for(src, root)))
         dev = ctx.scenario.device_id
@@ -975,12 +1203,12 @@ async def monitoring(ctx: Ctx) -> None:
                              visibility=("admin", None)))
     for root in ctx.roots:
         o = (await ctx.session.execute(text(
-            "SELECT ocs_id, ocs_tag, last_seen_ocs, hostname FROM ip_addresses WHERE id = :id AND ocs_id IS NOT NULL"),
+            "SELECT ocs_id, ocs_server_id, ocs_tag, last_seen_ocs, hostname FROM ip_addresses WHERE id = :id AND ocs_id IS NOT NULL"),
             {"id": root.ip_id})).first()
         if o is not None:
-            # 時效用 OCS 來源的（以前寫死「未知」）；IP 記錄沒記是哪一台 OCS，只有一台時才對得上
+            # 時效用 OCS 來源的（以前寫死「未知」）；0260 以前寫入的沒記是哪一套，只有一套時才對得上
             ocs = [s for s in ctx.sources if s.kind == "ocs"]
-            osrc = ocs[0] if len(ocs) == 1 else None
+            osrc = ctx.source("ocs", o.ocs_server_id) if o.ocs_server_id else (ocs[0] if len(ocs) == 1 else None)
             key = ctx.add(Evidence(key=f"ocs:{root.ip_id}", source_type="monitoring", object_type="ocs_computer",
                                    object_key=str(o.ocs_id), label=f"OCS #{o.ocs_id}", payload={"tag": o.ocs_tag},
                                    integration_ref=osrc.ref if osrc else None, observed_at=o.last_seen_ocs,
@@ -1000,6 +1228,17 @@ async def monitoring(ctx: Ctx) -> None:
                                freshness=rsrc.freshness if rsrc else "unknown", visibility=("admin", None)))
         ctx.find(Finding("monitoring.rustdesk_peer", "rustdesk_peer", f"RustDesk {p.rustdesk_id}", [key],
                          subject_id=p.id, params={"address": root.ip_text}, visibility=("admin", None)))
+    # 憑證派送代理：最後回報的來源位址是這個 IP（裝在這台主機上；對應到裝置但從別的位址回報的不受這次改址影響）
+    for a in (await ctx.session.execute(text("""
+        SELECT id, name, last_source_ip, last_seen_at FROM cert_agents WHERE last_source_ip = ANY(:texts)
+    """), {"texts": texts})).all():
+        root = by_text[a.last_source_ip]
+        key = ctx.add(Evidence(key=f"cert_agent:{a.id}", source_type="monitoring", object_type="cert_agent",
+                               object_id=a.id, label=a.name[:300], payload={"source_ip": a.last_source_ip},
+                               observed_at=a.last_seen_at, freshness="unknown", visibility=("admin", None)))
+        ctx.find(Finding("monitoring.cert_agent", "cert_agent", a.name[:300], [key], subject_id=a.id,
+                         match_kind="exact", params={"address": root.ip_text, "agent": a.name},
+                         visibility=("admin", None)))
 
 
 # ─────────────────── 虛擬化 ───────────────────
@@ -1154,3 +1393,103 @@ async def certs(ctx: Ctx) -> None:
                                    observed_at=a.last_seen_at, freshness="current", visibility=("admin", None)))
             ctx.find(Finding("device.cert_agent", "cert_agent", a.name, [key], subject_id=a.id,
                              params={"certificates": len(a.scope_cert_ids or [])}, visibility=("admin", None)))
+
+
+async def kubernetes(ctx: Ctx) -> None:
+    """Kubernetes：舊位址是節點 IP（kubelet 憑證、etcd 都綁 IP，改址要重建節點）、Service／Pod 佔用的位址、
+    Ingress／Gateway／Route 名稱指向的位址（DNS 要跟著改），或落在位址集區裡（可能已經或之後會被發出去）。
+    全域讀取才看得到（同叢集頁）。"""
+    if not ctx.sources_of("virt") or not ctx.allowed("virt"):
+        return
+    ids = [r.ip_id for r in ctx.roots]
+    texts = [r.ip_text for r in ctx.roots]
+    by_text = {r.ip_text: r for r in ctx.roots}
+    by_id = {r.ip_id: r for r in ctx.roots}
+    params = {"ids": ids, "texts": texts}
+    for n in (await ctx.session.execute(text("""
+        SELECT n.id, n.name, n.roles, n.ready, host(n.ip) AS ip, n.jt_ipam_address_id, n.cluster_id, n.synced_at,
+               c.name AS cluster
+          FROM k8s_nodes n JOIN k8s_clusters c ON c.id = n.cluster_id
+         WHERE n.jt_ipam_address_id = ANY(:ids) OR host(n.ip) = ANY(:texts)
+    """), params)).all() if ids else []:
+        root = by_id.get(n.jt_ipam_address_id) or by_text.get(n.ip)
+        src = ctx.source("k8s", n.cluster_id)
+        if root is None or ctx.in_scope(src, root) is False:
+            continue
+        label = f"{n.cluster}/{n.name}"[:300]
+        key = ctx.add(Evidence(key=f"k8s_node:{n.id}", source_type="virt", object_type="k8s_node", object_id=n.id,
+                               integration_ref=f"k8s:{n.cluster_id}", label=label,
+                               payload={"roles": n.roles, "ready": n.ready, "ip": n.ip},
+                               observed_at=n.synced_at, freshness=src.freshness if src else "unknown"))
+        ctx.find(Finding("virt.k8s_node", "k8s_node", label, [key], subject_id=n.id, match_kind="exact",
+                         params={"address": root.ip_text, "cluster": n.cluster},
+                         strength=ctx.strength_for(src, root)))
+    for s in (await ctx.session.execute(text("""
+        SELECT s.id, s.namespace, s.name, s.kind, host(s.ip) AS ip, s.jt_ipam_address_id, s.cluster_id, s.synced_at,
+               c.name AS cluster
+          FROM k8s_service_ips s JOIN k8s_clusters c ON c.id = s.cluster_id
+         WHERE s.jt_ipam_address_id = ANY(:ids) OR host(s.ip) = ANY(:texts)
+    """), params)).all() if ids else []:
+        root = by_id.get(s.jt_ipam_address_id) or by_text.get(s.ip)
+        src = ctx.source("k8s", s.cluster_id)
+        if root is None or ctx.in_scope(src, root) is False:
+            continue
+        label = f"{s.cluster}/{s.namespace}/{s.name}"[:300]
+        key = ctx.add(Evidence(key=f"k8s_service_ip:{s.id}", source_type="virt", object_type="k8s_service_ip",
+                               object_id=s.id, integration_ref=f"k8s:{s.cluster_id}", label=label,
+                               payload={"kind": s.kind, "ip": s.ip}, observed_at=s.synced_at,
+                               freshness=src.freshness if src else "unknown"))
+        rule = "virt.k8s_apiserver" if s.kind == "apiserver" else "virt.k8s_service_ip"
+        ctx.find(Finding(rule, "k8s_service_ip", label, [key], subject_id=s.id, match_kind="exact",
+                         params={"address": root.ip_text, "cluster": s.cluster, "kind": s.kind},
+                         strength=ctx.strength_for(src, root)))
+    hosts: dict[tuple[Any, Any], list[Any]] = {}
+    for h in (await ctx.session.execute(text("""
+        SELECT h.id, h.kind, h.namespace, h.name, h.host, host(h.ip) AS ip, h.jt_ipam_address_id, h.cluster_id,
+               h.synced_at, c.name AS cluster
+          FROM k8s_hostnames h JOIN k8s_clusters c ON c.id = h.cluster_id
+         WHERE h.jt_ipam_address_id = ANY(:ids) OR host(h.ip) = ANY(:texts)
+         ORDER BY h.host
+    """), params)).all() if ids else []:
+        root = by_id.get(h.jt_ipam_address_id) or by_text.get(h.ip)
+        if root is not None:
+            hosts.setdefault((h.cluster_id, root.ip_id), []).append((h, root))
+    # 一個叢集、一個位址合成一筆（Ingress 控制器的 LB 位址可能掛上百個名稱）
+    for (cid, _rid), items in hosts.items():
+        h0, root = items[0]
+        src = ctx.source("k8s", cid)
+        if ctx.in_scope(src, root) is False:
+            continue
+        names = sorted({h.host for h, _r in items})
+        label = f"{h0.cluster}: {', '.join(names[:3])}{' …' if len(names) > 3 else ''}"[:300]
+        keys = [ctx.add(Evidence(key=f"k8s_hostname:{h.id}", source_type="virt", object_type="k8s_hostname",
+                                 object_id=h.id, integration_ref=f"k8s:{cid}", label=f"{h.host} ({h.kind})"[:300],
+                                 payload={"kind": h.kind, "host": h.host, "namespace": h.namespace, "name": h.name},
+                                 observed_at=h.synced_at, freshness=src.freshness if src else "unknown"))
+                for h, _r in items[:50]]
+        ctx.find(Finding("virt.k8s_hostname", "k8s_hostname", label, keys, subject_id=h0.id, match_kind="exact",
+                         params={"address": root.ip_text, "cluster": h0.cluster, "hosts": ", ".join(names[:10]),
+                                 "count": len(names)},
+                         strength=ctx.strength_for(src, root)))
+    import ipaddress as _ip
+    pools = (await ctx.session.execute(text("""
+        SELECT p.id, p.provider, p.name, p.blocks, p.disabled, p.cluster_id, p.synced_at, c.name AS cluster
+          FROM k8s_ip_pools p JOIN k8s_clusters c ON c.id = p.cluster_id
+    """))).all()
+    for r in ctx.roots:
+        try:
+            v = int(_ip.ip_address(r.ip_text))
+        except ValueError:
+            continue
+        for p in pools:
+            if p.disabled or not any(int(_ip.ip_address(b["start"])) <= v <= int(_ip.ip_address(b["end"]))
+                                     for b in (p.blocks or [])):
+                continue
+            src = ctx.source("k8s", p.cluster_id)
+            label = f"{p.cluster}/{p.provider}:{p.name}"[:300]
+            key = ctx.add(Evidence(key=f"k8s_pool:{p.id}", source_type="virt", object_type="k8s_pool",
+                                   object_id=p.id, integration_ref=f"k8s:{p.cluster_id}", label=label,
+                                   payload={"provider": p.provider, "blocks": p.blocks}, observed_at=p.synced_at,
+                                   freshness=src.freshness if src else "unknown"))
+            ctx.find(Finding("virt.k8s_pool", "k8s_pool", label, [key], subject_id=p.id, match_kind="range_contains",
+                             params={"address": r.ip_text, "cluster": p.cluster, "pool": p.name}))

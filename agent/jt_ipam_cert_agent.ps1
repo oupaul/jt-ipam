@@ -23,6 +23,9 @@
     AGENT_KEY=<enrollment key>
     VERIFY_TLS=true             # set false only if the jt-ipam server cert is self-signed
     AUTO_UPDATE=true            # auto-update this script when the server has a newer one
+    AUTO_PIN=true               # an agent that does not verify jt-ipam switches to verifying it by
+                                # itself (Windows trust, else the server certificate's SHA-256), and
+                                # follows a certificate change signed by this jt-ipam; false = as above
     REMOVE_OLD_CERT=false       # delete the previously bound cert from the store after a
                                 # successful switch. Off by default: the same certificate
                                 # may still be bound elsewhere on this machine.
@@ -45,6 +48,13 @@
     # store  Import into LocalMachine\My only. For services you point at a thumbprint
     #        yourself (Exchange, RD Gateway, third-party apps).
     #
+    # Chain (every profile that imports into a store): intermediate CA certificates in the
+    # bundle go to LocalMachine\CA ("Intermediate Certification Authorities") automatically.
+    # The root goes to LocalMachine\Root ("Trusted Root Certification Authorities") only with
+    #        DEPLOY_1_INSTALL_ROOT=true
+    #        Adding a trusted root changes what this host trusts, so it is off by default; it is
+    #        needed only for a private / enterprise CA (public CA roots ship with Windows).
+    #
     # files  Write certificate files to paths you choose, then run an optional command.
     #        DEPLOY_1_FULLCHAIN=C:\apps\ssl\site.pem   DEPLOY_1_KEY=C:\apps\ssl\site.key
     #        DEPLOY_1_CRT=  DEPLOY_1_CHAIN=  DEPLOY_1_COMBINED=  DEPLOY_1_PFX=
@@ -66,7 +76,12 @@ param(
     [switch] $Help
 )
 
-$AGENT_VERSION = "1.1.0"
+$AGENT_VERSION = "1.3.0"
+
+# Public key (RSA) that signs this script: self-update only installs a copy whose signature verifies, so
+# neither a fake server nor a compromised one can push a script that runs as SYSTEM.
+$AGENT_SIGNING_MODULUS = "58yoM59293eHgMFKcrE6nWfpIWVQqHr7SJIhyXmCjaAQVoqwCY2VNqinJIMGGDE2wAiKKjxm8xSi+0Cx89/fF/hNAs59s+T9m8q4pV7f39QW/AeREcMj+1qk3Y+f4XbarAh2kd82f9eNx4mQ7P+1AIpyFTfPRsX/lzcNVZ8L9PcwgOA08qydmiuJ0yLNR987OMaWuc2wRIXjcYmwjYLXrpqxDC+jCccY2Ni25nCrJzJIoqGbhWJP5Ddu3lq/gD37DiNoqmleNYiDeEAM1/w7LtplmMF0Pn4QsMvcRzgORMwYoBFrT09ouC3iKiIcZNlDnlg9dBvpE1QmyY2EwLVxS7Y+FmMPyfgTvKQyT2s63+3KrXhR3nOESdfolZdbjW09dEybI6TPSRjAlQKl7cuIKyJeySlxeFu4ARscP6HcmoBNVpqLZP2epoDz0mORCeGG9U2K4yDDHZwrmI+U+/BvO7LX+hO8YXbYeONCuztgg1MiwFyWdPk+xg0/jC651a2N"
+$AGENT_SIGNING_EXPONENT = "AQAB"
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
@@ -131,7 +146,7 @@ Scheduled-run log: $STATE_DIR\last-run.log
 if ($Help) { Show-Usage; exit 0 }
 if ($ShowVersion) { Write-Output $AGENT_VERSION; exit 0 }
 
-# ─────────────────── Config ───────────────────
+# ------------------- Config -------------------
 
 function Read-ConfigFile {
     param([string] $Path)
@@ -178,6 +193,29 @@ try {
     exit 2
 }
 $VERIFY_TLS = Test-CfgTrue (Get-Cfg $CFG "VERIFY_TLS" "true")
+$CERT_SHA256 = (Get-Cfg $CFG "CERT_SHA256" "").Trim()
+$AUTO_PIN = Test-CfgTrue (Get-Cfg $CFG "AUTO_PIN" "true")
+# What the agent learned about jt-ipam by itself (see "Verifying jt-ipam without a reinstall" below)
+# wins over the config file; the installer removes it when it writes a new server check.
+$TRUST_FILE = Join-Path $STATE_DIR "trust"
+$TRUST_N = ""
+$TRUST_E = ""
+function Read-JtTrust {
+    if (-not (Test-Path -LiteralPath $TRUST_FILE)) { return }
+    try { $t = Read-ConfigFile -Path $TRUST_FILE } catch { return }
+    $mode = Get-Cfg $t "TRUST_MODE"
+    $sha = Get-Cfg $t "TRUST_SHA256"
+    if ($mode -eq "pinned" -and $sha -match '^[0-9A-Fa-f]{64}$') {
+        $script:CERT_SHA256 = $sha; $script:VERIFY_TLS = $true
+    } elseif ($mode -eq "ca") {
+        $script:CERT_SHA256 = ""; $script:VERIFY_TLS = $true
+    } else { return }
+    $n = Get-Cfg $t "TRUST_N"; $e = Get-Cfg $t "TRUST_E"
+    if ($n -match '^[A-Za-z0-9+/]+={0,2}$' -and $e -match '^[A-Za-z0-9+/]+={0,2}$') { $script:TRUST_N = $n; $script:TRUST_E = $e }
+}
+Read-JtTrust
+# How the agent makes sure it talks to the real jt-ipam (reported to the server, shown on the agent list).
+$TLS_MODE = if ($CERT_SHA256) { "pinned" } elseif (-not $VERIFY_TLS) { "insecure" } else { "ca" }
 $AUTO_UPDATE = Test-CfgTrue (Get-Cfg $CFG "AUTO_UPDATE" "true")
 $REMOVE_OLD_CERT = Test-CfgTrue (Get-Cfg $CFG "REMOVE_OLD_CERT" "false")
 $API = "$SERVER/api/v1/cert-agents"
@@ -190,18 +228,77 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = $proto
 } catch { Write-Dbg "could not raise SecurityProtocol: $($_.Exception.Message)" }
 
-if (-not $VERIFY_TLS) {
-    Write-Dbg "TLS verification disabled for calls to $SERVER"
-    [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+function Enable-JtPin {
+    <# Only trust the jt-ipam server whose certificate has this SHA-256 (hex). Works with a self-signed
+       server certificate; any other server -- including one posing as jt-ipam -- is refused before the
+       agent key is sent. The check is compiled C#: a PowerShell script block as the callback can run on a
+       thread without a runspace and fail. #>
+    param([string] $Sha256, [int] $Mode = 1)
+    if (-not ("JtPin" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+public static class JtPin {
+    public static string Sha256 = "";
+    // 1 = certificate SHA-256 pin, 2 = normal (CA) verification, 0 = no verification
+    public static int Mode = 1;
+    // set when a certificate was refused: jt-ipam may have changed its certificate
+    public static bool Refused = false;
+    public static bool Check(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+        if (Mode == 0) return true;
+        bool ok;
+        if (Mode == 2) {
+            ok = errors == SslPolicyErrors.None;
+        } else if (cert == null) {
+            ok = false;
+        } else {
+            using (SHA256 h = SHA256.Create()) {
+                string got = BitConverter.ToString(h.ComputeHash(cert.GetRawCertData())).Replace("-", "");
+                ok = string.Equals(got, Sha256.Replace(":", ""), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        if (!ok) Refused = true;
+        return ok;
+    }
+}
+"@
+    }
+    [JtPin]::Sha256 = $Sha256
+    [JtPin]::Mode = $Mode
+    [Net.ServicePointManager]::ServerCertificateValidationCallback =
+        [Delegate]::CreateDelegate([Net.Security.RemoteCertificateValidationCallback], [JtPin].GetMethod("Check"))
 }
 
-# ─────────────────── HTTP ───────────────────
+# The check is installed for every mode (one compiled callback, see Enable-JtPin). If compiling is not
+# possible here, fall back to what older agents did; switching to verification by itself is then off.
+$JT_CALLBACK = $true
+function Set-JtTlsMode {
+    $script:TLS_MODE = if ($CERT_SHA256) { "pinned" } elseif (-not $VERIFY_TLS) { "insecure" } else { "ca" }
+    if (-not $JT_CALLBACK) { return }
+    if ($CERT_SHA256) { Enable-JtPin -Sha256 $CERT_SHA256 }
+    elseif (-not $VERIFY_TLS) { Enable-JtPin -Sha256 "" -Mode 0 }
+    else { Enable-JtPin -Sha256 "" -Mode 2 }
+}
+try {
+    Set-JtTlsMode
+    if ($CERT_SHA256) { Write-Dbg "pinned to the jt-ipam server certificate $CERT_SHA256" }
+    elseif (-not $VERIFY_TLS) { Write-Dbg "TLS verification disabled for calls to $SERVER" }
+} catch {
+    $JT_CALLBACK = $false
+    Write-Log "warning: could not set up the certificate check ($($_.Exception.Message))"
+    if ($CERT_SHA256) { Write-Log "the server pin cannot be enforced; not connecting"; exit 2 }
+    if (-not $VERIFY_TLS) { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+}
+
+# ------------------- HTTP -------------------
 
 function Invoke-Jt {
     <# Returns the raw response body as a byte[]. Used for both text and binary parts so the
        PKCS#12 blob never has to touch the disk. #>
     param([string] $Url, [hashtable] $ExtraHeaders = @{})
-    $headers = @{ "X-Agent-Key" = $AGENT_KEY; "X-Agent-Version" = "$AGENT_VERSION-win" }
+    $headers = @{ "X-Agent-Key" = $AGENT_KEY; "X-Agent-Version" = "$AGENT_VERSION-win"; "X-Agent-Tls" = $TLS_MODE }
     foreach ($k in $ExtraHeaders.Keys) { $headers[$k] = $ExtraHeaders[$k] }
     Write-Dbg "GET $Url"
     $r = Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec 30
@@ -210,23 +307,115 @@ function Invoke-Jt {
 
 function Invoke-JtText { param([string] $Url) return [Text.Encoding]::UTF8.GetString((Invoke-Jt -Url $Url)) }
 
-# ─────────────────── Certificate store ───────────────────
+# ------------------- Certificate store -------------------
 
 function Import-JtCertificate {
     <# Import a PKCS#12 blob into LocalMachine\My straight from memory and return its
        thumbprint. Deliberately never writes the PFX to disk: it holds the private key, and a
-       temp file would leave it readable on the filesystem until the file is cleaned up. #>
-    param([byte[]] $Pfx, [string] $Password, [string] $StoreName = "My")
+       temp file would leave it readable on the filesystem until the file is cleaned up.
+       The whole bundle is read: the certificate with the private key goes to $StoreName, the
+       rest of the chain to the CA stores (Install-JtChain). Taking only one certificate left the
+       intermediates out, and IIS may then not send them -- clients see an incomplete chain. #>
+    param([byte[]] $Pfx, [string] $Password, [string] $StoreName = "My", [string] $Cert = "",
+          [bool] $InstallRoot = $false)
     $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::MachineKeySet -bor `
              [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet -bor `
              [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
-    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($Pfx, $Password, $flags)
+    $all = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+    $all.Import($Pfx, $Password, $flags)
+    $leaf = $null
+    foreach ($c in $all) { if ($c.HasPrivateKey) { $leaf = $c; break } }
+    if (-not $leaf) { throw "the bundle from jt-ipam has no certificate with a private key" }
     # StoreName is normally "My". A domain controller serving LDAPS reads its certificate
     # from the service store "NTDS\My" instead -- putting it in LocalMachine\My does nothing.
     $store = [Security.Cryptography.X509Certificates.X509Store]::new($StoreName, "LocalMachine")
     $store.Open("ReadWrite")
-    try { $store.Add($cert) } finally { $store.Close() }
-    return $cert.Thumbprint
+    try { $store.Add($leaf) } finally { $store.Close() }
+    Install-JtChain -Certs $all -LeafThumbprint $leaf.Thumbprint -InstallRoot $InstallRoot -Cert $Cert
+    $check = Test-JtChain -Leaf $leaf -Bundle $all
+    Write-Log "[$Cert/chain] $check"
+    if ($Cert) {
+        $script:JtChainNote[$Cert] = (@($script:JtChainNote[$Cert], $check) | Where-Object { $_ }) -join "; "
+    }
+    return $leaf.Thumbprint
+}
+
+function Test-JtChain {
+    <# Build the chain the way Windows (and IIS, which sends intermediates from these stores) will,
+       and say in one line whether it is complete and ends at a trusted root. Revocation is not
+       checked: the host may have no internet access, and that is a different question. #>
+    param([Security.Cryptography.X509Certificates.X509Certificate2] $Leaf,
+          [Security.Cryptography.X509Certificates.X509Certificate2Collection] $Bundle = $null)
+    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new($true)
+    $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+    try {
+        $ok = $chain.Build($Leaf)
+        $n = $chain.ChainElements.Count
+        $top = if ($n -gt 0) { $chain.ChainElements[$n - 1].Certificate.Subject -replace '^.*?CN=([^,]+).*$', '$1' } else { "" }
+        if ($ok) { return "chain verified ($n certificates, trusted root '$top')" }
+        $flags = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() })
+        if ($flags -match "PartialChain") {
+            # Windows says "partial" both when an intermediate is missing and when the root is
+            # nowhere on the host. A root that came in the bundle but was not installed
+            # (INSTALL_ROOT off) is the second case -- saying "intermediate missing" would send
+            # the admin looking for the wrong certificate.
+            $issuer = if ($n -gt 0) { $chain.ChainElements[$n - 1].Certificate.Issuer } else { $Leaf.Issuer }
+            $issuerName = $issuer -replace '^.*?CN=([^,]+).*$', '$1'
+            if ($Bundle) {
+                foreach ($c in $Bundle) {
+                    if ($c.Subject -eq $issuer -and $c.Subject -eq $c.Issuer) {
+                        return "CHAIN NOT TRUSTED: root '$issuerName' came with the certificate but is not installed (private CA: set DEPLOY_<N>_INSTALL_ROOT=true)"
+                    }
+                }
+            }
+            return "CHAIN INCOMPLETE: no certificate for issuer '$issuerName' on this host (an intermediate or the root is missing; upload the full chain to jt-ipam)"
+        }
+        if ($flags -match "UntrustedRoot") { return "CHAIN NOT TRUSTED: root '$top' is not trusted on this host (private CA: set DEPLOY_<N>_INSTALL_ROOT=true)" }
+        if ($flags -match "NotTimeValid") { return "CHAIN INVALID: a certificate in the chain is expired or not yet valid" }
+        return "CHAIN INVALID: " + ($flags -join ", ")
+    } finally { $chain.Reset() }
+}
+
+function Install-JtChain {
+    <# Put the CA certificates that came with the server certificate where Windows looks for them:
+       intermediates (CA, not self-signed) -> LocalMachine\CA, always -- that store only completes
+       chains, it makes the host trust nothing new. The root (self-signed CA) -> LocalMachine\Root
+       only with DEPLOY_<N>_INSTALL_ROOT=true: a trusted root changes what this host trusts, and doing
+       it by default would let a compromised server plant a root on every Windows host.
+       Certificates that are not CAs are left alone; ones already in the store are not added again. #>
+    param([Security.Cryptography.X509Certificates.X509Certificate2Collection] $Certs,
+          [string] $LeafThumbprint, [bool] $InstallRoot, [string] $Cert = "")
+    $notes = [System.Collections.ArrayList]::new()
+    foreach ($c in $Certs) {
+        if ($c.Thumbprint -eq $LeafThumbprint -or $c.HasPrivateKey) { continue }
+        $isCa = $false
+        foreach ($ext in $c.Extensions) {
+            if ($ext -is [Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]) {
+                $isCa = $ext.CertificateAuthority
+            }
+        }
+        if (-not $isCa) { continue }
+        $selfSigned = ($c.Subject -eq $c.Issuer)
+        $name = ($c.Subject -replace '^.*?CN=([^,]+).*$', '$1')
+        if ($selfSigned -and -not $InstallRoot) {
+            $null = $notes.Add("root '$name' not installed (INSTALL_ROOT is off)")
+            continue
+        }
+        $target = if ($selfSigned) { "Root" } else { "CA" }
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new($target, "LocalMachine")
+        $store.Open("ReadWrite")
+        try {
+            $found = $store.Certificates.Find("FindByThumbprint", $c.Thumbprint, $false)
+            if ($found.Count -gt 0) {
+                $null = $notes.Add("'$name' already in LocalMachine\$target")
+            } else {
+                $store.Add($c)
+                $null = $notes.Add("'$name' added to LocalMachine\$target")
+                Write-Log "[$Cert/chain] '$name' added to LocalMachine\$target"
+            }
+        } finally { $store.Close() }
+    }
+    if ($Cert) { $script:JtChainNote[$Cert] = ($notes -join "; ") }
 }
 
 function Remove-JtCertificate {
@@ -241,7 +430,7 @@ function Remove-JtCertificate {
     } finally { $store.Close() }
 }
 
-# ─────────────────── Bindings ───────────────────
+# ------------------- Bindings -------------------
 
 function ConvertTo-BindingParts {
     <# "0.0.0.0:443" -> non-SNI ipport ; "www.example.com:443" -> SNI hostnameport.
@@ -325,13 +514,19 @@ function Set-HttpSysCertificate {
     Write-Dbg "netsh add sslcert $($Parts.Key) -> $Thumbprint"
 }
 
-# ─────────────────── Reporting ───────────────────
+# ------------------- Reporting -------------------
 
 $script:ReportLines = New-Object Collections.ArrayList
+
+$script:JtChainNote = @{}
 
 function Add-Report {
     param([string] $Cert, [string] $Profile, [string] $Status,
           [string] $Fingerprint, [string] $NotAfter, [string] $Message = "")
+    # Report where this import put the certificate chain (recorded by Install-JtChain)
+    if ($Status -eq "ok" -and $script:JtChainNote.ContainsKey($Cert) -and $script:JtChainNote[$Cert]) {
+        $Message = if ($Message) { "$Message; chain: $($script:JtChainNote[$Cert])" } else { "chain: $($script:JtChainNote[$Cert])" }
+    }
     $msg = ($Message -replace "`t", " ") -replace "`r?`n", " "
     $dry = if ($DryRun) { "1" } else { "0" }
     $null = $script:ReportLines.Add(("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}" -f `
@@ -342,7 +537,7 @@ function Send-Report {
     if ($script:ReportLines.Count -eq 0) { return }
     $body = ($script:ReportLines -join "`n") + "`n"
     try {
-        $headers = @{ "X-Agent-Key" = $AGENT_KEY; "X-Agent-Version" = "$AGENT_VERSION-win" }
+        $headers = @{ "X-Agent-Key" = $AGENT_KEY; "X-Agent-Version" = "$AGENT_VERSION-win"; "X-Agent-Tls" = $TLS_MODE }
         $null = Invoke-WebRequest -Uri "$API/report" -Method Post -Headers $headers `
             -ContentType "text/plain" -Body ([Text.Encoding]::UTF8.GetBytes($body)) `
             -UseBasicParsing -TimeoutSec 30
@@ -351,7 +546,7 @@ function Send-Report {
     }
 }
 
-# ─────────────────── State ───────────────────
+# ------------------- State -------------------
 
 function Get-DeploymentTarget {
     <# What makes this deployment distinct from another one using the same certificate and
@@ -398,7 +593,7 @@ function Set-StateFingerprint {
     Set-Content -LiteralPath $STATE_FILE -Value $keep -Encoding UTF8
 }
 
-# ─────────────────── Deployment ───────────────────
+# ------------------- Deployment -------------------
 
 function Get-CertificatePfx {
     <# Fetch the certificate as a Windows-importable PKCS#12. The password is random per run
@@ -436,7 +631,7 @@ function Invoke-DeployIis {
     Write-Dbg "registered on $($parts.Key): $(if ($old) { $old } else { '(nothing)' })"
 
     $bundle = Get-CertificatePfx -Cert $Cert
-    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password
+    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password -Cert $Cert -InstallRoot (Test-CfgTrue (Get-Cfg $D "INSTALL_ROOT" "false"))
     Write-Log "[$Cert/iis] imported into LocalMachine\My ($thumb)"
 
     if ($old -eq $thumb) {
@@ -548,7 +743,7 @@ function Invoke-DeployWinrm {
 
     $old = Get-ServedThumbprint -TargetHost $probeHost -Port $port -SniHost $probeHost
     $bundle = Get-CertificatePfx -Cert $Cert
-    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password
+    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password -Cert $Cert -InstallRoot (Test-CfgTrue (Get-Cfg $D "INSTALL_ROOT" "false"))
     Write-Log "[$Cert/winrm] imported into LocalMachine\My ($thumb)"
     if ($old -eq $thumb) {
         Add-Report $Cert "winrm" "ok" $Fingerprint $NotAfter "already in use on :$port"
@@ -565,8 +760,8 @@ function Invoke-DeployWinrm {
             "@{Hostname=`"$env:COMPUTERNAME`";CertificateThumbprint=`"$thumb`"}")
     }
     if ($r.ExitCode -ne 0) {
-        # 最常見的原因不是權限，是憑證不符合 WinRM 的要求：CN/SAN 必須含這台的主機名稱，
-        # 且要有「伺服器驗證」EKU。單看 WSManFault 看不出這件事，所以明講。
+        # The usual cause is not permissions but a certificate WinRM will not take: its CN/SAN must
+        # include this host's name and it needs the Server Authentication EKU. WSManFault does not say so.
         $why = "$($r.Brief) -- WinRM requires the certificate's CN/SAN to include this host's " +
                "name ($env:COMPUTERNAME) and to have the Server Authentication EKU"
         Write-Log "[$Cert/winrm] could not configure the listener: $why"
@@ -616,7 +811,7 @@ function Invoke-DeployRdp {
     $old = $ts.SSLCertificateSHA1Hash
 
     $bundle = Get-CertificatePfx -Cert $Cert
-    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password
+    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password -Cert $Cert -InstallRoot (Test-CfgTrue (Get-Cfg $D "INSTALL_ROOT" "false"))
     Write-Log "[$Cert/rdp] imported into LocalMachine\My ($thumb)"
     if ($old -eq $thumb) {
         Add-Report $Cert "rdp" "ok" $Fingerprint $NotAfter "already in use"
@@ -667,7 +862,7 @@ function Invoke-DeployStore {
     }
     $storeName = Get-Cfg $D "STORE" "My"
     $bundle = Get-CertificatePfx -Cert $Cert
-    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password -StoreName $storeName
+    $thumb = Import-JtCertificate -Pfx $bundle.Bytes -Password $bundle.Password -StoreName $storeName -Cert $Cert -InstallRoot (Test-CfgTrue (Get-Cfg $D "INSTALL_ROOT" "false"))
     Write-Log "[$Cert/store] imported into LocalMachine\$storeName ($thumb)"
 
     # Once the certificate is in NTDS\My the domain controller still has to be told, or it
@@ -766,13 +961,26 @@ function Invoke-DeployFiles {
     return $true
 }
 
-# ─────────────────── Self-update ───────────────────
+# ------------------- Self-update -------------------
 
 function Get-FileSha256 {
     param([string] $Path)
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return -join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString("x2") }) }
     finally { $sha.Dispose() }
+}
+
+function Test-JtSignature {
+    <# $true when $Bytes carries a valid signature (base64 RSA / SHA-256) from the jt-ipam signing key. #>
+    param([byte[]] $Bytes, [string] $SignatureB64)
+    try {
+        $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+        $kp = New-Object Security.Cryptography.RSAParameters
+        $kp.Modulus = [Convert]::FromBase64String($AGENT_SIGNING_MODULUS)
+        $kp.Exponent = [Convert]::FromBase64String($AGENT_SIGNING_EXPONENT)
+        $rsa.ImportParameters($kp)
+        return $rsa.VerifyData($Bytes, "SHA256", [Convert]::FromBase64String($SignatureB64.Trim()))
+    } catch { return $false }
 }
 
 function Invoke-SelfUpdate {
@@ -784,9 +992,17 @@ function Invoke-SelfUpdate {
     Write-Log "[update] server has a newer agent, downloading update..."
     $tmp = "$SELF.new"
     try {
-        [IO.File]::WriteAllBytes($tmp, (Invoke-Jt -Url "$API/agent.ps1"))
+        $bytes = Invoke-Jt -Url "$API/agent.ps1"
+        [IO.File]::WriteAllBytes($tmp, $bytes)
         if ((Get-FileSha256 -Path $tmp) -ne $ServerSha) {
             Write-Log "[update] downloaded sha mismatch, skipping this round"
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            return
+        }
+        # Only a copy signed with the jt-ipam signing key replaces this script (it runs as SYSTEM).
+        $sig = Invoke-JtText -Url "$API/agent.ps1.sig"
+        if (-not (Test-JtSignature -Bytes $bytes -SignatureB64 $sig)) {
+            Write-Log "[update] SIGNATURE CHECK FAILED - the downloaded agent is not signed by jt-ipam; not installing it"
             Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
             return
         }
@@ -804,16 +1020,135 @@ function Invoke-SelfUpdate {
     }
 }
 
-# ─────────────────── Main ───────────────────
+# ------------------- Verifying jt-ipam without a reinstall -------------------
+# Agents installed before jt-ipam 1.0.20 do not verify the server. Instead of asking for a reinstall on
+# every host, the agent switches by itself (AUTO_PIN): it fetches jt-ipam's trust data (the server
+# certificate's SHA-256, signed with this jt-ipam's own identity key; the agent key is never sent with it),
+# tries normal Windows verification, else pins the certificate, and only keeps a setting it actually
+# connected with. It remembers the identity key: when jt-ipam later changes its certificate, the new one is
+# accepted only with a valid signature from that identity, and only after connecting with it.
+
+function Test-JtRsa {
+    <# $true when $SignatureB64 is a valid RSA / SHA-256 signature of $Bytes by the key (modulus, exponent). #>
+    param([byte[]] $Bytes, [string] $SignatureB64, [string] $ModulusB64, [string] $ExponentB64)
+    try {
+        $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+        $kp = New-Object Security.Cryptography.RSAParameters
+        $kp.Modulus = [Convert]::FromBase64String($ModulusB64)
+        $kp.Exponent = [Convert]::FromBase64String($ExponentB64)
+        $rsa.ImportParameters($kp)
+        return $rsa.VerifyData($Bytes, "SHA256", [Convert]::FromBase64String($SignatureB64.Trim()))
+    } catch { return $false }
+}
+
+function Get-JtTrustData {
+    <# jt-ipam's signed trust data, checked with the given mode (0 none, 1 pin, 2 Windows trust). No agent key. #>
+    param([int] $Mode, [string] $Sha256 = "")
+    $oldMode = [JtPin]::Mode; $oldSha = [JtPin]::Sha256
+    [JtPin]::Mode = $Mode; [JtPin]::Sha256 = $Sha256
+    try {
+        # A new connection each time: a reused one would skip the check being tried
+        $r = Invoke-WebRequest -Uri "$SERVER/api/v1/agent-trust" -UseBasicParsing -TimeoutSec 20 -DisableKeepAlive
+        return [Text.Encoding]::ASCII.GetString($r.RawContentStream.ToArray())
+    } catch { return $null }
+    finally { [JtPin]::Mode = $oldMode; [JtPin]::Sha256 = $oldSha }
+}
+
+function ConvertFrom-JtTrust {
+    param([string] $Text)
+    if (-not $Text) { return $null }
+    $i = $Text.IndexOf("`nsig=")
+    if ($i -lt 0) { return $null }
+    $f = @{}
+    foreach ($line in $Text.Substring(0, $i).Split("`n")) {
+        $j = $line.IndexOf("=")
+        if ($j -gt 0) { $f[$line.Substring(0, $j)] = $line.Substring($j + 1) }
+    }
+    $f["_body"] = [Text.Encoding]::ASCII.GetBytes($Text.Substring(0, $i + 1))
+    $f["_sig"] = $Text.Substring($i + 5).Trim()
+    if ($f["jt-ipam-agent-trust"] -ne "1" -or "$($f["cert_sha256"])" -notmatch '^[0-9A-Fa-f]{64}$') { return $null }
+    if (-not $f["identity_n"] -or -not $f["identity_e"]) { return $null }
+    return $f
+}
+
+function Save-JtTrust {
+    param([string] $Mode, [string] $Sha256, [string] $N, [string] $E)
+    try {
+        $tmp = "$TRUST_FILE.new"
+        [IO.File]::WriteAllText($tmp, "TRUST_MODE=$Mode`r`nTRUST_SHA256=$Sha256`r`nTRUST_N=$N`r`nTRUST_E=$E`r`n")
+        Set-PrivateFileAcl -Path $tmp
+        Move-Item -LiteralPath $tmp -Destination $TRUST_FILE -Force
+    } catch {
+        Write-Log "[trust] cannot save $TRUST_FILE : $($_.Exception.Message)"
+        return $false
+    }
+    Read-JtTrust
+    Set-JtTlsMode
+    return $true
+}
+
+function Update-JtTrust {
+    <# Learn jt-ipam's identity once; an agent that does not verify the server switches to verifying it. #>
+    if (-not $JT_CALLBACK -or -not $SERVER.StartsWith("https://") -or -not $AUTO_PIN -or $TRUST_N) { return }
+    $mode = switch ($TLS_MODE) { "pinned" { 1 } "ca" { 2 } default { 0 } }
+    $f = ConvertFrom-JtTrust (Get-JtTrustData -Mode $mode -Sha256 $CERT_SHA256)
+    if (-not $f -or -not (Test-JtRsa $f["_body"] $f["_sig"] $f["identity_n"] $f["identity_e"])) { return }
+    $n = $f["identity_n"]; $e = $f["identity_e"]; $sha = $f["cert_sha256"].ToUpperInvariant()
+    if ($TLS_MODE -eq "pinned") {
+        if ($sha -eq $CERT_SHA256.Replace(":", "")) { $null = Save-JtTrust "pinned" $sha $n $e }
+    } elseif ($TLS_MODE -eq "ca") {
+        $null = Save-JtTrust "ca" "" $n $e
+    } elseif ($f["auto_pin"] -ne "1") {
+        Write-Dbg "[trust] switching automatically is turned off on jt-ipam"
+    } elseif (Get-JtTrustData -Mode 2) {
+        if (Save-JtTrust "ca" "" $n $e) { Write-Log "[trust] now verifying jt-ipam's certificate (Windows trust)" }
+    } elseif (Get-JtTrustData -Mode 1 -Sha256 $sha) {
+        if (Save-JtTrust "pinned" $sha $n $e) { Write-Log "[trust] now only talking to the jt-ipam server with certificate $sha" }
+    } else {
+        Write-Dbg "[trust] could not connect with jt-ipam's certificate (a proxy in between?); not switching"
+    }
+}
+
+function Restore-JtTrust {
+    <# A verified connection was refused on the certificate: follow a change signed by this jt-ipam. #>
+    if (-not $JT_CALLBACK -or -not $TRUST_N -or $TLS_MODE -eq "insecure") { return $false }
+    $f = ConvertFrom-JtTrust (Get-JtTrustData -Mode 0)
+    if (-not $f -or $f["identity_n"] -ne $TRUST_N -or $f["identity_e"] -ne $TRUST_E) { return $false }
+    if (-not (Test-JtRsa $f["_body"] $f["_sig"] $TRUST_N $TRUST_E)) {
+        Write-Log "[trust] the server's certificate changed but the change is not signed by this jt-ipam; not following it"
+        return $false
+    }
+    $sha = $f["cert_sha256"].ToUpperInvariant()
+    $na = [long] 0
+    $now = [long] ([DateTime]::UtcNow - [DateTime]::new(1970, 1, 1)).TotalSeconds
+    if (-not [long]::TryParse("$($f["not_after"])", [ref] $na) -or $na -le $now) { return $false }
+    if ($sha -eq $CERT_SHA256.Replace(":", "").ToUpperInvariant()) { return $false }
+    if (-not (Get-JtTrustData -Mode 1 -Sha256 $sha)) { return $false }
+    if (-not (Save-JtTrust "pinned" $sha $TRUST_N $TRUST_E)) { return $false }
+    Write-Log "[trust] jt-ipam changed its certificate; following it (signed by this jt-ipam): $sha"
+    return $true
+}
+
+# ------------------- Main -------------------
 
 if (-not (Test-Path -LiteralPath $STATE_DIR)) { $null = New-Item -ItemType Directory -Path $STATE_DIR -Force }
 
+if (-not $DryRun) { Update-JtTrust }
+
 $check = $null
 try {
+    if ($JT_CALLBACK) { [JtPin]::Refused = $false }
     $check = Invoke-JtText -Url "$API/check?format=json" | ConvertFrom-Json
 } catch {
-    Write-Log "check failed (cannot reach $SERVER): $($_.Exception.Message)"
-    exit 1
+    $why = $_.Exception.Message
+    if ($JT_CALLBACK -and [JtPin]::Refused -and -not $DryRun -and (Restore-JtTrust)) {
+        try { $check = Invoke-JtText -Url "$API/check?format=json" | ConvertFrom-Json }
+        catch { $why = $_.Exception.Message }
+    }
+    if (-not $check) {
+        Write-Log "check failed (cannot reach $SERVER): $why"
+        exit 1
+    }
 }
 
 $serverSha = ""

@@ -1,30 +1,32 @@
 <script setup lang="ts">
 import { useAuthStore } from "@/stores/auth";
-import { RACK_SLOTS, WIDTH_PARTS, spanFor, slotFor, partsFor, posFor, usesLevels,
-  rackPickRows, rackRowIsTop, slotBoxPct, slotWhere } from "@/utils/rackSlots";
 const _authBtn = useAuthStore();
-import { computed, h, onMounted, ref } from "vue";
+import { computed, h, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { trackTask } from "@/composables/useTaskTracker";
 import { apiClient, apiErrMsg } from "@/api/client";
 import {
-  NCard, NDataTable, NSpace, NIcon, NButton, NModal, NForm, NFormItem,
-  NInput, NInputNumber, NInputGroup, NSelect, NPopconfirm, NTag, NTooltip, NSpin,
+  NCard, NDataTable, NSpace, NIcon, NButton,
+  NInput, NSelect, NPopconfirm, NTag, NTooltip, NTabs, NTabPane,
   useMessage, type DataTableColumns, type DataTableRowKey,
 } from "naive-ui";
 import {
-  listDevices, createDevice, updateDevice, deleteDevice, bulkDeleteDevices, type Device,
+  listDevices, updateDevice, deleteDevice, bulkDeleteDevices, type Device, type DeviceDue, type DeviceLifecycle,
   listLocations, listRacks, type Location, type Rack,
 } from "@/api/basic";
-import { getRackDiagram, type RackDiagram } from "@/api/racks";
-import { resolveRackLocation } from "@/utils/rackLocation";
+import { getDeviceModel } from "@/api/deviceModels";
 import {
-  DevicesIcon, PlusIcon, EditIcon, UploadIcon, DeleteIcon, RefreshIcon, SaveIcon, CancelIcon, EyeIcon, LinkIcon, RacksIcon,
-  SnmpIcon,
+  DevicesIcon, PlusIcon, EditIcon, UploadIcon, DeleteIcon, RefreshIcon, CancelIcon, EyeIcon, LinkIcon,
+  SnmpIcon, GroupIcon, ServiceIcon, ArchiveIcon,
 } from "@/icons";
+import DeviceGroupsPanel from "@/components/DeviceGroupsPanel.vue";
+import DeviceModelsPanel from "@/components/DeviceModelsPanel.vue";
+import DeviceLifecycleBulk from "@/components/DeviceLifecycleBulk.vue";
+import DueDate from "@/components/DueDate.vue";
+import { LIFECYCLES, LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
+import DeviceEditModal from "@/components/DeviceEditModal.vue";
 import { cmpNatural } from "@/utils/sort";
-import { useIpOptions } from "@/composables/useIpOptions";
 import { listSubnets } from "@/api/subnets";
 import SnmpBulkAssign from "@/components/SnmpBulkAssign.vue";
 import ColumnPicker from "@/components/ColumnPicker.vue";
@@ -32,16 +34,18 @@ import ExportButton from "@/components/ExportButton.vue";
 import DeviceImportModal from "@/components/DeviceImportModal.vue";
 import { withExportValue } from "@/utils/tableExport";
 import { useColumnPrefs } from "@/composables/useColumnPrefs";
+import { useCustomFieldColumns } from "@/composables/useCustomFieldColumns";
 import { useCustomers } from "@/composables/useCustomers";
 import { useEntityLinks } from "@/composables/useEntityLinks";
 
-const { options: customerOptions, labelFor: customerLabelFor, ensureLoaded: ensureCustomersLoaded } = useCustomers();
+const { labelFor: customerLabelFor, ensureLoaded: ensureCustomersLoaded } = useCustomers();
 
 const router = useRouter();
 const links = useEntityLinks(router);
 const checkedKeys = ref<DataTableRowKey[]>([]);
 const bulkBusy = ref(false);
 const snmpBulkShow = ref(false);
+const assetBulkShow = ref(false);
 
 async function doBulkDelete() {
   if (!checkedKeys.value.length) return;
@@ -61,8 +65,9 @@ async function doBulkDelete() {
 const { t } = useI18n();
 const msg = useMessage();
 const rows = ref<Device[]>([]);
-import { useTableQuickFilter } from "@/composables/useTableQuickFilter";
-const { query: filterQ, filtered: filteredRows } = useTableQuickFilter(rows);
+// 搜尋全交給伺服器（名稱、FQDN、型號、序號、說明與連到這台的 IP）。以前另外在前端再過濾一次已載入的資料，
+// 只比對畫面上的欄位，於是靠「非主要 IP」命中的裝置被前端濾掉：用 IP 找不到（使用者 2026-11-06）
+const filterQ = ref("");
 // 伺服器端有多少筆（不是已載入的筆數）。畫面只載一頁，兩者不一樣時要講出來，
 // 否則使用者會以為看到的就是全部 —— 客戶回報「新增的裝置看不到也搜不到」正是這個。
 const totalOnServer = ref(0);
@@ -90,94 +95,13 @@ function onImportQueued(taskId: string) {
   trackTask(taskId, { onDone: () => void refresh() });
 }
 const editing = ref<Device | null>(null);
-
-const form = ref<{
-  name: string; fqdn: string; type: string;
-  vendor: string; model: string; serial: string;
-  description: string;
-  location_id: string | null;
-  rack_id: string | null;
-  u_position: number | null;
-  u_size: number | null;
-  rack_face: "front" | "rear" | null;
-  rack_slot: number; rack_slot_span: number;
-  customer_id: string | null;
-  primary_ip_id: string | null;
-}>({
-  name: "", fqdn: "", type: "server",
-  vendor: "", model: "", serial: "",
-  description: "",
-  location_id: null, rack_id: null,
-  u_position: null, u_size: null, rack_face: null, rack_slot: 0, rack_slot_span: RACK_SLOTS,
-  customer_id: null,
-  primary_ip_id: null,
-});
-
-const DEVICE_TYPES = ["server", "switch", "router", "firewall", "ap", "storage", "ipmi",
-  "patch_panel", "pdu", "ups", "workstation", "other"];
-const typeOpts = DEVICE_TYPES.map((v) => ({ label: t(`devices.type_${v}`), value: v }));
-const rackFaceOpts = computed(() => [
-  { label: t("devices.rack_face_front"), value: "front" },
-  { label: t("devices.rack_face_rear"), value: "rear" },
-]);
-/** 所選機櫃是不是以「層」計 —— 表單標籤要跟著換，不然層架上會寫「U 位」。 */
-const rackUsesLevels = computed(() =>
-  usesLevels((racks.value.find((r) => r.id === form.value.rack_id) as any)?.kind));
-const rackSideOpts = computed(() => [
-  // 層架上「整 U」要寫成「整層」—— 同一組選項在兩種機架上用字不同
-  { label: rackUsesLevels.value ? t("devices.rack_height_full") : t("devices.rack_width_full"),
-    value: 1 },
-  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })),
-]);
-// 介面上的「寬度 + 第幾格」，送出時換算成 rack_slot / rack_slot_span（issue #31）
-const widthParts = ref<number>(1);
-const widthPos = ref<number>(1);
-const widthPosOpts = computed(() => Array.from({ length: widthParts.value }, (_, i) => ({
-  label: t("devices.rack_pos_nth", { n: i + 1 }), value: i + 1,
-})));
-// 層內的「佔高 + 第幾格」—— 與佔寬同一套換算（只是軸換成垂直）。層架一層放得下疊起來
-// 的兩三台，而且不一定放滿；機櫃沒有這個概念，所以只在層架類顯示。
-const heightParts = ref<number>(1);
-const heightPos = ref<number>(1);
-const rackHeightOpts = computed(() => [
-  { label: t("devices.rack_height_full"), value: 1 },
-  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })),
-]);
-const heightPosOpts = computed(() => Array.from({ length: heightParts.value }, (_, i) => ({
-  label: t("devices.rack_vpos_nth", { n: i + 1 }), value: i + 1,
-})));
-
-// 主要 IP 選擇：搜尋走後端（設了會雙向連結，IP 清單/拓樸接得起來）。
-// 原本一次載 500 筆再由前端過濾，超過 500 個位址的站台會「有這個 IP 卻選不到、
-// 打關鍵字也找不到」（GitHub issue #27）。
-const { options: ipOptions, loading: ipLoading, search: searchIps,
-        onSearch: onIpSearch, ensure: ensureIp } = useIpOptions();
-async function loadAddresses() {
-  if (!ipOptions.value.length) await searchIps();
-}
-
-const locationOpts = computed(() => locations.value.map((l) => ({ label: l.name, value: l.id })));
-
-// rack 依 location 過濾 (選了 location 才顯示該 location 下的 rack)
-const filteredRackOpts = computed(() => {
-  const all = racks.value.map((r) => ({
-    label: r.location_id
-      ? `${locations.value.find((l) => l.id === r.location_id)?.name ?? "?"} / ${r.name}`
-      : r.name,
-    value: r.id,
-    location_id: r.location_id,
-  }));
-  if (!form.value.location_id) return all;
-  return all.filter((r) => r.location_id === form.value.location_id);
-});
-
 /** 分頁抓到完（上限 MAX_ROWS）。清單只抓第一頁的話，排序落在後面的裝置會整台消失。 */
 async function fetchDevices(q?: string): Promise<{ items: Device[]; total: number }> {
   const all: Device[] = [];
   const big = 500;   // 後端 page_size 上限
   let total = 0;
   for (let p = 1; ; p += 1) {
-    const res = await listDevices({ page: p, pageSize: big, q, subnetId: subnetFilter.value });
+    const res = await listDevices({ page: p, pageSize: big, q, ...serverFilters() });
     total = res.total;
     all.push(...res.items);
     if (res.items.length === 0 || all.length >= res.total || all.length >= MAX_ROWS) break;
@@ -207,7 +131,7 @@ async function fetchAllForExport(): Promise<Device[]> {
   const big = 500;   // 後端 page_size 上限
   let p = 1;
   for (;;) {
-    const res = await listDevices({ page: p, pageSize: big, subnetId: subnetFilter.value });
+    const res = await listDevices({ page: p, pageSize: big, ...serverFilters() });
     all.push(...res.items);
     if (res.items.length === 0 || all.length >= res.total) break;
     p++;
@@ -217,177 +141,11 @@ async function fetchAllForExport(): Promise<Device[]> {
 
 function openCreate() {
   editing.value = null;
-  form.value = {
-    name: "", fqdn: "", type: "server", vendor: "", model: "", serial: "",
-    description: "", location_id: null, rack_id: null,
-    u_position: null, u_size: null, rack_face: null, rack_slot: 0, rack_slot_span: RACK_SLOTS, customer_id: null, primary_ip_id: null,
-  };
-  void ensureCustomersLoaded();
-  void loadAddresses();
   show.value = true;
 }
-
-async function openEdit(r: Device) {
+function openEdit(r: Device) {
   editing.value = r;
-  form.value = {
-    name: r.name, fqdn: r.fqdn ?? "", type: r.type,
-    vendor: r.vendor ?? "", model: r.model ?? "", serial: r.serial ?? "",
-    description: r.description ?? "",
-    location_id: r.location_id, rack_id: r.rack_id,
-    u_position: r.u_position, u_size: r.u_size,
-    rack_face: (r as any).rack_face ?? null,
-    rack_slot: (r as any).rack_slot ?? 0,
-    rack_slot_span: (r as any).rack_slot_span ?? RACK_SLOTS,
-    customer_id: r.customer_id ?? null,
-    primary_ip_id: r.primary_ip_id ?? null,
-  };
-  // 既有資料還原成介面上的「寬度 + 第幾格」
-  widthParts.value = partsFor((r as any).rack_slot_span);
-  widthPos.value = posFor((r as any).rack_slot, widthParts.value);
-  heightParts.value = partsFor((r as any).rack_vslot_span);
-  heightPos.value = posFor((r as any).rack_vslot, heightParts.value);
-  void ensureCustomersLoaded();
-  // 先載第一批，再確保「目前這台的主要 IP」也在選項裡 —— 搜尋改走後端之後，
-  // 那筆若不在第一批結果內，下拉會顯示空白（看起來像資料掉了）。
-  void loadAddresses().then(() => ensureIp(form.value.primary_ip_id));
   show.value = true;
-}
-
-// 切 location 時清掉 rack(避免選到別 location 的 rack)
-function onLocationChange() {
-  const rackStillValid = racks.value.find((r) => r.id === form.value.rack_id)?.location_id === form.value.location_id;
-  if (!rackStillValid) { form.value.rack_id = null; uPickerDiagram.value = null; }
-}
-function onRackChange(rackId: string | null) {
-  uPickerDiagram.value = null;
-  // 選了機櫃就把地點帶出來 —— 機櫃本來就屬於某個地點，不該再要求使用者選一次。
-  const rack = racks.value.find((r) => r.id === rackId);
-  if (rack?.location_id) form.value.location_id = rack.location_id;
-}
-
-// ── 迷你機櫃 U 位挑選器 ──
-const showUPicker = ref(false);
-const uPickerDiagram = ref<RackDiagram | null>(null);
-const uPickerLoading = ref(false);
-// 每個 U 的左/右半占用（full 裝置占兩半）。半 U 裝置只占一半，另一半仍可放。
-/** 每個 U 的逐格占用：slots[i] = 佔住第 i 格的裝置名稱（null = 空）。 */
-/**
- * 每一列上已經有誰，連**佔哪一塊**一起記（橫向 h、層內垂直 v 兩個區間）。
- *
- * 以前只記橫向、而且是逐格塗名字：層架上「只佔下半層」的裝置會被當成整層都滿，
- * 同一層想再放一台就選不到那一列。判斷改成二維區間相交，與後端的重疊規則一致。
- */
-interface Occupant { name: string; h0: number; h1: number; v0: number; v1: number }
-const uHalf = computed<Record<number, Occupant[]>>(() => {
-  const m: Record<number, Occupant[]> = {};
-  for (const d of uPickerDiagram.value?.devices ?? []) {
-    if (editing.value && d.device_id === editing.value.id) continue;  // 編輯中的自己不算占用
-    const h0 = Number((d as any).rack_slot ?? 0);
-    const h1 = h0 + Number((d as any).rack_slot_span ?? RACK_SLOTS);
-    const v0 = Number((d as any).rack_vslot ?? 0);
-    const v1 = v0 + Number((d as any).rack_vslot_span ?? RACK_SLOTS);
-    for (let u = d.u_position; u < d.u_position + d.u_size; u++)
-      (m[u] ??= []).push({ name: d.name, h0, h1, v0, v1 });
-  }
-  return m;
-});
-/** 這台「將要佔的那一塊」——橫向依佔寬、垂直依佔高（機櫃沒有佔高＝整格）。 */
-function wantBox() {
-  const h0 = slotFor(widthParts.value, widthPos.value);
-  const v0 = rackUsesLevels.value ? slotFor(heightParts.value, heightPos.value) : 0;
-  return {
-    h0, h1: h0 + spanFor(widthParts.value),
-    v0, v1: v0 + (rackUsesLevels.value ? spanFor(heightParts.value) : RACK_SLOTS),
-  };
-}
-// 此列對「目前要放的占寬 + 佔高」是否可選：兩個方向都相交才算撞到
-function uPickable(u: number): boolean {
-  const occ = uHalf.value[u];
-  if (!occ || !occ.length) return true;
-  const w = wantBox();
-  return !occ.some((o) => w.h0 < o.h1 && o.h0 < w.h1 && w.v0 < o.v1 && o.v0 < w.v1);
-}
-/** 小地圖上的一塊；百分比換算與「垂直由下往上」都交給 slotBoxPct，兩支表單共用同一份。 */
-function blkStyle(o: { h0: number; h1: number; v0: number; v1: number }): Record<string, string> {
-  const b = slotBoxPct(o);
-  return { left: `${b.left}%`, width: `${b.width}%`, bottom: `${b.bottom}%`, height: `${b.height}%` };
-}
-/** 「nas2（右半）」—— 只列名字的話，同一層放兩台就分不出誰在左誰在右。 */
-function occupantText(o: Occupant): string {
-  const where = slotWhere(o).map((d) => {
-    if (d.parts === 2) {
-      return d.axis === "h" ? t(d.pos === 1 ? "devices.pos_left" : "devices.pos_right")
-                            : t(d.pos === 1 ? "devices.pos_lower" : "devices.pos_upper");
-    }
-    return t(d.axis === "h" ? "devices.pos_of_h" : "devices.pos_of_v",
-             { n: d.parts, k: d.pos });
-  });
-  return where.length ? t("devices.occupant_at", { name: o.name, where: where.join("·") }) : o.name;
-}
-function uCellText(u: number): string {
-  const occ = uHalf.value[u];
-  if (!occ || !occ.length) return t("devices.u_free");
-  // 由左而右、同一格由上而下 —— 照畫面上的順序唸，才對得起來
-  const ordered = occ.slice().sort((a, b) => a.h0 - b.h0 || b.v0 - a.v0);
-  return Array.from(new Set(ordered.map(occupantText))).join("、");
-}
-const uRows = computed(() => rackPickRows(uPickerDiagram.value as any));
-/** 列首的字：開放頂多出來的那一列標「頂」，其餘標層號／U 號。 */
-function uRowLabel(u: number): string {
-  return rackRowIsTop(uPickerDiagram.value as any, u) ? t("racks.level_top") : String(u);
-}
-async function openUPicker() {
-  if (!form.value.rack_id) return;
-  uPickerLoading.value = true;
-  showUPicker.value = true;
-  try { uPickerDiagram.value = await getRackDiagram(form.value.rack_id); }
-  catch (e) { msg.error(apiErrMsg(e)); }
-  finally { uPickerLoading.value = false; }
-}
-function pickU(u: number) {
-  form.value.u_position = u;
-  if (!form.value.u_size) form.value.u_size = 1;
-  showUPicker.value = false;
-}
-
-async function submit() {
-  if (!form.value.name.trim()) {
-    msg.error(t("devices.error_name_required"));
-    return;
-  }
-  // 機櫃本身就掛在地點上 —— 能推的就別叫使用者再講一次（見 utils/rackLocation）
-  const loc = resolveRackLocation(form.value.rack_id, form.value.location_id, racks.value);
-  if (!loc.ok) { msg.error(t("devices.error_location_mismatch")); return; }
-  form.value.location_id = loc.location_id;
-  try {
-    const payload = {
-      name: form.value.name,
-      fqdn: form.value.fqdn || null,
-      type: form.value.type,
-      vendor: form.value.vendor || undefined,
-      model: form.value.model || undefined,
-      serial: form.value.serial || undefined,
-      description: form.value.description ?? "",
-      location_id: form.value.location_id,
-      rack_id: form.value.rack_id,
-      u_position: form.value.u_position,
-      u_size: form.value.u_size,
-      rack_face: form.value.rack_id ? form.value.rack_face : null,
-      rack_slot: form.value.rack_id ? slotFor(widthParts.value, widthPos.value) : 0,
-      rack_slot_span: form.value.rack_id ? spanFor(widthParts.value) : RACK_SLOTS,
-      // 層架才有層內位置；機櫃一律整層佔滿，與改版前行為相同
-      rack_vslot: (form.value.rack_id && rackUsesLevels.value)
-        ? slotFor(heightParts.value, heightPos.value) : 0,
-      rack_vslot_span: (form.value.rack_id && rackUsesLevels.value)
-        ? spanFor(heightParts.value) : RACK_SLOTS,
-      customer_id: form.value.customer_id,
-      primary_ip_id: form.value.primary_ip_id,
-    };
-    if (editing.value) await updateDevice(editing.value.id, payload);
-    else await createDevice(payload);
-    show.value = false;
-    await refresh();
-  } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
 }
 
 async function del(r: Device) {
@@ -399,6 +157,29 @@ async function del(r: Device) {
 // 篩選在**後端**做（EXISTS on ip_addresses），不是把整份清單抓回來再過濾 ——
 // 這個專案已經因為「只載第一頁再前端過濾」讓客戶看不到自己的裝置一次。
 const subnetFilter = ref<string | null>(null);
+// 資產狀態與保固、停止支援（通知的連結是 /devices?due=soon）。同樣在後端篩
+const lifeFilter = ref<DeviceLifecycle | null>(null);
+const dueFilter = ref<DeviceDue | null>(null);
+const lifeOptions = computed(() => LIFECYCLES.map((v) => ({ label: t(`devices.life_${v}`), value: v })));
+const dueOptions = computed(() => (["soon", "expired", "missing"] as const).map((v) => ({ label: t(`devices.filter_due_${v}`), value: v })));
+/** 型號頁的「裝置數」點進來：/devices?model=<型號代號>。只看這個型號，標籤關掉就回到全部 */
+const modelFilter = ref<{ id: string; name: string } | null>(null);
+async function takeModel(v: unknown) {
+  const id = typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) ? v : null;
+  modelFilter.value = id ? { id, name: "" } : null;
+  if (!id) return;
+  try { const m = await getDeviceModel(id); if (modelFilter.value?.id === id) modelFilter.value = { id, name: `${m.manufacturer} ${m.model}` }; }
+  catch { /* 型號已經刪掉：清單是空的，標籤仍可關掉 */ }
+}
+function clearModel() {
+  const q = { ...route.query };
+  delete q.model;
+  void router.replace({ query: q });      // 由下面的 watch 重新載入
+}
+const dueOf = (v: unknown): DeviceDue | null => (v === "soon" || v === "expired" || v === "missing" ? v : null);
+function serverFilters() {
+  return { subnetId: subnetFilter.value, lifecycle: lifeFilter.value, due: dueFilter.value, modelId: modelFilter.value?.id };
+}
 const subnetOptions = ref<{ label: string; value: string }[]>([]);
 async function loadSubnetOptions() {
   try {
@@ -409,16 +190,20 @@ async function loadSubnetOptions() {
   } catch { /* 沒權限就不顯示選項，篩選仍可留空 */ }
 }
 
+// 自訂欄位也列進「欄位」選單（GitHub issue #62），預設不顯示
+const cf = useCustomFieldColumns("device");
+// 資產欄位預設不顯示；用保固篩選時自動帶出日期（見 cols）
+const ASSET_COLS = ["lifecycle", "asset_tag", "purchased_on", "warranty_until", "support_until", "mgmt_address"];
 const { visibleKeys, setVisible, reset, order, setOrder, orderColumns } = useColumnPrefs(
   "devices",
   // 全部可選欄位 / 預設顯示的欄位。**新增欄位要兩份都加** —— 只加到 catCols 的話，
   // 欄位存在卻不在預設清單裡，使用者得自己去「欄位」勾才看得到（真實瀏覽器巡檢抓到）。
-  ["name", "ip", "fqdn", "type", "is_virtual", "vendor", "model", "location_id", "rack_id",
-   "customer_id", "actions"],
+  () => ["name", "ip", "fqdn", "type", "is_virtual", "vendor", "model", "location_id", "rack_id",
+   "group", "customer_id", ...ASSET_COLS, "actions", ...cf.keys.value],
   ["name", "ip", "type", "is_virtual", "vendor", "model", "location_id", "rack_id",
-   "customer_id", "actions"],
+   "group", "customer_id", "actions"],
 );
-const columnPickerItems = computed(() => [
+const columnPickerItems = computed(() => cf.withPickerItems([
   { key: "name", label: t("cols.name") },
   { key: "ip", label: "IP" },
   { key: "fqdn", label: "FQDN" },
@@ -428,9 +213,11 @@ const columnPickerItems = computed(() => [
   { key: "model", label: t("cols.model") },
   { key: "location_id", label: t("cols.location") },
   { key: "rack_id", label: t("cols.rack") },
+  { key: "group", label: t("device_groups.group") },
   { key: "customer_id", label: t("cols.unit") },
+  ...ASSET_COLS.map((k) => ({ key: k, label: t(`devices.${k}`) })),
   { key: "actions", label: t("cols.actions") },
-]);
+]));
 async function linkMatchingIp(r: Device) {
   if (!r.ip_match_id) return;
   try {
@@ -453,7 +240,12 @@ const allCols = computed<DataTableColumns<Device>>(() => [
   {
     // 主欄位要有最小寬度：沒設時固定 scroll-x 下它分到的最少，手機上「sw-demo-core」這種名稱會被斷成三行
     title: t("common.name"), key: "name", width: 160,
-    render: (r) => links.device(r.id, r.name),
+    // 不是「使用中」的標出來：不必打開資產狀態欄也看得出這台是庫存或已除役
+    render: (r) => (r.lifecycle && r.lifecycle !== "active"
+      ? h("span", { style: "display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 6px" }, [
+        links.device(r.id, r.name) as any,
+        h(NTag, { size: "tiny", bordered: false, type: LIFECYCLE_TAG[r.lifecycle] }, () => t(`devices.life_${r.lifecycle}`))])
+      : links.device(r.id, r.name)),
     sorter: (a, b) => cmpNatural(a.name, b.name),
   },
   {
@@ -532,11 +324,48 @@ const allCols = computed<DataTableColumns<Device>>(() => [
     },
   }, (r: Device) => racks.value.find((x) => x.id === r.rack_id)?.name ?? ""),
   withExportValue({
+    // 裝置群組：名稱＋角色／序號（「N2048P-stack · 主控 #1」），點了帶去群組頁籤
+    title: t("device_groups.group"), key: "group", width: 170, ellipsis: { tooltip: true },
+    render: (r: Device) => {
+      const g = r.group;
+      if (!g) return "—";
+      const meta = [g.role ? t(`device_groups.role_${g.role}`) : "", g.order ? `#${g.order}` : ""].filter(Boolean).join(" ");
+      return h("a", { href: "#", "data-testid": "device-group-cell",
+        onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation();
+          // 只改網址，頁籤由 watch(route.query.tab) 跟上 —— 群組面板掛上時就讀得到 ?group=
+          void router.replace({ query: { ...route.query, tab: "groups", group: g.id } }); } },
+        meta ? `${g.name} · ${meta}` : g.name);
+    },
+    sorter: (a: Device, b: Device) => (a.group?.name ?? "").localeCompare(b.group?.name ?? ""),
+  }, (r: Device) => r.group?.name ?? ""),
+  withExportValue({
     title: t("nav.customers"), key: "customer_id", width: 160,
     ellipsis: { tooltip: true },
     render: (r) => links.customer(r.customer_id, customerLabelFor(r.customer_id)),
     sorter: (a, b) => customerLabelFor(a.customer_id).localeCompare(customerLabelFor(b.customer_id)),
   }, (r: Device) => (r.customer_id ? customerLabelFor(r.customer_id) : "")),
+  withExportValue({
+    title: t("devices.lifecycle"), key: "lifecycle", width: 110,
+    render: (r: Device) => h(NTag, { size: "small", bordered: false, type: LIFECYCLE_TAG[r.lifecycle] },
+      () => t(`devices.life_${r.lifecycle}`)),
+    sorter: (a: Device, b: Device) => LIFECYCLES.indexOf(a.lifecycle) - LIFECYCLES.indexOf(b.lifecycle),
+  }, (r: Device) => t(`devices.life_${r.lifecycle}`)),
+  {
+    title: t("devices.asset_tag"), key: "asset_tag", width: 130, ellipsis: { tooltip: true },
+    render: (r) => r.asset_tag ?? "—",
+    sorter: (a, b) => cmpNatural(a.asset_tag ?? "", b.asset_tag ?? ""),
+  },
+  ...(["purchased_on", "warranty_until", "support_until"] as const).map((k) => withExportValue({
+    title: t(`devices.${k}`), key: k, width: k === "purchased_on" ? 116 : 190,
+    render: (r: Device) => (k === "purchased_on" ? r[k] ?? "—" : h(DueDate, { day: r[k], lifecycle: r.lifecycle })),
+    // 沒填的排最後
+    sorter: (a: Device, b: Device) => (a[k] ?? "9999").localeCompare(b[k] ?? "9999"),
+  }, (r: Device) => r[k] ?? "")),
+  {
+    title: t("devices.mgmt_address"), key: "mgmt_address", width: 170, ellipsis: { tooltip: true },
+    render: (r) => r.mgmt_address ?? "—",
+    sorter: (a, b) => cmpNatural(a.mgmt_address ?? "", b.mgmt_address ?? ""),
+  },
   {
     // 釘在右側 + 放得下四顆（連結 IP／檢視／編輯／刪除）：欄位一多表格就橫向溢出，
     // 最後一顆會被推到可視範圍外（實機回報「刪除鈕跑出右邊」）。
@@ -555,19 +384,62 @@ const allCols = computed<DataTableColumns<Device>>(() => [
   },
 ]);
 
-const cols = computed<DataTableColumns<Device>>(() =>
-  orderColumns(allCols.value.filter((c: any) => c.type === "selection" || visibleKeys.value.includes(c.key))),
-);
+const DUE_COLS = ["warranty_until", "support_until"];
+const shownKeys = computed(() => new Set([
+  ...visibleKeys.value, ...(dueFilter.value ? DUE_COLS : []),
+]));
+const cols = computed<DataTableColumns<Device>>(() => {
+  const list = orderColumns(cf.withColumns(allCols.value).filter((c: any) => c.type === "selection" || shownKeys.value.has(c.key))) as any[];
+  if (!dueFilter.value) return list;
+  // 用保固篩選時要看的就是日期：移到名稱旁邊，不必橫向捲動
+  const rest = list.filter((c) => !DUE_COLS.includes(c.key));
+  rest.splice(rest.findIndex((c) => c.key === "name") + 1, 0, ...list.filter((c) => DUE_COLS.includes(c.key)));
+  return rest;
+});
+/** 打開幾個資產欄位就加寬幾欄，不然其他欄會被擠扁 */
+const scrollX = computed(() => 1180 + ASSET_COLS.filter((k) => shownKeys.value.has(k)).length * 150);
 
 import { useRoute } from "vue-router";
 const route = useRoute();
+// 頁籤跟著網址走：機櫃圖的「管理群組」帶 ?tab=groups 進來；切換時也寫回網址，重新整理還在同一頁籤
+type Tab = "devices" | "groups" | "models";
+const tabOf = (v: unknown): Tab => (v === "groups" || v === "models" ? v : "devices");
+const tab = ref<Tab>(tabOf(route.query.tab));
+watch(tab, (v) => {
+  if (tabOf(route.query.tab) === v) return;
+  const q = { ...route.query };
+  if (v === "devices") delete q.tab; else q.tab = v;
+  if (v !== "groups") delete q.group;
+  void router.replace({ query: q });
+});
+watch(() => route.query.tab, (v) => { tab.value = tabOf(v); });
+// 已經在這一頁時點通知：網址變了就跟著篩
+watch(() => route.query.due, (v) => {
+  if (dueOf(v) === dueFilter.value) return;
+  dueFilter.value = dueOf(v);
+  void refresh();
+});
+watch(() => route.query.model, (v) => {
+  if ((v ?? null) === (modelFilter.value?.id ?? null)) return;
+  void takeModel(v);
+  void refresh();
+});
+function onDueFilter() {
+  const q = { ...route.query };
+  if (dueFilter.value) q.due = dueFilter.value; else delete q.due;
+  void router.replace({ query: q });
+  void refresh();
+}
 onMounted(async () => {
   void loadSubnetOptions();
+  // 從別處帶關鍵字進來（例如 AI 巡檢的依據資料點裝置名稱、找不到精確裝置時的退路）——
+  // 沒有這段的話，連結會把人帶到未篩選的整份清單，等於什麼都沒做。要在第一次載入**之前**設好，
+  // 才會走伺服器端搜尋（以前載完才設，只在第一頁裡找）
+  if (typeof route.query.q === "string" && route.query.q) filterQ.value = route.query.q;
+  dueFilter.value = dueOf(route.query.due);
+  void takeModel(route.query.model);
   await refresh();
   void ensureCustomersLoaded();
-  // 從別處帶關鍵字進來（例如 AI 巡檢的依據資料點裝置名稱、找不到精確裝置時的退路）——
-  // 沒有這段的話，連結會把人帶到未篩選的整份清單，等於什麼都沒做
-  if (typeof route.query.q === "string" && route.query.q) filterQ.value = route.query.q;
   // 從裝置細節頁帶 ?edit=<id> 進來 → 直接開該裝置的編輯
   const editId = route.query.edit as string | undefined;
   if (editId) {
@@ -588,6 +460,12 @@ onMounted(async () => {
         <span>{{ t("nav.devices") }}</span>
       </n-space>
     </template>
+    <!-- 裝置群組（堆疊／HA／叢集，2026-11-05）放在第二個頁籤，跟 VLAN 頁的做法一樣 -->
+    <n-tabs v-model:value="tab" type="line" data-testid="devices-tabs">
+    <n-tab-pane name="devices">
+      <template #tab>
+        <span class="tab-label"><n-icon :size="16"><DevicesIcon /></n-icon>{{ t("device_groups.tab_devices") }}</span>
+      </template>
     <n-space style="margin-bottom: 12px" align="center">
       <n-input v-model:value="filterQ" :placeholder="t('devices.search_ph')" clearable
                style="width: 220px" @update:value="onFilterInput" />
@@ -597,6 +475,13 @@ onMounted(async () => {
                   style="width: 220px" :options="subnetOptions"
                   :placeholder="t('devices.filter_subnet_all')"
                   @update:value="() => refresh()" />
+      <n-select v-model:value="lifeFilter" clearable style="width: 160px" :options="lifeOptions" data-testid="device-life-filter"
+                :placeholder="t('devices.filter_life_all')" @update:value="() => refresh()" />
+      <n-select v-model:value="dueFilter" clearable style="width: 180px" :options="dueOptions" data-testid="device-due-filter"
+                :placeholder="t('devices.filter_due_all')" @update:value="onDueFilter" />
+      <n-tag v-if="modelFilter" closable type="success" :bordered="false" data-testid="device-model-filter" @close="clearModel">
+        {{ t("devices.filter_model", { m: modelFilter.name || "…" }) }}
+      </n-tag>
       <!-- 只載入一頁時要明講還有多少沒顯示，不能讓人以為這就是全部 -->
       <n-tag v-if="truncated" size="small" type="warning" :bordered="false">
         {{ t("devices.truncated", { shown: rows.length, total: totalOnServer }) }}
@@ -614,7 +499,8 @@ onMounted(async () => {
         <template #icon><n-icon><UploadIcon /></n-icon></template>
         {{ t("device_import.open") }}
       </n-button>
-      <n-button type="primary" :disabled="_authBtn.me?.can_edit === false" @click="openCreate">
+      <n-button type="primary" :disabled="!_authBtn.canCreate('device')"
+                :title="_authBtn.canCreate('device') ? undefined : t('errors.create_needs_write')" @click="openCreate">
         <template #icon><n-icon><PlusIcon /></n-icon></template>
         {{ t("common.create") }}
       </n-button>
@@ -630,6 +516,10 @@ onMounted(async () => {
         </template>
         {{ t("common.confirm_delete_n", { n: checkedKeys.length }) }}
       </n-popconfirm>
+      <n-button size="small" data-testid="device-asset-bulk" @click="assetBulkShow = true">
+        <template #icon><n-icon><ArchiveIcon /></n-icon></template>
+        {{ t("devices.bulk_asset") }}
+      </n-button>
       <n-button v-if="_authBtn.me?.is_admin" size="small" data-testid="device-snmp-bulk" @click="snmpBulkShow = true">
         <template #icon><n-icon><SnmpIcon /></n-icon></template>
         {{ t("snmp.bulk_button") }}
@@ -641,12 +531,13 @@ onMounted(async () => {
     </n-space>
     <SnmpBulkAssign v-if="_authBtn.me?.is_admin" v-model:show="snmpBulkShow"
                     :device-ids="checkedKeys.map((k) => String(k))" @done="refresh" />
+    <DeviceLifecycleBulk v-model:show="assetBulkShow" :device-ids="checkedKeys.map((k) => String(k))" @done="refresh" />
     <n-data-table
       :columns="cols"
-      :data="filteredRows"
+      :data="rows"
       :loading="loading"
       :bordered="false"
-      :scroll-x="1180"
+      :scroll-x="scrollX"
       :pagination="pg"
       :row-key="(row: Device) => row.id"
       :checked-row-keys="checkedKeys"
@@ -660,171 +551,27 @@ onMounted(async () => {
         },
       })"
     />
-
-    <n-modal v-model:show="show" preset="card" style="width: 540px">
-      <template #header>
-        <n-space align="center">
-          <n-icon :size="20"><component :is="editing ? EditIcon : PlusIcon" /></n-icon>
-          <span>{{ editing ? t("common.edit") : t("common.create") }}</span>
-        </n-space>
+    </n-tab-pane>
+    <n-tab-pane name="groups" display-directive="if">
+      <template #tab>
+        <span class="tab-label" data-testid="devices-tab-groups"><n-icon :size="16"><GroupIcon /></n-icon>{{ t("device_groups.tab_groups") }}</span>
       </template>
-      <n-form label-placement="top">
-        <n-form-item :label="t('common.name')"><n-input v-model:value="form.name" /></n-form-item>
-        <n-form-item label="FQDN">
-          <n-input v-model:value="form.fqdn" placeholder="sw1.dc.example.com" />
-        </n-form-item>
-        <n-form-item :label="t('devices.type')">
-          <n-select v-model:value="form.type" :options="typeOpts" />
-        </n-form-item>
-        <n-space>
-          <n-form-item :label="t('devices.vendor')" style="min-width: 220px">
-            <n-input v-model:value="form.vendor" placeholder="Cisco / Juniper / Dell …" />
-          </n-form-item>
-          <n-form-item :label="t('devices.model')" style="min-width: 220px">
-            <n-input v-model:value="form.model" placeholder="Catalyst 9300-48P …" />
-          </n-form-item>
-        </n-space>
-        <n-form-item :label="t('devices.serial')">
-          <n-input v-model:value="form.serial" />
-        </n-form-item>
-        <n-form-item :label="t('devices.primary_ip')">
-          <n-select v-model:value="form.primary_ip_id" :options="ipOptions" filterable clearable
-                    remote :loading="ipLoading" @search="onIpSearch"
-                    :placeholder="t('common.not_specified')" />
-        </n-form-item>
+      <DeviceGroupsPanel />
+    </n-tab-pane>
+    <!-- 裝置型號：型號庫、站台的型號、替既有裝置找型號 -->
+    <n-tab-pane name="models" display-directive="if">
+      <template #tab>
+        <span class="tab-label" data-testid="devices-tab-models"><n-icon :size="16"><ServiceIcon /></n-icon>{{ t("device_models.tab") }}</span>
+      </template>
+      <DeviceModelsPanel @changed="refresh" />
+    </n-tab-pane>
+    </n-tabs>
 
-        <h4 style="margin: 8px 0 4px 0">{{ t("devices.placement_section") }}</h4>
-        <div class="dev-row">
-          <n-form-item :label="t('devices.location')">
-            <n-select v-model:value="form.location_id" :options="locationOpts" filterable clearable
-                      :placeholder="t('devices.location_placeholder')"
-                      @update:value="onLocationChange" style="width: 100%" />
-          </n-form-item>
-          <n-form-item :label="t('devices.rack')">
-            <n-select v-model:value="form.rack_id" :options="filteredRackOpts" filterable clearable
-                      :placeholder="t('devices.rack_placeholder')"
-                      style="width: 100%"
-                      @update:value="onRackChange" />
-          </n-form-item>
-        </div>
-        <div class="dev-row">
-          <n-form-item :label="rackUsesLevels ? t('devices.level_position') : t('devices.u_position')">
-            <n-input-group>
-              <n-input-number v-model:value="form.u_position" :min="1" :max="99" clearable
-                              :disabled="!form.rack_id" style="flex: 1" />
-              <n-button :disabled="!form.rack_id" @click="openUPicker"
-                      :title="rackUsesLevels ? t('devices.pick_level') : t('devices.pick_u')">
-                <template #icon><n-icon><RacksIcon /></n-icon></template>
-              </n-button>
-            </n-input-group>
-          </n-form-item>
-          <n-form-item :label="rackUsesLevels ? t('devices.level_size') : t('devices.u_size')">
-            <n-input-number v-model:value="form.u_size" :min="1" :max="99" clearable
-                            :disabled="!form.rack_id" style="width: 100%" />
-          </n-form-item>
-        </div>
-        <div class="dev-row">
-          <n-form-item :label="t('devices.rack_face')">
-            <n-select v-model:value="form.rack_face" :options="rackFaceOpts" clearable
-                      :disabled="!form.rack_id" :placeholder="t('devices.rack_face_front')"
-                      style="width: 100%" />
-          </n-form-item>
-          <n-form-item class="slot-col" :label="t('devices.rack_width')">
-            <!-- 兩個下拉併在同一列（順序與編輯視窗一致：先選幾分之一，再選第幾格） -->
-            <div class="slot-pair">
-              <n-select v-model:value="widthParts" :options="rackSideOpts" @update:value="widthPos = 1"
-                        :disabled="!form.rack_id" :consistent-menu-width="false" />
-              <n-select v-if="widthParts > 1" v-model:value="widthPos" :options="widthPosOpts"
-                        :disabled="!form.rack_id" :consistent-menu-width="false" />
-            </div>
-          </n-form-item>
-          <!-- 層內的上下位置：層架一層放得下疊起來的兩三台，也可以不放滿。 -->
-          <n-form-item v-if="rackUsesLevels" class="slot-col" :label="t('devices.rack_height')">
-            <div class="slot-pair">
-              <n-select v-model:value="heightParts" :options="rackHeightOpts" @update:value="heightPos = 1"
-                        :disabled="!form.rack_id" :consistent-menu-width="false" />
-              <n-select v-if="heightParts > 1" v-model:value="heightPos" :options="heightPosOpts"
-                        :disabled="!form.rack_id" :consistent-menu-width="false" />
-            </div>
-          </n-form-item>
-        </div>
-
-        <n-form-item :label="t('nav.customers')" style="margin-top: 8px">
-          <n-select v-model:value="form.customer_id" :options="customerOptions"
-                    :placeholder="t('common.not_specified')" clearable filterable />
-        </n-form-item>
-
-        <n-form-item :label="t('sections.description')" style="margin-top: 8px">
-          <n-input v-model:value="form.description" type="textarea" :rows="2" />
-        </n-form-item>
-      </n-form>
-      <n-space justify="end">
-        <n-button @click="show = false">
-          <template #icon><n-icon><CancelIcon /></n-icon></template>
-          {{ t("common.cancel") }}
-        </n-button>
-        <n-button type="primary" @click="submit">
-          <template #icon><n-icon><SaveIcon /></n-icon></template>
-          {{ t("common.save") }}
-        </n-button>
-      </n-space>
-    </n-modal>
-
-    <!-- 迷你機櫃：挑 U 位 -->
-    <n-modal v-model:show="showUPicker" preset="card" style="width: 400px"
-             :title="rackUsesLevels ? t('devices.pick_level') : t('devices.pick_u')">
-      <n-spin :show="uPickerLoading">
-        <p style="font-size:12px; opacity:.65; margin:0 0 8px">{{ rackUsesLevels ? t("devices.pick_level_hint") : t("devices.pick_u_hint") }}</p>
-        <div class="upick-rack">
-          <div v-for="u in uRows" :key="u" class="upick-row"
-               :class="{ occupied: !uPickable(u), cur: form.u_position === u }"
-               @click="uPickable(u) && pickU(u)">
-            <span class="upick-u">{{ uRowLabel(u) }}</span>
-            <span class="upick-map" :title="uCellText(u)">
-              <!-- 照實際的佔寬／層內位置畫，才看得出「這一層只被占了一半、旁邊還放得下」 -->
-              <span v-for="(o, i) in uHalf[u] ?? []" :key="i" class="upick-blk" :style="blkStyle(o)" />
-              <span v-if="uPickable(u)" class="upick-want" :style="blkStyle(wantBox())" />
-            </span>
-            <span class="upick-body">{{ uCellText(u) }}</span>
-          </div>
-        </div>
-      </n-spin>
-    </n-modal>
+    <DeviceEditModal v-model:show="show" :device="editing" @saved="refresh" />
     <DeviceImportModal v-model:show="showImport" @queued="onImportQueued" />
   </n-card>
 </template>
 
 <style scoped>
-/* 佔寬的「幾分之一 + 第幾格」要併在同一列 */
-.slot-pair { display: flex; gap: 6px; width: 100%; }
-/* 左邊只放「1/2」這種短字串，右邊要放「第 3 格（由下往上）」——
-   對半分會把右邊擠成「第 …」，所以左邊給固定窄寬、剩下都給右邊。 */
-.slot-pair > *:first-child { flex: 0 0 76px; min-width: 0; }
-.slot-pair > *:last-child { flex: 1 1 auto; min-width: 0; }
-
-/* 地點/機櫃、U位/佔用U數：兩欄等寬 */
-.dev-row { display: flex; gap: 12px; }
-.dev-row > * { flex: 1 1 0; min-width: 0; }
-/* 「佔寬／佔高」欄位裡是兩個下拉併排，需要的寬度比單一下拉多；平均分會把右邊那個
-   擠成「第 …」。連同下拉選單的 consistent-menu-width=false，兩邊都看得到全文。 */
-.dev-row > .slot-col { flex: 1.6 1 0; }
-/* 迷你機櫃 U 位挑選 */
-.upick-rack { border: 1px solid var(--n-border-color, rgba(127,127,127,.25)); border-radius: 8px; overflow: hidden; max-height: 60vh; overflow-y: auto; }
-.upick-row { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; font-size: 12px; border-bottom: 1px dashed rgba(127,127,127,.18); cursor: pointer; }
-.upick-row:last-child { border-bottom: none; }
-.upick-u { width: 28px; text-align: right; opacity: .55; font-variant-numeric: tabular-nums; }
-.upick-body { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-              color: var(--n-text-color-3, #888); }
-/* 這一層的小地圖：整條＝一整層，塊＝已經占住的那一塊，虛線＝目前這台會放進去的位置。
-   只列名字看不出「一層只被占了一半」，而那正是層架跟機櫃最大的差別。 */
-.upick-map { position: relative; flex: 0 0 84px; height: 18px; border-radius: 4px;
-             background: rgba(127,127,127,.10); overflow: hidden; }
-.upick-blk { position: absolute; border-radius: 2px; background: rgba(127,127,127,.45); }
-.upick-want { position: absolute; border: 1px dashed rgba(24,160,88,.95);
-              background: rgba(24,160,88,.18); border-radius: 2px; }
-.upick-row:not(.occupied):hover { background: rgba(24,160,88,.12); }
-.upick-row:not(.occupied):hover .upick-body { color: var(--primary-color, #18a058); font-weight: 600; }
-.upick-row.occupied { cursor: not-allowed; background: rgba(127,127,127,.12); }
-.upick-row.occupied .upick-body { color: var(--n-text-color-2, #555); font-weight: 600; }
-.upick-row.cur { box-shadow: inset 3px 0 0 var(--primary-color, #18a058); }
+.tab-label { display: inline-flex; align-items: center; gap: 6px; }
 </style>

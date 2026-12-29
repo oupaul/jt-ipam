@@ -57,6 +57,19 @@ const routes: RouteRecordRaw[] = [
     component: () => import("@/views/RustDeskFilesConsole.vue"),
   },
   {
+    // 另開分頁的全頁遠端畫面播放器（遠端遊戲為主；?profile= 要開的項目編號、?ip= 顯示用；不套 MainLayout；仍需登入）
+    path: "/sunshine/:id",
+    name: "sunshine-console",
+    component: () => import("@/views/SunshineConsole.vue"),
+  },
+  {
+    // 管理頁測試轉送節點時內嵌的空白頁（後端送出時 CSP 只准連那個節點）
+    path: "/relay-check/:id",
+    name: "relay-check",
+    component: () => import("@/views/RelayCheck.vue"),
+    meta: { public: true },      // 沒有上層頁面給的票證就什麼都不做
+  },
+  {
     // 戰情室（大螢幕看板，2026-10-21）：不套 MainLayout、不走登入守衛 —— 電視可以只帶顯示權杖，
     // 頁面自己判斷（有權杖用權杖；沒有就照一般登入流程）
     path: "/warroom",
@@ -110,6 +123,7 @@ const routes: RouteRecordRaw[] = [
       { path: "devices", name: "devices", component: () => import("@/views/Devices.vue") },
       { path: "devices/:id", name: "device-detail", component: () => import("@/views/DeviceDetail.vue") },
       { path: "locations", name: "locations", component: () => import("@/views/Locations.vue") },
+      { path: "locations/:id", name: "location-detail", component: () => import("@/views/LocationDetail.vue") },
       { path: "dns", name: "dns", component: () => import("@/views/DNSAdmin.vue"), meta: { admin: true } },
       { path: "adguard", name: "adguard", component: () => import("@/views/AdGuardAdmin.vue"), meta: { admin: true } },
       { path: "librenms", name: "librenms", component: () => import("@/views/LibreNMSAdmin.vue"), meta: { admin: true } },
@@ -125,6 +139,10 @@ const routes: RouteRecordRaw[] = [
       { path: "fortigate", name: "fortigate", component: () => import("@/views/FortiGateAdmin.vue"), meta: { admin: true } },
       { path: "zyxel", name: "zyxel", component: () => import("@/views/ZyxelAdmin.vue"), meta: { admin: true } },
       { path: "paloalto", name: "paloalto", component: () => import("@/views/PaloAltoAdmin.vue"), meta: { admin: true } },
+      { path: "sophos", name: "sophos", component: () => import("@/views/SophosAdmin.vue"), meta: { admin: true } },
+      { path: "vyos", name: "vyos", component: () => import("@/views/VyOSAdmin.vue"), meta: { admin: true } },
+      { path: "openwrt", name: "openwrt", component: () => import("@/views/OpenWrtAdmin.vue"), meta: { admin: true } },
+      { path: "draytek", name: "draytek", component: () => import("@/views/DrayTekAdmin.vue"), meta: { admin: true } },
       { path: "checkpoint", name: "checkpoint", component: () => import("@/views/CheckPointAdmin.vue"), meta: { admin: true } },
       { path: "doctor", name: "doctor", component: () => import("@/views/SystemDoctor.vue"), meta: { admin: true } },
       // 跳板移到掃描代理頁的頁籤（2026-10-04）；舊網址與書籤照樣到得了
@@ -141,13 +159,15 @@ const routes: RouteRecordRaw[] = [
       { path: "wazuh", name: "wazuh", component: () => import("@/views/WazuhAdmin.vue"), meta: { admin: true } },
       { path: "event-rules", name: "event_rules", component: () => import("@/views/EventRules.vue"), meta: { admin: true } },
       { path: "zabbix", name: "zabbix", component: () => import("@/views/ZabbixAdmin.vue"), meta: { admin: true } },
+      { path: "checkmk", name: "checkmk", component: () => import("@/views/CheckmkAdmin.vue"), meta: { admin: true } },
       { path: "plugins", name: "plugins", component: () => import("@/views/PluginsAdmin.vue"), meta: { admin: true } },
       // Phase 3
       { path: "oui", name: "oui_admin", component: () => import("@/views/OUIAdmin.vue"), meta: { admin: true } },
       { path: "recog", name: "recog_admin", component: () => import("@/views/RecogAdmin.vue"), meta: { admin: true } },
       { path: "custom-fields", name: "custom_fields", component: () => import("@/views/CustomFields.vue"), meta: { admin: true } },
-      { path: "customers", name: "customers", component: () => import("@/views/Customers.vue"), meta: { admin: true } },
-      { path: "customers/:id", name: "customer-detail", component: () => import("@/views/CustomerDetail.vue"), meta: { admin: true } },
+      // 物件層級授權的人也進得來（GitHub issue #61）；看得到哪幾個、能不能改由後端逐筆把關
+      { path: "customers", name: "customers", component: () => import("@/views/Customers.vue"), meta: { visibleType: "customer" } },
+      { path: "customers/:id", name: "customer-detail", component: () => import("@/views/CustomerDetail.vue"), meta: { visibleType: "customer" } },
       { path: "llm", name: "llm_settings", component: () => import("@/views/LLMSettings.vue"), meta: { admin: true } },
       { path: "system-settings", name: "system_settings", component: () => import("@/views/SystemSettings.vue"), meta: { admin: true, superAdmin: true } },
       { path: "notification-channels", name: "notification_channels", component: () => import("@/views/NotificationChannels.vue"), meta: { admin: true, superAdmin: true } },
@@ -161,6 +181,7 @@ const routes: RouteRecordRaw[] = [
       { path: "my-chat-history", name: "my_chat_history", component: () => import("@/views/MyChatHistory.vue") },
       { path: "permissions", name: "permissions", component: () => import("@/views/Permissions.vue"), meta: { admin: true, superAdmin: true } },
       { path: "scan-agents", name: "scan_agents", component: () => import("@/views/ScanAgents.vue"), meta: { admin: true } },
+      { path: "relay-nodes", name: "relay_nodes", component: () => import("@/views/RelayNodes.vue"), meta: { admin: true } },
       { path: "certificates", name: "certificates", component: () => import("@/views/Certificates.vue"), meta: { admin: true } },
       { path: "webhooks", name: "webhooks", component: () => import("@/views/Webhooks.vue"), meta: { admin: true } },
       { path: "nat", name: "nat", component: () => import("@/views/NAT.vue") },
@@ -171,6 +192,11 @@ const routes: RouteRecordRaw[] = [
       { path: "advanced/tenancy", name: "adv-tenancy", component: () => import("@/views/Advanced.vue"), props: { mode: "tenancy" } },
       { path: "advanced/asn", name: "adv-asn", component: () => import("@/views/Advanced.vue"), props: { mode: "asn" } },
       { path: "advanced/circuits", name: "adv-circuits", component: () => import("@/views/Advanced.vue"), props: { mode: "circuits" } },
+      { path: "advanced/circuits/:id", name: "adv-circuit-detail", component: () => import("@/views/CircuitDetail.vue") },
+      { path: "maintenance", name: "maintenance", component: () => import("@/views/Maintenance.vue") },
+      { path: "maintenance/:id", name: "maintenance-detail", component: () => import("@/views/MaintenanceDetail.vue") },
+      { path: "advanced/domains", name: "adv-domains", component: () => import("@/views/Domains.vue") },
+      { path: "advanced/domains/:id", name: "adv-domain-detail", component: () => import("@/views/DomainDetail.vue") },
       { path: "advanced/contacts", name: "adv-contacts", component: () => import("@/views/Advanced.vue"), props: { mode: "contacts" } },
       { path: "advanced/wireless", name: "adv-wireless", component: () => import("@/views/Advanced.vue"), props: { mode: "wireless" } },
       { path: "advanced/connections", name: "adv-connections", component: () => import("@/views/Connections.vue") },
@@ -189,10 +215,12 @@ const routes: RouteRecordRaw[] = [
       { path: "esxi", name: "esxi_admin", component: () => import("@/views/ESXiAdmin.vue"), meta: { admin: true } },
       { path: "hyperv", name: "hyperv_admin", component: () => import("@/views/HyperVAdmin.vue"), meta: { admin: true } },
       { path: "openstack", name: "openstack_admin", component: () => import("@/views/OpenStackAdmin.vue"), meta: { admin: true } },
+      { path: "k8s", name: "k8s_admin", component: () => import("@/views/K8sAdmin.vue"), meta: { admin: true } },
       { path: "warroom-settings", name: "warroom-settings", component: () => import("@/views/WarroomSettings.vue"), meta: { admin: true } },
       { path: "cabling", name: "cabling", component: () => import("@/views/Physical.vue"), props: { mode: "cabling" } },
       { path: "power", name: "power", component: () => import("@/views/Physical.vue"), props: { mode: "power" } },
       { path: "vpn", name: "vpn-tunnels", component: () => import("@/views/Physical.vue"), props: { mode: "vpn" } },
+      { path: "vpn/:id", name: "vpn-detail", component: () => import("@/views/VpnDetail.vue") },
       { path: "physical", redirect: { name: "cabling" } },
       { path: "migration", name: "migration", component: () => import("@/views/Migration.vue"), meta: { admin: true } },
       { path: "system-transfer", name: "system_transfer", component: () => import("@/views/SystemTransfer.vue"), meta: { admin: true } },
@@ -268,6 +296,10 @@ router.beforeEach(async (to, _from) => {
   }
   // admin routes — is_admin 或 is_ops_admin 皆可進
   if (to.meta.admin && !auth.me?.is_admin && !auth.me?.is_ops_admin) {
+    return { name: "dashboard" };
+  }
+  // 需要看得到某一類物件的頁面（管理員、全域授權或物件層級授權都算）
+  if (typeof to.meta.visibleType === "string" && !auth.canSee(to.meta.visibleType)) {
     return { name: "dashboard" };
   }
   return true;

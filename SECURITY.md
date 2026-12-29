@@ -8,30 +8,29 @@ an OWASP ZAP baseline scan with zero new findings before it is published.
 
 ## Supported versions
 
-| Version | Support |
-|---|---|
-| `0.6.x` (current) | Fixes and security fixes |
-| `0.5.x` | Security fixes only |
-| `0.4.x` and older | Unsupported; please upgrade |
-
-Releases are tagged (`vX.Y.Z`) from `v0.6.8` onwards. Earlier versions were published
-without tags; if you are running one, upgrade rather than pin to it.
-
-Because releases are frequent, "supported" means the newest patch of that line:
-a fix is delivered as a new patch release, not as a backport onto an older patch.
+Only the latest release receives security fixes; please upgrade before reporting.
+Releases are frequent and a fix is delivered as a new release, not as a backport onto an
+older one. Releases are tagged (`vX.Y.Z`) from `v0.6.8` onwards.
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for security problems.**
+**Please do not open a public issue.**
 
-Please report privately via one of:
+- GitHub: use **Report a vulnerability** on the [Security tab](https://github.com/jasoncheng7115/jt-ipam/security)
+  (private vulnerability reporting)
+- Email: service@jason.tools
 
-- GitHub: open a [private security advisory](https://github.com/jasoncheng7115/jt-ipam/security/advisories/new)
-- Email: the maintainer address listed on the repository profile
+Include the affected version, reproduction steps and impact. We aim to acknowledge within
+3 business days, and for confirmed issues to release a fix and publish a GitHub Security
+Advisory within 7 days.
 
-Include affected version, reproduction steps, and impact. We aim to acknowledge
-within a few business days and will coordinate a fix and disclosure timeline with
-you.
+## Security advisories
+
+Published advisories: https://github.com/jasoncheng7115/jt-ipam/security/advisories
+
+An advisory is published for every exploitable issue fixed in a release, after the fixed
+release is out. Pure hardening and dependency upgrades that do not affect jt-ipam are listed
+in the release notes only.
 
 ## Scope highlights
 
@@ -92,3 +91,27 @@ and a production build of the frontend; any alert outside the baseline fails the
 
 When in doubt about whether something is a security issue, report it privately
 and we will triage.
+
+## Software bill of materials (SBOM)
+
+Every site can download a CycloneDX 1.5 SBOM of what it actually runs: Admin > Version Info >
+Download SBOM, or `sudo /opt/jt-ipam/scripts/jt-ipam.sh sbom`. It lists the Python packages installed
+on that host (backend dependencies are minimum versions, so what pip installed can be newer than at
+release time) and the npm packages bundled into the web UI. For every version tag, CI attaches an SBOM
+of the release build to the GitHub Release, validated against the CycloneDX 1.5 schema.
+
+<a id="scan-scope"></a>
+## Source code scanning scope
+
+For third-party source code analysis (SAST). These paths are not product code; scanning them only adds false positives:
+
+- **Test code**: fake credentials, tokens and attack strings on purpose: `backend/tests/`, `frontend/e2e/`, `frontend/src/**/__tests__/`, `scripts/tests/`
+- **Test targets and install gates**: simulated devices and fresh-install / upgrade checks, run on the development host only: `scripts/*-test-target/`, `scripts/router-test-targets/`, `scripts/kerberos-test-kdc/`, `scripts/test-fresh-install.sh`, `scripts/test-upgrade.sh`, `scripts/test-install-scenarios.sh`, `scripts/smoke-test.sh`, `scripts/upgrade-fixture.sql`
+- **Third-party code** (guacamole-common-js): component vulnerabilities are covered by the SBOM and Dependabot: `frontend/src/vendor/`
+- **Documentation site** (GitHub Pages) and screenshots: `docs/`
+- **Development and release tools**: neither the service nor the install scripts run them: `scripts/publish/`, `frontend/scripts/`, `scripts/ci.sh`, `scripts/dev.sh`, `scripts/docs-shots.mjs`, `scripts/gen-compliance-docs.py`, `scripts/check-md-bold.py`, `scripts/demo_dataset.py`, `scripts/gen_floorplan.py`
+- **Dependency lock file**: `frontend/pnpm-lock.yaml`
+
+**Always in scope**: `backend/app/`, `backend/alembic/` (migrations run on the customer's database), `frontend/src/` (except the paths above), `agent/`, `deploy/` (including the Dockerfile), the install / upgrade / backup / sync scripts under `scripts/` (`jt-ipam.sh`, `bootstrap.sh`, `jt-ipam-upgrade.sh`, `jt-ipam-sync.py`, `jt-ipam-backup.sh`, `run-backend.sh`, `sql/`, `guacd/` and the rest), and `.github/workflows/`.
+
+The same list is in `sonar-project.properties` (SonarQube; test code is marked as tests), `.semgrepignore` (Semgrep), `.snyk` (Snyk Code), `[tool.bandit]` in `backend/pyproject.toml` (Bandit, run with `-c pyproject.toml`; it covers `backend/` and so excludes only its tests) and `.gitattributes` (GitHub linguist). Tools configured on their own server, such as Checkmarx, have no repository file: set these paths there. GitHub CodeQL here scans everything, test code included. `backend/tests/test_scan_exclusions.py` fails when the files disagree, when an excluded path no longer exists, or when product code is excluded.

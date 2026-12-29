@@ -30,12 +30,12 @@ async def annotate_scope(session: AsyncSession, rows: list[dict[str, Any]]) -> l
     info = {}
     live: dict[str, dict[str, Any]] = {}
     for (rid, ip_cust, sub_id, cidr, sub_cust, sec_id, sec_name, sec_cust, scan_enabled,
-         exclude, s_scan, s_lnms, s_arp, s_wazuh, s_zbx, arp_seen, kind, model) in (await session.execute(
+         exclude, s_scan, s_lnms, s_arp, s_wazuh, s_zbx, s_cmk, s_k8s, arp_seen, kind, model) in (await session.execute(
         select(IPAddress.id, IPAddress.customer_id, Subnet.id, Subnet.cidr, Subnet.customer_id,
                Section.id, Section.name, Section.customer_id, Subnet.scan_enabled,
                not_probed_expr(), IPAddress.last_seen_scanner, IPAddress.last_seen_librenms,
                IPAddress.last_seen_arp, IPAddress.last_seen_wazuh, IPAddress.last_seen_zabbix,
-               IPAddress.arp_seen, IPAddress.device_kind, IPAddress.device_model)
+               IPAddress.last_seen_checkmk, IPAddress.last_seen_k8s, IPAddress.arp_seen, IPAddress.device_kind, IPAddress.device_model)
         .join(Subnet, Subnet.id == IPAddress.subnet_id)
         .join(Section, Section.id == Subnet.section_id, isouter=True)
         .where(in_values(IPAddress.id, ids))           # 大站台一次就是幾萬個
@@ -46,7 +46,8 @@ async def annotate_scope(session: AsyncSession, rows: list[dict[str, Any]]) -> l
         live[str(rid)] = {
             "last_seen_scanner": _iso(s_scan), "last_seen_librenms": _iso(s_lnms),
             "last_seen_arp": _iso(s_arp), "last_seen_wazuh": _iso(s_wazuh),
-            "last_seen_zabbix": _iso(s_zbx), "arp_seen": arp_seen or {},
+            "last_seen_zabbix": _iso(s_zbx), "last_seen_checkmk": _iso(s_cmk), "last_seen_k8s": _iso(s_k8s),
+            "arp_seen": arp_seen or {},
             "exclude_from_ping": bool(exclude), "subnet_scan_enabled": scan_enabled,
             # 「設備類型」欄（圖示＋名稱，滑過看型號）
             "device_kind": kind, "device_model": model,
@@ -142,6 +143,8 @@ def classify_liveness(row: Any, *, minutes: int, sources: Any, now: Any) -> str:
         getattr(row, "last_seen_librenms", None) if "librenms" in use else None,
         getattr(row, "last_seen_wazuh", None) if "wazuh" in use else None,
         getattr(row, "last_seen_zabbix", None) if "zabbix" in use else None,
+        getattr(row, "last_seen_checkmk", None) if "checkmk" in use else None,
+        getattr(row, "last_seen_k8s", None) if "k8s" in use else None,
         getattr(row, "last_seen_arp", None) if ("arp" in use or "arp:librenms" in use) else None,
         *[v for k, v in (getattr(row, "arp_seen", None) or {}).items() if k in use],
     ]
@@ -151,7 +154,7 @@ def classify_liveness(row: Any, *, minutes: int, sources: Any, now: Any) -> str:
 
 #: 來源 → IPAddress 上的欄位；其餘來源（arp:／vpn:／lease:<廠牌>）在 arp_seen 裡，鍵就是來源名稱
 _SOURCE_COLUMNS = {"scanner": "last_seen_scanner", "librenms": "last_seen_librenms", "wazuh": "last_seen_wazuh",
-                   "zabbix": "last_seen_zabbix", "arp": "last_seen_arp", "arp:librenms": "last_seen_arp"}
+                   "zabbix": "last_seen_zabbix", "checkmk": "last_seen_checkmk", "k8s": "last_seen_k8s", "arp": "last_seen_arp", "arp:librenms": "last_seen_arp"}
 
 
 def _liveness_kind(ts: list[Any], *, no_probe: bool, minutes: int, now: Any) -> str:
@@ -163,7 +166,83 @@ def _liveness_kind(ts: list[Any], *, no_probe: bool, minutes: int, now: Any) -> 
     return "unknown" if no_probe else "offline"
 
 
-_STATUS_ORDER = ("online", "stale", "offline", "unknown")
+#: 上線狀態的四種值，也是畫面上的順序
+LIVE_KINDS = ("online", "stale", "offline", "unknown")
+_STATUS_ORDER = LIVE_KINDS
+
+
+def newest_seen_expr(sources: Any) -> Any:
+    """會算數的來源裡最後一次看到的時間（SQL）；都沒有是 NULL。"""
+    from sqlalchemy import DateTime, case, cast, func, literal, null
+    from sqlalchemy.dialects.postgresql import array as pg_array
+
+    ts = DateTime(timezone=True)
+    use = list(dict.fromkeys(sources or ()))
+    parts: list[Any] = [getattr(IPAddress, c) for c in sorted({_SOURCE_COLUMNS[k] for k in use if k in _SOURCE_COLUMNS})]
+    keyed = []
+    for k in use:
+        if k in _SOURCE_COLUMNS:
+            continue
+        v = IPAddress.arp_seen.op("->>")(literal(k))
+        # 格式不對的值略過（_parse_ts 也是）：一筆壞資料不可以讓整個儀表板失敗
+        keyed.append(case((v.op("~")(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$"), cast(v, ts)),
+                          else_=cast(null(), ts)))
+    if keyed:
+        # 大多數位址沒有逐來源證據：先擋掉，不必每列拆幾十個鍵
+        parts.append(case((IPAddress.arp_seen.has_any(pg_array([k for k in use if k not in _SOURCE_COLUMNS])),
+                           func.greatest(*keyed) if len(keyed) > 1 else keyed[0]), else_=cast(null(), ts)))
+    if not parts:
+        return cast(null(), ts)
+    return func.greatest(*parts) if len(parts) > 1 else parts[0]
+
+
+def live_kind_expr(cfg: dict[str, Any], *, now: Any = None, sources: Any = None) -> Any:
+    """classify_liveness 的 SQL 版：online／stale／offline／unknown。查詢要已經 join Subnet（掃描開關）。
+
+    儀表板、戰情室的數字與 IP 清單的 `live` 篩選都用這一個，跟清單燈號（前端 classifyAddressLiveness）同一套規則。
+    以前儀表板讀快照 effective_status，「有開掃描但從沒看過」算未知、清單卻亮紅燈，客戶找不到那一筆（2026-12-26）。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import and_, case, or_
+
+    now = now or datetime.now(UTC)
+    minutes = int(cfg.get("minutes") or 30)
+    seen = newest_seen_expr(cfg["sources"] if sources is None else sources)
+    no_probe = or_(not_probed_expr(), Subnet.scan_enabled.is_(False))
+    return case(
+        (and_(seen.is_not(None), seen >= now - timedelta(minutes=minutes)), "online"),
+        (and_(seen.is_not(None), seen >= now - timedelta(minutes=minutes * STALE_FACTOR)), "stale"),
+        (no_probe, "unknown"),
+        else_="offline")
+
+
+async def live_counts(session: AsyncSession, subnet_ids: Any, *, now: Any = None) -> tuple[dict[str, int], int]:
+    """(四種狀態各幾個, 其中只有 LibreNMS ARP 撐著的上線數)。subnet_ids：要算的子網路。"""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import func
+
+    from app.services.system_config import get_liveness_config
+
+    counts = dict.fromkeys(LIVE_KINDS, 0)
+    if not subnet_ids:
+        return counts, 0
+    now = now or datetime.now(UTC)
+    cfg = await get_liveness_config(session)
+    kind = live_kind_expr(cfg, now=now).label("kind")
+    # ARP 沒有時間概念（見 services/evidence）：拿掉它之後就不是上線的，另外報數
+    solid = [s for s in cfg["sources"] if s not in ("arp", "arp:librenms")]
+    other = live_kind_expr(cfg, now=now, sources=solid).label("other")
+    sq = (select(kind, other).select_from(IPAddress).join(Subnet, Subnet.id == IPAddress.subnet_id)
+          .where(in_values(IPAddress.subnet_id, subnet_ids)).subquery())
+    arp_only = 0
+    for k, o, n in (await session.execute(
+            select(sq.c.kind, sq.c.other, func.count()).group_by(sq.c.kind, sq.c.other))).all():
+        counts[k] += int(n)
+        if k == "online" and o != "online":
+            arp_only += int(n)
+    return counts, arp_only
 
 
 #: 算好的缺口（含上線狀態）快取多久：翻頁、換篩選時不必每次重查、重算（5 萬筆時一次約 3 秒）。
@@ -351,7 +430,8 @@ async def _page_from(session: AsyncSession, gaps: _Gaps, *, page: int, page_size
             "customer_name": names.get(cid) if cid else None,
             "last_seen_scanner": _iso(d.last_seen_scanner), "last_seen_librenms": _iso(d.last_seen_librenms),
             "last_seen_arp": _iso(d.last_seen_arp), "last_seen_wazuh": _iso(d.last_seen_wazuh),
-            "last_seen_zabbix": _iso(d.last_seen_zabbix), "arp_seen": d.arp_seen or {},
+            "last_seen_zabbix": _iso(d.last_seen_zabbix), "last_seen_checkmk": _iso(d.last_seen_checkmk),
+            "last_seen_k8s": _iso(d.last_seen_k8s), "arp_seen": d.arp_seen or {},
             "exclude_from_ping": bool(excl), "subnet_scan_enabled": scan_en,
             "device_kind": kind, "device_model": model,
             "status": st,
@@ -366,7 +446,8 @@ async def _page_details(session: AsyncSession, ids: list[str]) -> dict[str, Any]
         return {}
     rows = (await session.execute(select(
         IPAddress.id, IPAddress.last_seen_scanner, IPAddress.last_seen_librenms, IPAddress.last_seen_arp,
-        IPAddress.last_seen_wazuh, IPAddress.last_seen_zabbix, IPAddress.arp_seen,
+        IPAddress.last_seen_wazuh, IPAddress.last_seen_zabbix, IPAddress.last_seen_checkmk, IPAddress.last_seen_k8s,
+        IPAddress.arp_seen,
     ).where(in_values(IPAddress.id, [uuid.UUID(i) for i in ids])))).all()
     return {str(r.id): r for r in rows}
 

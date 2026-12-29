@@ -2,12 +2,11 @@
   <n-card>
     <template #header>
       <CardTitle :icon="VirtualizationIcon" :text="t('openstack.page_title')">
-        <n-tag size="small" type="warning" :bordered="false" style="margin-left:8px">Beta</n-tag>
       </CardTitle>
     </template>
 
-    <!-- 沒有長期實機運作過就要說出來 -->
-    <n-alert type="warning" :bordered="false" :show-icon="true" style="margin-bottom:12px">
+    <!-- 驗證到什麼程度要說清楚（2026-11-10 CubeCOS 開發團隊已實際搭配 jt-ipam 測試，拿掉 Beta） -->
+    <n-alert type="info" :bordered="false" :show-icon="true" style="margin-bottom:12px">
       {{ t("openstack.beta_note") }}
     </n-alert>
 
@@ -241,7 +240,7 @@
 
 <script setup lang="ts">
 /**
- * Bigstack CubeCOS／OpenStack 整合設定（唯讀，Beta）。
+ * Bigstack CubeCOS／OpenStack 整合設定（唯讀）。
  *
  * VM 與網卡寫進共用的虛擬化資料表（和 Proxmox、VMware、Hyper-V 同一套），所以拓樸、AI 對話、
  * MCP 的 list_vms 不必為了新平台改。這一頁只管連線設定、測試、同步，以及 Neutron 子網路對應。
@@ -275,6 +274,8 @@ import {
 } from "@/icons";
 import { fmtDateTime } from "@/utils/datetime";
 import { withExportValue } from "@/utils/tableExport";
+import { autoSort } from "@/composables/useTableSort";
+import { cmpNatural } from "@/utils/sort";
 
 const { t, te } = useI18n();
 const router = useRouter();
@@ -426,7 +427,9 @@ function authText(r: OpenStackInstance): string {
   return who ? `${t("openstack.auth_password")} · ${who}` : t("openstack.auth_password");
 }
 
-const cols = computed<DataTableColumns<OpenStackInstance>>(() => [
+const productText = (r: OpenStackInstance) => (r.product === "cubecos" ? "Bigstack CubeCOS" : "OpenStack");
+const endpointText = (r: OpenStackInstance) => `${r.region || "—"} · ${r.interface}`;
+const cols = computed<DataTableColumns<OpenStackInstance>>(() => autoSort<OpenStackInstance>([
   {
     title: t("common.name"), key: "name", minWidth: 150, ellipsis: { tooltip: true },
     render: (r) => h(NButton, { text: true, type: "primary", onClick: () => { tab.value = `inst:${r.id}`; } },
@@ -434,16 +437,20 @@ const cols = computed<DataTableColumns<OpenStackInstance>>(() => [
   },
   withExportValue({
     title: t("openstack.product"), key: "product", width: 150,
+    sorter: (a: OpenStackInstance, b: OpenStackInstance) => cmpNatural(productText(a), productText(b)),
     render: (r) => h(NTag, { size: "small", bordered: false, type: r.product === "cubecos" ? "info" : "default" },
       { default: () => (r.product === "cubecos" ? "Bigstack CubeCOS" : "OpenStack") }),
   }, (r) => (r.product === "cubecos" ? "Bigstack CubeCOS" : "OpenStack")),
   { title: t("openstack.auth_url"), key: "auth_url", minWidth: 220, ellipsis: { tooltip: true } },
   withExportValue({ title: t("openstack.col_auth"), key: "auth", minWidth: 200, ellipsis: { tooltip: true },
-    render: (r) => authText(r) }, (r) => authText(r)),
+    render: (r) => authText(r), sorter: (a: OpenStackInstance, b: OpenStackInstance) => cmpNatural(authText(a), authText(b)) },
+  (r) => authText(r)),
   withExportValue({ title: t("openstack.col_endpoint"), key: "interface", width: 150,
-    render: (r) => `${r.region || "—"} · ${r.interface}` }, (r) => `${r.region || ""} ${r.interface}`),
+    render: endpointText, sorter: (a: OpenStackInstance, b: OpenStackInstance) => cmpNatural(endpointText(a), endpointText(b)) },
+  (r) => `${r.region || ""} ${r.interface}`),
   withExportValue({
     title: t("openstack.col_counts"), key: "counts", width: 140,
+    sorter: (a: OpenStackInstance, b: OpenStackInstance) => (a.vm_count ?? 0) - (b.vm_count ?? 0),
     render: (r) => h(NTooltip, null, {
       trigger: () => h("span", { "data-testid": "os-counts" },
         `${r.vm_count ?? 0} / ${r.port_count ?? 0} / ${r.product === "cubecos" ? (r.node_count ?? 0) : "—"}`),
@@ -474,7 +481,7 @@ const cols = computed<DataTableColumns<OpenStackInstance>>(() => [
           default: () => t("common.confirm_delete") }),
     ]),
   },
-]);
+]));
 
 const ALL_KEYS = ["name", "product", "auth_url", "auth", "interface", "counts", "enabled", "last_sync_at", "last_error"];
 const colPrefs = useColumnPrefs("openstack_admin", ALL_KEYS, ALL_KEYS);

@@ -69,6 +69,10 @@ class CertificateRead(StrictModel):
     expiry_warn_days: int | None = None
     # 目前版本是否為自簽（subject==issuer）→ 前端據此顯示「續簽」按鈕並帶出 CN/SAN
     current_is_self_signed: bool = False
+    # 目前版本的簽發者（完整 rfc4514 字串、CN（沒有 CN 時用 O）、O）
+    current_issuer: str | None = None
+    current_issuer_name: str | None = None
+    current_issuer_org: str | None = None
     current_common_name: str | None = None
     current_sans: list[str] | None = None
     # 自動抓取來源狀態（source_config 不含機敏:URL/host/路徑/帳號;密碼/key 在 encrypted_secret）
@@ -125,6 +129,8 @@ class CertAgentRead(StrictModel):
     recent_source_ips: list[str] = Field(default_factory=list)
     multi_source_recent: bool = False
     agent_version: str | None
+    # 代理怎麼確認伺服器：pinned / ca / insecure；None＝舊版代理沒報（多半是沒驗證）
+    tls_mode: str | None = None
     server_agent_version: str | None = None  # server 端 agent.sh 版本；UI 比對標「可更新」
     reported: list[dict[str, Any]] | None
     has_key: bool = False

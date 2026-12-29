@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.os_fingerprint import wazuh_os_display
@@ -60,7 +60,7 @@ from app.core.sqlin import in_values
 from app.models.address import IPAddress
 from app.models.subnet import Subnet
 from app.models.user import User
-from app.services.permission import visible_ids
+from app.services.permission import dns_zone_scope, has_global_read, visible_ids
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,9 @@ _DHCP_SOURCE_MODELS: dict[str, tuple[str, str]] = {
     "pfsense": ("app.models.pfsense", "PfSenseFirewall"),
     "fortigate": ("app.models.fortigate", "FortiGateFirewall"),
     "paloalto": ("app.models.paloalto", "PaloAltoFirewall"),
+    "vyos": ("app.models.vyos", "VyOSRouter"),
+    "openwrt": ("app.models.openwrt", "OpenWrtRouter"),
+    "draytek": ("app.models.draytek", "DrayTekRouter"),
     "mikrotik": ("app.models.mikrotik", "MikroTikRouter"),
     "windows_dhcp": ("app.models.windows_dhcp", "WindowsDhcpServer"),
     "kea_dhcp": ("app.models.dhcp_standalone", "KeaDhcpServer"),
@@ -130,15 +133,6 @@ def _compact(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None and v != "" and v != [] and v != {}}
 
 
-async def _global_read(session: AsyncSession, user: User) -> bool:
-    if getattr(user, "is_admin", False):
-        return True
-    for ot in ("subnet", "device", "customer", "section", "rack", "location"):
-        if await visible_ids(session, user=user, object_type=ot) is None:
-            return True
-    return False
-
-
 @dataclass
 class _Ctx:
     session: AsyncSession
@@ -148,6 +142,8 @@ class _Ctx:
     subnet: Subnet
     gread: bool
     admin: bool
+    #: 只被授權部分子網路（visible_ids 不是 None）：沒有子網路歸屬的資料要看重疊網段
+    restricted: bool = False
 
     @property
     def mac(self) -> str | None:
@@ -173,8 +169,9 @@ async def _sec_hostname_sources(c: _Ctx) -> list[dict[str, Any]]:
     """主機名稱各來源分別回報了什麼（名稱對不上多半是張冠李戴的第一個徵兆）。"""
     from app.models.ip_hostname import IPHostnameObservation
     from app.services.hostname_reports import reports_by_source
+    from app.services.reverse_dns import explain_reverse_name
     reports = await reports_by_source(c.session, c.ipa.id)
-    return [
+    rows: list[dict[str, Any]] = [
         {"source": o.source, "hostname": o.hostname, "seen_at": _dt(o.observed_at),
          # 哪一台回報的、最後一次什麼時候（observed_at 只在名稱改變時才動）
          "reports": reports.get(o.source, [])[:MAX_ROWS]}
@@ -183,6 +180,11 @@ async def _sec_hostname_sources(c: _Ctx) -> list[dict[str, Any]]:
             .limit(MAX_ROWS)
         )).scalars().all()
     ]
+    for r in rows:
+        # 掃描代理的名稱是查反解來的：說明是哪一筆 PTR（DNS 是全域基礎設施，只給全域讀取）
+        if c.gread and r["source"] == "scanner":
+            r["reverse_dns"] = await explain_reverse_name(c.session, ip=c.ip, name=r["hostname"], current=c.ipa.hostname)
+    return rows
 
 
 async def _sec_os_candidates(c: _Ctx) -> dict[str, str]:
@@ -244,16 +246,63 @@ async def _sec_zabbix(c: _Ctx) -> list[dict[str, Any]] | None:
     }) for h, iname in rows] or None
 
 
+async def _sec_checkmk(c: _Ctx) -> list[dict[str, Any]] | None:
+    from app.models.checkmk import CheckmkHost, CheckmkInstance
+    rows = (await c.session.execute(
+        select(CheckmkHost, CheckmkInstance.name)
+        .join(CheckmkInstance, CheckmkInstance.id == CheckmkHost.instance_id)
+        .where(or_(CheckmkHost.jt_ipam_address_id == c.ipa.id,
+                   and_(CheckmkHost.ip == c.ip, CheckmkHost.jt_ipam_address_id.is_(None))))
+        .order_by(CheckmkHost.last_seen_at.desc().nulls_last()).limit(5)
+    )).all()
+    return [_compact({
+        "name": h.alias or h.host_name, "host": h.host_name, "state": h.state, "downtime": bool(h.downtime),
+        "folder": h.folder, "last_check": _dt(h.last_check), "last_seen_at": _dt(h.last_seen_at), "instance": iname,
+    }) for h, iname in rows] or None
+
+
+async def _sec_k8s(c: _Ctx) -> list[dict[str, Any]] | None:
+    """Kubernetes：這個位址是哪個叢集的節點、哪個 Service／Pod 在用、哪些網域名稱指向它。"""
+    from app.models.k8s import K8sCluster, K8sHostname, K8sNode, K8sServiceIP
+    out: list[dict[str, Any]] = []
+    for n, cname in (await c.session.execute(
+            select(K8sNode, K8sCluster.name).join(K8sCluster, K8sCluster.id == K8sNode.cluster_id)
+            .where(or_(K8sNode.jt_ipam_address_id == c.ipa.id,
+                       and_(K8sNode.ip == c.ip, K8sNode.jt_ipam_address_id.is_(None)))).limit(5))).all():
+        out.append(_compact({"kind": "node", "cluster": cname, "name": n.name, "roles": n.roles, "ready": n.ready,
+                             "kubelet_version": n.kubelet_version, "last_seen_at": _dt(n.synced_at)}))
+    for s, cname in (await c.session.execute(
+            select(K8sServiceIP, K8sCluster.name).join(K8sCluster, K8sCluster.id == K8sServiceIP.cluster_id)
+            .where(or_(K8sServiceIP.jt_ipam_address_id == c.ipa.id,
+                       and_(K8sServiceIP.ip == c.ip, K8sServiceIP.jt_ipam_address_id.is_(None)))).limit(10))).all():
+        out.append(_compact({"kind": s.kind, "cluster": cname, "name": f"{s.namespace}/{s.name}",
+                             "last_seen_at": _dt(s.synced_at)}))
+    for h, cname in (await c.session.execute(
+            select(K8sHostname, K8sCluster.name).join(K8sCluster, K8sCluster.id == K8sHostname.cluster_id)
+            .where(or_(K8sHostname.jt_ipam_address_id == c.ipa.id,
+                       and_(K8sHostname.ip == c.ip, K8sHostname.jt_ipam_address_id.is_(None))))
+            .order_by(K8sHostname.host).limit(10))).all():
+        out.append(_compact({"kind": h.kind, "cluster": cname, "name": f"{h.namespace}/{h.name}", "host": h.host,
+                             "last_seen_at": _dt(h.synced_at)}))
+    return out or None
+
+
 async def _sec_arp(c: _Ctx) -> list[dict[str, Any]]:
-    """ARP：這個位址在網路上被哪些 MAC 用過（換過 MAC 常代表換了機器）。"""
+    """ARP：這個位址在網路上被哪些 MAC 用過（換過 MAC 常代表換了機器）。
+
+    只被授權部分子網路的帳號：只看這個子網路的列；沒有子網路歸屬的（LibreNMS）要這個子網路是唯一最細的容器 ——
+    以前依位址撈全部，重疊網段裡另一個單位同一個位址的 MAC 也給（2026-11-03 稽核；規則同 get_ip_history）。"""
     from app.models.librenms import ARPEntry
+    stmt = select(ARPEntry.mac, ARPEntry.last_seen_at).where(ARPEntry.ip == c.ip)
+    if c.restricted:
+        from app.services.unmanaged import sole_container
+        sole = await sole_container(c.session, c.ipa.subnet_id, c.ip)
+        stmt = stmt.where(or_(ARPEntry.subnet_id == c.ipa.subnet_id,
+                              and_(ARPEntry.subnet_id.is_(None), literal(sole))))
     return [
         {"mac": str(m), "last_seen_at": _dt(t)}
         for m, t in (await c.session.execute(
-            select(ARPEntry.mac, ARPEntry.last_seen_at)
-            .where(ARPEntry.ip == c.ip)
-            .order_by(ARPEntry.last_seen_at.desc()).limit(MAX_ROWS)
-        )).all()
+            stmt.order_by(ARPEntry.last_seen_at.desc()).limit(MAX_ROWS))).all()
     ]
 
 
@@ -411,11 +460,18 @@ async def _sec_dhcp(c: _Ctx) -> dict[str, Any] | None:
     from app.services.ip_ranges import manual_dhcp_pools
 
     s, ipa = c.session, c.ipa
+    # 固定分配沒有子網路欄位：受限帳號只看對到這筆記錄的，或沒對到記錄而這個子網路是唯一容器的
+    # （以前依位址撈全部，重疊網段另一邊的固定分配也給；2026-11-03 稽核）
+    res_stmt = select(DHCPReservation).where(DHCPReservation.ip == c.ip)
+    if c.restricted:
+        from app.services.unmanaged import sole_container
+        sole = await sole_container(s, ipa.subnet_id, c.ip)
+        res_stmt = res_stmt.where(or_(DHCPReservation.ip_address_id == ipa.id,
+                                      and_(DHCPReservation.ip_address_id.is_(None), literal(sole))))
     reservations = [_compact({
         "mac": r.mac, "hostname": r.hostname, "description": _text(r.description),
         "source_type": r.source_type, "source_name": r.source_name, "engine": r.source,
-    }) for r in (await s.execute(
-        select(DHCPReservation).where(DHCPReservation.ip == c.ip).limit(MAX_ROWS))).scalars().all()]
+    }) for r in (await s.execute(res_stmt.limit(MAX_ROWS))).scalars().all()]
 
     sightings = (await s.execute(
         select(DHCPLeaseSighting).where(DHCPLeaseSighting.ip_address_id == ipa.id)
@@ -522,6 +578,8 @@ async def _sec_last_seen(c: _Ctx) -> dict[str, Any] | None:
         ("arp", ipa.last_seen_arp, ("arp", "arp:librenms")),
         ("wazuh", ipa.last_seen_wazuh, ("wazuh",)),
         ("zabbix", ipa.last_seen_zabbix, ("zabbix",)),
+        ("checkmk", ipa.last_seen_checkmk, ("checkmk",)),
+        ("k8s", ipa.last_seen_k8s, ("k8s",)),
         ("ocs", ipa.last_seen_ocs, ("ocs",)),
     ]
     peer = await matched_peer(c.session, ipa.id)
@@ -709,13 +767,21 @@ async def _console_durations(c: _Ctx, opens: list[Any]) -> dict[Any, float]:
 async def _sec_dns(c: _Ctx) -> list[dict[str, Any]]:
     """DNS：哪些名字指到這裡。"""
     from app.models.dns import DNSRecord
+    zones = await dns_zone_scope(c.session, c.user)       # DNS 可以逐網域授權
     return [
         {"name": n, "type": t, "value": v}
         for n, t, v in (await c.session.execute(
             select(DNSRecord.name, DNSRecord.type, DNSRecord.value)
-            .where(DNSRecord.value == c.ip).limit(MAX_ROWS)
+            .where(DNSRecord.value == c.ip, *([] if zones is None else [in_values(DNSRecord.zone_id, zones)]))
+            .limit(MAX_ROWS)
         )).all()
     ]
+
+
+async def _sec_public_names(c: _Ctx) -> list[dict[str, Any]]:
+    """網際網路上哪些名稱連得到這台（公開 DNS：直接指向它，或經過 NAT）。"""
+    from app.services.public_dns import names_for_host
+    return (await names_for_host(c.session, c.ip, c.ipa.id))[:MAX_ROWS]
 
 
 async def _sec_nat(c: _Ctx) -> list[dict[str, Any]]:
@@ -742,6 +808,7 @@ async def _sec_nat(c: _Ctx) -> list[dict[str, Any]]:
             "name": n.name, "type": n.type, "protocol": n.protocol,
             "port": n.dst_port, "interface": n.src_interface, "disabled": n.disabled,
             **_compact({"port_to": n.dst_port_to, "src_ip": src_ip.get(n.src_ip_id), "src_alias": n.src_alias,
+                        "external_address": n.ext_address,
                         "src_not": n.src_not or None, "src_port": n.src_port, "src_port_to": n.src_port_to,
                         "description": n.description, "source": kind, "firewall": fw_names.get(ref)}),
         })
@@ -866,9 +933,10 @@ async def collect_dossier(
         return {"found": False, "ip": ip}
 
     ipa, subnet = rows[0]
-    gread = await _global_read(session, user)
+    gread = await has_global_read(session, user)
     admin = bool(getattr(user, "is_admin", False))
-    c = _Ctx(session=session, user=user, ip=ip, ipa=ipa, subnet=subnet, gread=gread, admin=admin)
+    c = _Ctx(session=session, user=user, ip=ip, ipa=ipa, subnet=subnet, gread=gread, admin=admin,
+             restricted=vis is not None)
     # 掛的裝置：看得到那台裝置才給名稱（與 REST 位址清單同一規則）；單位名稱跟著位址走
     from app.models.customer import Customer
     from app.models.device import Device
@@ -919,7 +987,8 @@ async def collect_dossier(
     if ident:
         out["identity"] = ident
     # 監控涵蓋：誰在看這台
-    for key, fn in (("wazuh", _sec_wazuh), ("librenms", _sec_librenms), ("zabbix", _sec_zabbix)):
+    for key, fn in (("wazuh", _sec_wazuh), ("librenms", _sec_librenms), ("zabbix", _sec_zabbix),
+                    ("checkmk", _sec_checkmk), ("k8s", _sec_k8s)):
         v = await _safe(c, key, fn)
         if v:
             out["monitoring"][key] = v
@@ -948,12 +1017,15 @@ async def collect_dossier(
             if v:
                 out[key] = v
 
+    if gread or await dns_zone_scope(session, user):
+        out["dns"] = await _safe(c, "dns", _sec_dns) or []
+
     # ── 全域基礎設施：只有全域讀取（降級，不是整個擋掉）
     if gread:
-        out["dns"] = await _safe(c, "dns", _sec_dns) or []
         out["nat"] = await _safe(c, "nat", _sec_nat) or []
         out["firewall_rules"] = await _safe(c, "firewall_rules", _sec_firewall_rules) or []
-        for key, fn in (("firewall_refs", _sec_firewall_refs), ("dhcp_rogue", _sec_dhcp_rogue)):
+        for key, fn in (("public_names", _sec_public_names), ("firewall_refs", _sec_firewall_refs),
+                        ("dhcp_rogue", _sec_dhcp_rogue)):
             v = await _safe(c, key, fn)
             if v:
                 out[key] = v
@@ -995,6 +1067,13 @@ def compute_conflicts(d: dict[str, Any]) -> list[dict[str, Any]]:
     names = distinct_hostnames(h.get("hostname") for h in d.get("hostname_sources") or [])
     if len(names) > 1:
         out.append({"code": "names", "params": {"n": len(names), "names": names[:10]}})
+    # 反解名稱對不上而且查得出原因：直接說是哪一筆 PTR（IP 上勾了「忽略 PTR 不一致」就不提）
+    for h in d.get("hostname_sources") or []:
+        rd = h.get("reverse_dns") or {}
+        if rd.get("problem") and not (d.get("address") or {}).get("ptr_ignore"):
+            out.append({"code": f"ptr_{rd['problem']}", "params": {
+                "name": h["hostname"].rstrip("."), "ptr": rd["ptr"], "servers": ", ".join(rd["servers"]),
+                "ips": ", ".join(rd["forward_ips"]), "now": ", ".join(rd["now"])}})
     w = (d.get("monitoring") or {}).get("wazuh") or {}
     if w and w.get("still_represents_this_ip") is False:
         out.append({"code": "stale_agent", "params": {"name": w.get("name") or ""}})

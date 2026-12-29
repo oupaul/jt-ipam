@@ -10,23 +10,32 @@
  */
 import { computed, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { RACK_SLOTS, usesLevels, rackPixelHeight, slotNotation, boardList } from "@/utils/rackSlots";
-import { finishColors, keyholeTile, PLY_COLOR, ANGLE_HOLE_PITCH_PX, ANGLE_PLY_PX } from "@/utils/rackFinish";
+import { finishColors, normalizeFinish, keyholeTile, PLY_COLOR, ANGLE_HOLE_PITCH_PX, ANGLE_PLY_PX } from "@/utils/rackFinish";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { NCard, NEmpty, NAlert, NSpace, NTooltip, NButton, NButtonGroup, NIcon, NDropdown, NSlider, NPopover } from "naive-ui";
 import { otherFaceHints, type FaceHint } from "@/utils/rackOtherFace";
-import type { RackDiagram } from "@/api/racks";
+import { groupBrackets, hasGroups, withoutGroups, type GroupBracket, type RackGroupInfo } from "@/utils/rackGroups";
+import type { RackDeviceSlot, RackDiagram, RackReservationSlot } from "@/api/racks";
+import ModelPhoto from "@/components/ModelPhoto.vue";
+import { usePlateStyle } from "@/composables/usePlateStyle";
+import ModelFaceplate from "@/components/ModelFaceplate.vue";
+import PlateStylePicker from "@/components/PlateStylePicker.vue";
+import RackBezelToggle from "@/components/RackBezelToggle.vue";
+import RackGroupsToggle from "@/components/RackGroupsToggle.vue";
+import RackNameAlignPicker from "@/components/RackNameAlign.vue";
+import RackNamesToggle from "@/components/RackNamesToggle.vue";
+import { fmtDate } from "@/utils/datetime";
 import { rackTypeFill as colorFor, RACK_DEVICE_TYPES } from "@/utils/rackColors";
 import { exportRacksDrawio, exportRacksPng, exportRacksSvg,
   type ExportDiagram } from "@/utils/rackGraphicsExport";
 import { exportTable, type ExportColumn } from "@/utils/tableExport";
-import { ExportIcon } from "@/icons";
+import { ExportIcon, EyeIcon, EyeOffIcon, GroupIcon, RacksIcon, SyncIcon } from "@/icons";
 import { useExportBusy } from "@/composables/useExportBusy";
-import { getRackNameAlign, type RackNameAlign } from "@/api/basic";
 
-// 全域設定：機櫃中裝置名稱靠左/置中/靠右（管理員在系統設定調整）
-const nameAlign = ref<RackNameAlign>("left");
-onMounted(() => { void getRackNameAlign().then((a) => { nameAlign.value = a; }); });
+// 機櫃中裝置名稱靠左、置中、靠右：全站預設在系統設定，工具列可以改自己的
+const { nameAlign, loadNameAlign } = usePlateStyle();
+onMounted(() => { void loadNameAlign(); });
 const nameJustify = computed(() =>
   nameAlign.value === "center" ? "center" : nameAlign.value === "right" ? "flex-end" : "flex-start");
 
@@ -46,6 +55,8 @@ const isWood = computed(() => rackKind.value === "wood_shelf");
 const isAngle = computed(() => rackKind.value === "angle_shelf");
 const isKallax = computed(() => rackKind.value === "kallax");
 const isLack = computed(() => rackKind.value === "lackrack");
+/** 標準與工業機櫃的顏色（層架類另有自己的配色，見 finishVars） */
+const cabinetFinish = computed(() => (["rack", "industrial"].includes(rackKind.value) ? normalizeFinish(rackKind.value, (props.diagram as any)?.finish) : null));
 /** 表面顏色換成 CSS 變數（配色與匯出、嵌入圖共用 utils/rackFinish.ts 那一份） */
 const finishVars = computed<Record<string, string>>(() => {
   const c = finishColors(rackKind.value, (props.diagram as any)?.finish);
@@ -256,7 +267,7 @@ const kallaxDividers = computed(() => {
 function exportDiagram(): ExportDiagram | null {
   const d = props.diagram as any;
   if (!d) return null;
-  return { ...d, rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top") };
+  return { ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top") };
 }
 function exportSvg() {
   const d = exportDiagram();
@@ -342,6 +353,10 @@ interface Props {
 }
 const props = withDefaults(defineProps<Props>(), { showLegend: true, editable: false, floorAlignTo: 0, highlightId: null, compact: false, bare: false, face: null, controls: true, sharedZoom: null, fitTo: null });
 const faceView = ref<"front" | "rear">("front");   // 機櫃正面 / 背面切換
+// 打開時先顯示機櫃設定的「預設呈現面」（以前這個設定存了卻沒有作用，每次都從正面開始）
+watch(() => (props.diagram as any)?.rack_id, () => {
+  faceView.value = (props.diagram as any)?.face === "rear" ? "rear" : "front";
+}, { immediate: true });
 // 實際採用的檢視面：外部有指定就用外部（合併卡共用），否則用自身切換
 const effFace = computed(() => props.face ?? faceView.value);
 const hasRear = computed(() => (props.diagram?.devices || []).some((d: any) => d.rack_face === "rear"));
@@ -355,6 +370,8 @@ const hasRear = computed(() => (props.diagram?.devices || []).some((d: any) => d
 const wrapEl = ref<HTMLElement | null>(null);
 const measuredPx = ref(0);
 const measuredW = ref(0);
+/** 機櫃本體在整張圖裡的左緣與寬度：名稱要對齊它的中間，不含左邊的 U 編號與右邊的群組標籤 */
+const frameAt = ref({ x: 0, w: 0 });
 const ownPx = computed(() => measuredPx.value || rackPixelHeight(props.diagram as any));
 /** 未縮放的自然寬度。縮放後**版面寬度不會自己縮**，卡片會停在原寬度、右邊空一塊。 */
 const ownW = computed(() => measuredW.value || (colPx.value + 2 * sidePx.value + 40));
@@ -369,13 +386,20 @@ onMounted(() => {
     const scale = effZoom.value || 1;
     measuredW.value = Math.max(wrapEl.value.offsetWidth,
                                Math.ceil(wrapEl.value.getBoundingClientRect().width / scale - 0.01));
+    const frame = wrapEl.value.querySelector<HTMLElement>(".rack-frame");
+    if (frame) frameAt.value = { x: (frame.getBoundingClientRect().left - wrapEl.value.getBoundingClientRect().left) / scale, w: frame.offsetWidth };
     if (props.diagram) emit("measured", props.diagram.rack_id, measuredPx.value);
     autoFitMobile();
   });
   ro.observe(wrapEl.value);
+  // 量卡片**外面**那一層：卡片是 fit-content，量它裡面等於量縮圖自己，會一輪一輪越縮越小，到 0 又跳回原尺寸
+  const outer = props.compact && !props.fitTo ? scrollEl.value?.closest(".rack-diagram-card")?.parentElement : null;
+  if (outer) { const box = new ResizeObserver(() => { availPx.value = outer.clientWidth; }); box.observe(outer); onBeforeUnmount(() => box.disconnect()); }
   onBeforeUnmount(() => ro.disconnect());
 });
 const scrollEl = ref<HTMLElement | null>(null);
+/** 縮圖外框實際有多寬 */
+const availPx = ref(0);
 function autoFitMobile() {
   if (!narrow || zoomFromUser || !showControls.value || props.sharedZoom != null || props.compact) return;
   const natW = measuredW.value;
@@ -400,14 +424,16 @@ function autoFitMobile() {
  */
 /** 縮圖放得下的高度（px）。超過就整張等比縮小 —— 比例不動，字級再由 --rd-fit 補回來。 */
 const COMPACT_MAX_PX = 460;
-/** 單獨一張縮圖（裝置詳細資料側欄）放得下的寬度：超過也是整張等比縮，不壓扁 */
+/** 單獨一張縮圖（裝置詳細資料側欄）最多畫這麼寬；外框更窄就照外框。超過是整張等比縮，不壓扁 */
 const COMPACT_MAX_W = 300;
 const fitZoom = computed(() => {
   if (!props.compact) return 1;
   if (props.fitTo) return props.fitTo > COMPACT_MAX_PX ? COMPACT_MAX_PX / props.fitTo : 1;
   const nat = ownPx.value || rackPixelHeight(props.diagram as any) || 1;
   const byH = nat > COMPACT_MAX_PX ? COMPACT_MAX_PX / nat : 1;
-  return colPx.value > COMPACT_MAX_W ? Math.min(byH, COMPACT_MAX_W / colPx.value) : byH;
+  const byCol = colPx.value > COMPACT_MAX_W ? Math.min(byH, COMPACT_MAX_W / colPx.value) : byH;
+  // 寬度要算整張：80 公分機櫃的走線空間、U 編號也佔寬度，只看設備區會超出外框（使用者 2026-12-28）
+  return availPx.value ? Math.min(byCol, Math.floor((availPx.value / ownW.value) * 1000) / 1000) : byCol;
 });
 /** 真正套上去的縮放：縮圖先縮到放得下，再乘上使用者拉的那一段。 */
 const effZoom = computed(() => fitZoom.value * (props.sharedZoom ?? zoom.value));
@@ -421,11 +447,16 @@ const emit = defineEmits<{
   (e: "measured", rackId: string, px: number): void;
   /** 外部控制檢視面時（機房整排），點提示的「切換到背面」要請外層切 */
   (e: "update:face", face: "front" | "rear"): void;
+  (e: "pick-reservation", id: string, rackId: string): void;
 }>();
 const hoveredId = ref<string | null>(null);   // hover 某 U → 整台裝置點亮+框線
 
 interface DevPart {
   id: string;
+  /** 裝置上的前蓋板設定：null＝照型號預設 */
+  bezel: boolean | null; layout: { front?: string | null; rear?: string | null };
+  /** 裝了哪些擴充卡：畫在插槽裡 */
+  cards: RackDeviceSlot["cards"];
   name: string;
   type: string;
   vendor: string | null;
@@ -447,6 +478,11 @@ interface DevPart {
   is_bottom: boolean;  // device 最下格
   is_mid: boolean;     // device 垂直中間格（顯示名字 → 跨多 U 置中）
   primary_ip: string | null;
+  group: RackGroupInfo | null;   // 裝置群組（堆疊／HA／叢集）
+  photo: string | null;          // 要畫設備圖時的型號 id
+  uploaded: boolean;             // 有人上傳過這一面的照片
+  side: "front" | "rear";        // 看到的是設備的哪一面
+  ears: boolean;                 // 畫不畫機架耳
 }
 interface Cell {
   u: number;                       // 1-based, top-most U
@@ -479,6 +515,51 @@ const conflictLines = computed<string[]>(() => {
   });
 });
 
+/**
+ * 設備圖：連了型號的裝置，有上傳照片用照片，沒有就畫型號的設備圖。正面含機架耳（往外蓋住機櫃孔位），背面只有機箱。只有標準機櫃、佔滿整列的裝置畫照片（層架與並排的裝置比例對不上）；
+ * 裝在機櫃背面的裝置，從背面看到的是它自己的正面；從另一面看到的是它的背板（見 throughIds）。
+ */
+const { plateStyle, showNames, showGroups, bezelShown, toggleBezel } = usePlateStyle();
+/** 有裝前蓋板的裝置（型號圖讀進來才知道）：右上角才有打開／蓋上的按鈕 */
+const bezelIds = ref(new Set<string>());
+function onBezel(id: string, has: boolean) {
+  if (has === bezelIds.value.has(id)) return;
+  const next = new Set(bezelIds.value);
+  if (has) next.add(id); else next.delete(id);
+  bezelIds.value = next;
+}
+const photosOn = computed(() => plateStyle.value !== "off");
+function photoOf(d: any): string | null {
+  if (!d.photo || isShelf.value || isKallax.value) return null;
+  return Number(d.rack_slot_span ?? RACK_SLOTS) === RACK_SLOTS ? String(d.photo.id) : null;
+}
+/** 從這一面看得到背板的裝置：裝在另一面、機身是整櫃深、那幾 U 這一面沒有別的裝置 */
+const throughIds = computed(() => {
+  const ds: any[] = props.compact || !photosOn.value ? [] : props.diagram?.devices ?? [], here = effFace.value;
+  const taken = new Set(ds.filter((d) => (d.rack_face ?? "front") === here).flatMap((d) => Array.from({ length: d.u_size }, (_, i) => d.u_position + i)));
+  return new Set(ds.filter((d) => (d.rack_face ?? "front") !== here && photoOf(d) && d.photo.full_depth === true
+    && !Array.from({ length: d.u_size }, (_, i) => d.u_position + i).some((u) => taken.has(u))).map((d) => d.device_id as string));
+});
+const hasPhotos = computed(() => !props.compact && (props.diagram?.devices ?? []).some((d) => photoOf(d)));
+
+/** 預留的區段（這一面看得到的）：蓋在空的 U 位上，斜線底。縮圖不畫。 */
+interface PlacedReservation extends RackReservationSlot { headU: number; height: number }
+const placedReservations = computed<PlacedReservation[]>(() => {
+  if (!props.diagram || props.compact) return [];
+  const out: PlacedReservation[] = [];
+  for (const r of props.diagram.reservations ?? []) {
+    if (r.rack_face && r.rack_face !== effFace.value) continue;
+    // 畫在最上面那一列裡，往下跨滿整段（跟裝置名稱同一種做法，不用另外算框的內距）
+    const rows = cells.value.filter((c) => c.u >= r.u_position && c.u < r.u_position + r.u_size);
+    if (rows.length) out.push({ ...r, headU: rows[0].u, height: rows.reduce((a, c) => a + c.px, 0) - rows[rows.length - 1].board });
+  }
+  return out;
+});
+function reservationTitle(r: RackReservationSlot): string {
+  const where = r.u_size > 1 ? `U${r.u_position}–U${r.u_position + r.u_size - 1}` : `U${r.u_position}`;
+  return t("rack_space.tip", { name: r.name, where }) + (r.expires_at ? t("rack_space.tip_until", { d: fmtDate(r.expires_at) }) : "");
+}
+
 const cells = computed<Cell[]>(() => {
   if (!props.diagram) return [];
   // 層架多一列：最上面那片板的**上面**（第 u_height + 1 層），標「頂」不標數字
@@ -493,11 +574,12 @@ const cells = computed<Cell[]>(() => {
     u_size: d.u_size, is_top: false, is_bottom: false, is_mid: false, run: 1, runPx: 0, runBoard: 0,
     slot: Number(d.rack_slot ?? 0), span: Number(d.rack_slot_span ?? RACK_SLOTS),
   vslot: Number(d.rack_vslot ?? 0), vspan: Number(d.rack_vslot_span ?? RACK_SLOTS),
-    primary_ip: d.primary_ip,
+    primary_ip: d.primary_ip, group: d.group ?? null, photo: photoOf(d), uploaded: !!(throughIds.value.has(d.device_id) ? d.photo?.rear : d.photo?.front),
+    side: throughIds.value.has(d.device_id) ? "rear" : "front", bezel: d.front_bezel ?? null, layout: { front: d.front_layout, rear: d.rear_layout }, cards: d.cards, ears: d.rack_ears !== false && !throughIds.value.has(d.device_id),
   });
   for (const d of props.diagram.devices) {
     // 只顯示目前檢視面（正/背）的裝置；未標面者視為正面
-    if (((d.rack_face ?? "front") as string) !== effFace.value) continue;
+    if (((d.rack_face ?? "front") as string) !== effFace.value && !throughIds.value.has(d.device_id)) continue;
     for (let u = d.u_position; u < d.u_position + d.u_size; u++) {
       if (!map[u]) continue;
       map[u].parts.push(mk(d));
@@ -571,7 +653,7 @@ const kallaxCols = computed(() => (isKallax.value ? Math.max(1, Number((props.di
 const otherFace = computed<"front" | "rear">(() => (effFace.value === "front" ? "rear" : "front"));
 const faceHints = computed<PlacedHint[]>(() => {
   if (!props.diagram || props.compact) return [];
-  const hints = otherFaceHints(props.diagram.devices as any, effFace.value, rackKind.value, kallaxCols.value);
+  const hints = otherFaceHints(props.diagram.devices.filter((d: any) => !throughIds.value.has(d.device_id)) as any, effFace.value, rackKind.value, kallaxCols.value);
   if (!hints.length) return [];
   // 每一列在畫面上的 y（由上往下累加）
   const pos = new Map<number, { top: number; px: number; board: number; cell: Cell }>();
@@ -617,11 +699,98 @@ function switchToOther(h: FaceHint) {
   if (flashTimer) clearTimeout(flashTimer);
   flashTimer = setTimeout(() => { flashIds.value = new Set(); }, 2400);
 }
+
+/**
+ * 裝置群組的括線（客戶 2026-11-05：兩台 N2048P 堆疊要標得出來）。框外右側的「群組軌」，
+ * 每個群組一條同色括線從最上面的成員拉到最下面的成員，每台成員一個小刻度，標籤寫「名稱 本櫃台數/總台數」。
+ * 範圍重疊的群組分到不同軌道。縮圖不畫（同另一面提示）。
+ */
+interface PlacedGroup extends GroupBracket { top: number; height: number; ticks: number[] }
+const GROUP_LANE_PX = 10;
+const GROUP_LABEL_PX = 150;
+const placedGroups = computed<PlacedGroup[]>(() => {
+  if (!props.diagram || props.compact || !showGroups.value) return [];
+  const brackets = groupBrackets(props.diagram.devices as any, effFace.value, throughIds.value);
+  if (!brackets.length) return [];
+  const pos = new Map<number, { top: number; px: number; board: number }>();
+  let acc = 0;
+  for (const c of cells.value) { pos.set(c.u, { top: acc, px: c.px, board: c.board }); acc += c.px; }
+  const span = (lo: number, hi: number) => {
+    const rows = [...pos.entries()].filter(([u]) => u >= lo && u <= hi).map(([, v]) => v);
+    if (!rows.length) return null;
+    const top = Math.min(...rows.map((r) => r.top));
+    return { top, bottom: Math.max(...rows.map((r) => r.top + r.px - r.board)) };
+  };
+  const out: PlacedGroup[] = [];
+  for (const b of brackets) {
+    const whole = span(b.from, b.to);
+    if (!whole) continue;
+    const ticks = b.members.map((m) => span(m.u_position, m.u_position + Math.max(1, m.u_size) - 1))
+      .filter((x): x is { top: number; bottom: number } => !!x)
+      .map((x) => (x.top + x.bottom) / 2 - whole.top);
+    out.push({ ...b, top: whole.top, height: Math.max(12, whole.bottom - whole.top), ticks });
+  }
+  return out;
+});
+const groupLanes = computed(() => placedGroups.value.reduce((a, g) => Math.max(a, g.lane + 1), 0));
+/**
+ * 括線右邊是一欄共用的標籤欄：另一面提示（背 ×N）與群組標籤都放這裡，對齊各自的 U 位。
+ * 以前是兩條軌並排，群組先占掉一大塊，背面提示被推到很遠，同一排沒有群組的機櫃又貼著機櫃，
+ * 整排對不齊（使用者 2026-11-06 截圖）。現在有群組的機櫃只多讓出括線那幾 px。
+ */
+const labelColX = computed(() => (groupLanes.value ? groupLanes.value * GROUP_LANE_PX + 4 : 0));
+// 群組標籤與背面提示的晶片同一條左緣（背面提示前面有 8px 自己的小括線）
+const sideRailW = computed(() => labelColX.value + (placedGroups.value.length ? GROUP_LABEL_PX + 8 : 58));
+const showSideRail = computed(() => placedGroups.value.length > 0 || railHints.value.length > 0);
+const railHeight = computed(() => cells.value.reduce((a, c) => a + c.px, 0));
+/** 群組標籤的中心 y：預設在括線中間；跟背面提示或別的群組標籤撞在同一高度時，往上下找空位 */
+const groupLabelY = computed(() => {
+  const HALF = 12;
+  const taken: number[] = railHints.value.map((h) => h.top + h.height / 2);
+  const out = new Map<string, number>();
+  for (const g of placedGroups.value) {
+    const center = g.top + g.height / 2;
+    const cands = [center];
+    for (let k = 1; k <= 40; k++) cands.push(center + 2 * HALF * k, center - 2 * HALF * k);
+    const ok = (y: number) => y >= HALF && y <= railHeight.value - HALF && taken.every((c) => Math.abs(c - y) >= 2 * HALF);
+    const inSpan = cands.find((y) => y >= g.top && y <= g.top + g.height && ok(y));
+    const y = inSpan ?? cands.find(ok) ?? center;
+    out.set(g.id, y);
+    taken.push(y);
+  }
+  return out;
+});
+const groupHl = ref<Set<string>>(new Set());
+const isLit = (id: string) => hoveredId.value === id || flashIds.value.has(String(id)) || groupHl.value.has(String(id));
+const openGroup = ref<string | null>(null);
+function groupLabel(g: GroupBracket): string {
+  return `${g.name} ${g.here}/${g.total}`;
+}
+function groupKind(kind: string): string {
+  return t(`device_groups.kind_${kind}`);
+}
+function memberMeta(m: any): string {
+  const g = m.group as RackGroupInfo | null;
+  const bits = [g?.role ? t(`device_groups.role_${g.role}`) : "", g?.order ? `#${g.order}` : "", m.model ?? ""];
+  return bits.filter(Boolean).join(" · ");
+}
+function goRack(id: string) {
+  openGroup.value = null;
+  router.push({ name: "racks", query: { rack: id } });
+}
+function goGroup(id: string) {
+  openGroup.value = null;
+  router.push({ name: "devices", query: { tab: "groups", group: id } });
+}
 </script>
 
 <template>
   <n-card v-if="diagram" class="rack-diagram-card" :class="{ 'rd-compact': compact, 'rd-bare': bare }"
-          :bordered="!bare" :title="bare ? undefined : cardTitle">
+          :bordered="!bare">
+    <!-- 卡片標題要有圖示（同全站；以前用 title 屬性放不進圖示） -->
+    <template v-if="!bare" #header>
+      <span class="rd-card-title"><n-icon :size="18"><RacksIcon /></n-icon>{{ cardTitle }}</span>
+    </template>
     <n-space vertical :size="12">
       <!-- 控制列：自標題列搬到內文最上方。
            用 flex 而不是 n-space：n-space 的每個項目是 block 包 inline-flex，靠 baseline
@@ -640,6 +809,11 @@ function switchToOther(h: FaceHint) {
                     :format-tooltip="(v: number) => Math.round(v * 100) + '%'" style="width: 110px" />
           <span class="zoom-ctl__val">{{ Math.round(zoom * 100) }}%</span>
         </span>
+        <plate-style-picker v-if="hasPhotos" size="tiny" />
+        <rack-bezel-toggle v-if="hasPhotos" size="tiny" />
+        <rack-names-toggle v-if="hasPhotos" size="tiny" />
+        <rack-name-align-picker size="tiny" :has-photos="hasPhotos" />
+        <rack-groups-toggle v-if="hasGroups(diagram)" size="tiny" />
         <n-dropdown trigger="click" :options="exportOptions" :disabled="exporting" @select="onExport">
           <n-button size="tiny" :loading="exporting" :disabled="exporting" :title="t('rack_diagram.export_svg_hint')">
             <template #icon><n-icon><ExportIcon /></n-icon></template>
@@ -668,6 +842,7 @@ function switchToOther(h: FaceHint) {
 
       <!-- 比卡片寬（手機）時在這一層左右捲：以前整張溢出卡片、頁面又不能橫向捲，右半邊看不到 -->
       <div v-else ref="scrollEl" class="rack-scroll">
+      <div v-if="$slots.name" class="rack-caption" :style="frameAt.w ? { marginLeft: frameAt.x * effZoom + 'px', width: frameAt.w * effZoom + 'px' } : undefined"><span><slot name="name" /></span></div>
       <div class="rack-zoom"
            :style="{ height: ownPx * effZoom + 'px', width: ownW * effZoom + 'px',
                      marginTop: floorPad * effZoom + 'px', '--rd-fit': String(fitZoom) }">
@@ -682,7 +857,8 @@ function switchToOther(h: FaceHint) {
         </div>
         <div class="rack-frame"
              :class="{ 'is-shelf': isShelf, 'is-wire': isWire, 'is-industrial': isIndustrial, 'is-wood': isWood,
-                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack }"
+                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack,
+                       'fin-white': cabinetFinish === 'white', 'fin-black': cabinetFinish === 'black' }"
              :style="{ '--rd-col-w': colPx + 'px', '--rd-side': sidePx + 'px', '--rd-row-h': rowPx + 'px',
                        '--rd-board': boardPx + 'px', '--rd-post-top': postTop + 'px',
                        '--rd-floor': floorPx + 'px', '--rd-top': topPx + 'px',
@@ -725,7 +901,7 @@ function switchToOther(h: FaceHint) {
                 <template #trigger>
                   <div
                     class="u-part u-occupied"
-                    :class="{ 'u-top': p.is_top, 'u-bottom': p.is_bottom, 'u-cont': !p.is_bottom, 'u-hl': hoveredId === p.id || flashIds.has(String(p.id)), 'u-self': !!highlightId && highlightId === p.id }"
+                    :class="{ 'u-top': p.is_top, 'u-bottom': p.is_bottom, 'u-cont': !p.is_bottom, 'u-hl': isLit(p.id), 'u-self': !!highlightId && highlightId === p.id }"
                     :style="{ background: colorFor(p.type), left: pct(p.slot), width: pct(p.span),
                               ...partVStyle(p),
                               justifyContent: p.span >= 12 ? nameJustify : 'center' }"
@@ -733,11 +909,19 @@ function switchToOther(h: FaceHint) {
                     @mouseleave="hoveredId = null"
                     @click.stop="goDevice(p.id)"
                   >
-                    <span v-if="p.is_mid" class="d-name-span"
+                    <component :is="p.uploaded ? ModelPhoto : ModelFaceplate" v-if="p.is_top && p.photo && photosOn && !compact" class="d-photo" :class="{ 'd-eared': p.ears }"
+                               :model-id="p.photo" :side="p.side" :no-ears="p.ears ? undefined : true" hide-name stretch :style="{ height: p.runPx - p.runBoard + 'px' }"
+                               v-bind="p.uploaded ? {} : { cards: p.cards, layout: p.layout, bezelSet: p.bezel, bezel: bezelShown(p.id), onBezel: (v: boolean) => onBezel(p.id, v) }" />
+                    <button v-if="p.is_top && p.photo && photosOn && !compact && !p.uploaded && p.side === 'front' && bezelIds.has(p.id)" type="button" class="d-bezel" data-testid="device-bezel"
+                            :title="t(bezelShown(p.id) ? 'rack_diagram.bezel_open' : 'rack_diagram.bezel_close')" :aria-label="t(bezelShown(p.id) ? 'rack_diagram.bezel_open' : 'rack_diagram.bezel_close')"
+                            @click.stop="toggleBezel(p.id)"><n-icon :size="12"><component :is="bezelShown(p.id) ? EyeOffIcon : EyeIcon" /></n-icon></button>
+                    <i v-if="p.is_top && isLit(p.id)" class="d-hl" data-testid="device-outline" aria-hidden="true" :class="{ 'd-eared': p.ears && p.photo && photosOn && !compact }"
+                       :style="{ height: (p.vslot || p.vspan < RACK_SLOTS) ? 'calc(100% + 2 * var(--rd-border, 2px))' : p.runPx - p.runBoard + 'px' }" />
+                    <span v-if="p.is_mid && (showNames || !p.photo || !photosOn || compact)" class="d-name-span"
                           :class="{ 'd-name-span-half': p.span < 12 }"
                           :style="{ height: (p.vslot || p.vspan < RACK_SLOTS)
                                               ? '100%' : (p.runPx - p.runBoard) + 'px' }">
-                      <span class="d-name" :class="{ 'd-name-half': p.span < 12 }">{{ p.name }}</span>
+                      <span class="d-name" :class="{ 'd-name-half': p.span < 12, 'd-name-photo': !!p.photo && photosOn && !compact }">{{ p.name }}</span>
                     </span>
                   </div>
                 </template>
@@ -748,6 +932,10 @@ function switchToOther(h: FaceHint) {
                   <div v-if="p.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ p.model }}</b></div>
                   <div v-if="p.primary_ip" class="rt-row"><span>IP</span><b>{{ p.primary_ip }}</b></div>
                   <div class="rt-row"><span>{{ t("rack_diagram.height") }}</span><b>{{ p.u_size }}U</b></div>
+                  <div v-if="p.group" class="rt-row">
+                    <span>{{ t("device_groups.group") }}</span>
+                    <b>{{ p.group.name }}{{ p.group.role ? ` · ${t(`device_groups.role_${p.group.role}`)}` : "" }}{{ p.group.order ? ` #${p.group.order}` : "" }}</b>
+                  </div>
                   <div v-if="p.span < 12" class="rt-row">
                     <span>{{ t("rack_diagram.width") }}</span><b>{{ p.span }}/12</b>
                   </div>
@@ -771,7 +959,7 @@ function switchToOther(h: FaceHint) {
                       <span class="face-pop__name">{{ d.name }}</span>
                       <span class="face-pop__m">{{ [t(`devices.type_${d.type}`), d.model].filter(Boolean).join(" · ") }}</span>
                     </button>
-                    <n-button size="small" type="primary" block @click="switchToOther(h)">
+                    <n-button size="small" type="primary" block @click="switchToOther(h)"><template #icon><n-icon><SyncIcon /></n-icon></template>
                       {{ t(otherFace === "rear" ? "racks.switch_to_rear" : "racks.switch_to_front") }}
                     </n-button>
                   </div>
@@ -787,18 +975,65 @@ function switchToOther(h: FaceHint) {
                    @click="editable && props.diagram && emit('pick-empty', cell.u, props.diagram.rack_id, g.slot)">
                 <span v-if="editable && g.span >= 3" class="u-plus">＋</span>
               </div>
+              <template v-for="r in placedReservations" :key="'rv' + r.id">
+                <button v-if="r.headU === cell.u" type="button" class="u-reserved" data-testid="rack-reservation"
+                        :class="{ 'is-static': !editable }" :title="reservationTitle(r)" :style="{ height: r.height + 'px' }"
+                        @click.stop="editable && diagram && emit('pick-reservation', r.id, diagram.rack_id)">
+                  <span class="u-reserved__n">{{ t("rack_space.reserved_label", { name: r.name }) }}</span>
+                </button>
+              </template>
             </div>
           </template>
         </div>
-        <!-- 另一面的提示軌：對齊 U 位／層，跨多 U 用括線；只有在有提示時才占寬度 -->
-        <div v-if="railHints.length" class="face-rail" :style="{ paddingTop: 6 + topPx + 'px' }">
-          <div class="face-rail__in" :style="{ height: cells.reduce((a, c) => a + c.px, 0) + 'px' }">
+        <!-- 框外右側：裝置群組的括線貼著機櫃，右邊一欄共用的標籤欄放背面提示與群組標籤（見 labelColX） -->
+        <div v-if="showSideRail" class="side-rail" data-testid="rack-side-rail"
+             :style="{ paddingTop: 6 + topPx + 'px', width: sideRailW + 'px' }">
+          <div class="side-rail__in" :style="{ height: railHeight + 'px' }">
+            <template v-for="g in placedGroups" :key="g.id">
+              <i class="group-bracket" aria-hidden="true"
+                 :style="{ top: g.top + 'px', height: g.height + 'px', left: g.lane * GROUP_LANE_PX + 'px', '--grp': g.color }">
+                <i v-for="(y, i) in g.ticks" :key="i" class="group-tick" :style="{ top: y + 'px' }" />
+              </i>
+              <n-popover trigger="click" placement="right" :width="300"
+                         :show="openGroup === g.id" @update:show="(v: boolean) => (openGroup = v ? g.id : null)">
+                <template #trigger>
+                  <button type="button" class="group-chip" data-testid="rack-group-chip" :title="groupLabel(g)"
+                          :style="{ top: (groupLabelY.get(g.id) ?? g.top + g.height / 2) + 'px', left: labelColX + 8 + 'px', '--grp': g.color }"
+                          @mouseenter="groupHl = new Set(g.members.map((m) => String(m.device_id)))"
+                          @mouseleave="groupHl = new Set()">
+                    <span class="group-chip__name">{{ g.name }}</span><span class="group-chip__n">{{ g.here }}/{{ g.total }}</span>
+                  </button>
+                </template>
+                <div class="face-pop" data-testid="rack-group-pop">
+                  <div class="face-pop__t">{{ g.name }}</div>
+                  <div class="face-pop__n">{{ groupKind(g.kind) }} · {{ t("device_groups.rack_here", { here: g.here, total: g.total }) }}</div>
+                  <button v-for="m in g.members" :key="m.device_id" type="button" class="face-pop__d" @click="goDevice(String(m.device_id))">
+                    <i class="face-pop__sw" :style="{ background: colorFor(m.type) }" />
+                    <span class="face-pop__name">{{ m.name }}</span>
+                    <span class="face-pop__m">{{ memberMeta(m) || t(`devices.type_${m.type}`) }}</span>
+                  </button>
+                  <div v-if="g.here > g.members.length" class="face-pop__n">
+                    {{ t("device_groups.rack_other_face", { n: g.here - g.members.length }) }}
+                  </div>
+                  <button v-for="r in g.elsewhere" :key="r.rack_id" type="button" class="group-pop__link"
+                          data-testid="rack-group-elsewhere" @click="goRack(r.rack_id)">
+                    {{ t("device_groups.rack_elsewhere", { n: r.count, rack: r.rack_name ?? "?" }) }}
+                  </button>
+                  <div v-if="g.unracked" class="face-pop__n">{{ t("device_groups.rack_unracked", { n: g.unracked }) }}</div>
+                  <n-button size="small" block @click="goGroup(g.id)">
+                    <template #icon><n-icon><GroupIcon /></n-icon></template>
+                    {{ t("device_groups.manage") }}
+                  </n-button>
+                </div>
+              </n-popover>
+            </template>
+            <!-- 另一面的提示：對齊 U 位／層，跨多 U 用括線 -->
             <n-popover v-for="h in railHints" :key="h.key" trigger="click" placement="right" :width="300"
                        :show="openHint === h.key" @update:show="(v: boolean) => (openHint = v ? h.key : null)">
               <template #trigger>
                 <button type="button" class="face-hint" data-testid="rack-face-hint"
                         :class="{ 'is-span': h.height > 30 }"
-                        :style="{ top: h.top + 'px', height: h.height + 'px' }">
+                        :style="{ top: h.top + 'px', height: h.height + 'px', left: labelColX + 'px' }">
                   <span class="face-chip">{{ hintLabel(h) }}</span>
                 </button>
               </template>
@@ -810,7 +1045,7 @@ function switchToOther(h: FaceHint) {
                   <span class="face-pop__name">{{ d.name }}</span>
                   <span class="face-pop__m">{{ [t(`devices.type_${d.type}`), d.model].filter(Boolean).join(" · ") }}</span>
                 </button>
-                <n-button size="small" type="primary" block @click="switchToOther(h)">
+                <n-button size="small" type="primary" block @click="switchToOther(h)"><template #icon><n-icon><SyncIcon /></n-icon></template>
                   {{ t(otherFace === "rear" ? "racks.switch_to_rear" : "racks.switch_to_front") }}
                 </n-button>
               </div>
@@ -833,10 +1068,46 @@ function switchToOther(h: FaceHint) {
 </template>
 
 <style scoped>
+.rd-card-title { display: inline-flex; align-items: center; gap: 8px; }
+/* 預留的 U 位：斜線底，跟裝置的實心色塊分得開 */
+.u-reserved { position: absolute; top: 0; left: 0; width: 100%; z-index: 2; box-sizing: border-box; padding: 0 8px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; color: #fff; font: 600 12px/1.2 system-ui, sans-serif;
+  border: 1px dashed rgba(208, 138, 16, .9); border-radius: 2px;
+  background: repeating-linear-gradient(135deg, rgba(208, 138, 16, .26) 0 6px, rgba(208, 138, 16, .1) 6px 12px); }
+.u-reserved:hover, .u-reserved:focus-visible { border-style: solid; }
+.u-reserved.is-static { cursor: default; }
+.u-reserved__n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; padding: 2px 6px;
+  border-radius: 3px; background: rgba(0, 0, 0, .62); }
+/* 型號照片蓋在色塊上，名稱留一塊半透明底才看得清楚 */
+/* 設備區 250px 就是兩支立柱之間的開口（450mm）；機箱在開口裡面，含耳朵的面板（482.6mm）往外蓋到立柱的孔：
+   孔位中心在開口外 5px，耳朵再往外 5px。2px 是裝置外框。 */
+/* z-index：跨多 U 的圖會往下伸到後面幾格，那幾格是後面才畫的，不墊高就被它們的底色蓋住下半部 */
+.d-photo { color: rgba(255, 255, 255, .85); position: absolute; left: 0; top: calc(-1 * var(--rd-border, 2px)); width: 100%; object-fit: fill; pointer-events: none; z-index: 1; }
+/* 打開／蓋上這一台的前蓋板：滑到設備上才出現；觸控裝置沒有滑過，一直顯示 */
+.d-bezel { position: absolute; right: 3px; top: 1px; z-index: 4; width: 20px; height: 18px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 4px; background: rgba(13, 17, 23, .72); color: #fff; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.u-part:hover .d-bezel, .d-bezel:focus-visible { opacity: 1; }
+@media (hover: none) { .d-bezel { opacity: .85; } }
+.d-photo.d-eared, .d-hl.d-eared { left: -12px; width: calc(100% + 24px); max-width: none; }
+.d-name-photo { background: rgba(0, 0, 0, .62); color: #fff; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
+/* 裝置群組軌：括線開口朝左（朝向機櫃裡的成員），每台成員一個刻度；標籤在所有軌道的右邊 */
+.side-rail { flex: 0 0 auto; }
+.side-rail__in { position: relative; }
+.group-bracket { position: absolute; width: 7px; border: 2px solid var(--grp); border-left: 0;
+  border-radius: 0 3px 3px 0; box-sizing: border-box; }
+.group-tick { position: absolute; left: -2px; width: 7px; height: 2px; margin-top: -1px; background: var(--grp); }
+/* 外框樣式（群組色的邊框＋淡底）：跟實心藍的「背 ×N」分得開，也不像警示 */
+.group-chip { position: absolute; transform: translateY(-50%); display: inline-flex; gap: 4px; align-items: center;
+  max-width: 146px; border: 1px solid var(--grp); border-radius: 4px; padding: 3px 6px; color: inherit; cursor: pointer;
+  background: color-mix(in srgb, var(--grp) 18%, transparent); font: 600 11px/1 system-ui, sans-serif; z-index: 1; }
+.group-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.group-chip__n { flex: 0 0 auto; opacity: .9; font-variant-numeric: tabular-nums; }
+.group-chip:hover, .group-chip:focus-visible { background: color-mix(in srgb, var(--grp) 34%, transparent); }
+.group-pop__link { text-align: left; background: none; border: 0; padding: 2px 0; cursor: pointer; font: inherit;
+  color: var(--primary-color, #18a058); text-decoration: none; }
+.group-pop__link:hover { text-decoration: underline; }
 /* 另一面的提示軌（背 ×N／前 ×N）：框外右側，對齊 U 位；跨多 U 用左側括線 */
-.face-rail { flex: 0 0 auto; width: 58px; }
-.face-rail__in { position: relative; }
-.face-hint { position: absolute; left: 0; right: 0; display: flex; align-items: center; padding: 0 0 0 8px;
+.face-hint { position: absolute; display: flex; align-items: center; padding: 0 0 0 8px;
   background: none; border: 0; cursor: pointer; font: inherit; }
 .face-hint::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 3px; border-radius: 2px;
   background: #5b6ee1; }
@@ -863,6 +1134,9 @@ function switchToOther(h: FaceHint) {
 /* 多機櫃並排落地對齊：矮櫃由 floorPad（inline margin-top）在頂端補空白，使各櫃底部(U1)
    對齊同一條地板線；補白後各櫃內容等高，卡片自然等高。 */
 .rack-wrap { display: flex; align-items: flex-start; gap: 6px; }
+/* 名稱比機櫃寬時往兩側等量突出，仍然置中 */
+.rack-caption { display: flex; justify-content: center; }
+.rack-caption > span { flex: 0 0 auto; white-space: nowrap; }
 /* 左側 U 編號 gutter：頂端內距 = 機櫃框 border(2)+padding(4) = 6px，讓每個編號與
    右側對應 U 列等高(28px)且垂直置中對齊。 */
 .u-gutter { display: flex; flex-direction: column; padding-top: 6px; flex: 0 0 auto; }
@@ -892,37 +1166,48 @@ function switchToOther(h: FaceHint) {
      腳會壓到下面的圖例（LackRack 桌下 44mm 最明顯），並排時也會以框的下緣而不是地面對齊。 */
   margin-bottom: var(--rd-floor, 0px);
 }
+/* 機櫃顏色：灰色是原本的樣子（下面各處的預設值），白色與黑色只換這一組變數 */
+.rack-frame.fin-white {
+  --cab-border: #8a9098; --cab-foot: #d3d7db; --cab-hole: rgba(40, 44, 50, 0.45); --cab-tick: rgba(120, 126, 134, 0.28);
+  --cab-roof: linear-gradient(180deg, #ffffff, #eceef0); --cab-base: linear-gradient(180deg, #f6f7f8, #dfe2e5);
+  --cab-post: #cfd4d9 0, #ffffff 3px, #d9dde1 8px; --cab-side: linear-gradient(#f6f7f8, #f6f7f8);
+}
+.rack-frame.fin-black {
+  --cab-border: #0f1113; --cab-foot: #1c1e21; --cab-hole: rgba(255, 255, 255, 0.38); --cab-tick: rgba(255, 255, 255, 0.14);
+  --cab-roof: linear-gradient(180deg, #3f4349, #26282c); --cab-base: linear-gradient(180deg, #2b2e32, #17191b);
+  --cab-post: #2a2d31 0, #4b5057 3px, #33363b 8px; --cab-side: linear-gradient(#2e3136, #2e3136); --cab-inner: rgba(0, 0, 0, 0.10);
+}
 /* 標準機櫃：畫成箱體 —— 兩側是有安裝孔的立柱（19 吋機櫃的方孔條），
    不是一條細框線。孔距 1U 三孔是實物的樣子，這裡用等距近似即可。 */
 .rack-frame:not(.is-shelf):not(.is-industrial):not(.is-lack) {
   border-width: 2px;
-  border-color: rgba(120, 126, 134, 0.85);
+  border-color: var(--cab-border, rgba(120, 126, 134, 0.85));
   /* 外框＝櫃體側板；側板與立柱之間是走線空間（--rd-side，由外寬算出），立柱與設備區在正中 */
   padding-left: calc(9px + var(--rd-side, 0px)); padding-right: calc(9px + var(--rd-side, 0px));
   position: relative;
   background:
     /* 頂板（--rd-top）與底座（--rd-base，最下面那一 U 底下那片板）：整個櫃寬的實心板。
        以前只有外框那條線，使用者說「近乎只有一條線，不合理」。畫在最上層蓋住立柱與走線刻線。 */
-    linear-gradient(180deg, #dfe2e6, #c3c8ce) 0 0 / 100% calc(4px + var(--rd-top, 0px)) no-repeat,
-    linear-gradient(180deg, #c3c8ce, #aab0b7) 0 100% / 100% calc(4px + var(--rd-base, 0px)) no-repeat,
+    var(--cab-roof, linear-gradient(180deg, #dfe2e6, #c3c8ce)) 0 0 / 100% calc(4px + var(--rd-top, 0px)) no-repeat,
+    var(--cab-base, linear-gradient(180deg, #c3c8ce, #aab0b7)) 0 100% / 100% calc(4px + var(--rd-base, 0px)) no-repeat,
     /* 安裝孔**只在兩側立柱上**。第一版寫成整片 100% 寬的橫向漸層，
        結果整個櫃體都是橫條紋 —— 圖磚要限制在 8px 的立柱寬度內。 */
     radial-gradient(circle at 4px 7px,
-      rgba(40, 44, 50, 0.5) 0 1.3px, transparent 1.6px) var(--rd-side, 0px) 0 / 8px 14px repeat-y,
+      var(--cab-hole, rgba(40, 44, 50, 0.5)) 0 1.3px, transparent 1.6px) var(--rd-side, 0px) 0 / 8px 14px repeat-y,
     radial-gradient(circle at 4px 7px,
-      rgba(40, 44, 50, 0.5) 0 1.3px, transparent 1.6px) calc(100% - var(--rd-side, 0px)) 0 / 8px 14px repeat-y,
-    linear-gradient(90deg, #cfd3d8 0, #e8ebee 3px, #c3c8ce 8px)
+      var(--cab-hole, rgba(40, 44, 50, 0.5)) 0 1.3px, transparent 1.6px) calc(100% - var(--rd-side, 0px)) 0 / 8px 14px repeat-y,
+    linear-gradient(90deg, var(--cab-post, #cfd3d8 0, #e8ebee 3px, #c3c8ce 8px))
       var(--rd-side, 0px) 0 / 8px 100% no-repeat,
-    linear-gradient(270deg, #cfd3d8 0, #e8ebee 3px, #c3c8ce 8px)
+    linear-gradient(270deg, var(--cab-post, #cfd3d8 0, #e8ebee 3px, #c3c8ce 8px))
       calc(100% - var(--rd-side, 0px)) 0 / 8px 100% no-repeat,
     /* 走線空間：淡底＋每 14px 一道理線槽的刻線，看得出「這裡是走線用的」 */
-    repeating-linear-gradient(180deg, rgba(120, 126, 134, 0.35) 0 2px, transparent 2px 14px)
+    repeating-linear-gradient(180deg, var(--cab-tick, rgba(120, 126, 134, 0.35)) 0 2px, transparent 2px 14px)
       0 0 / var(--rd-side, 0px) 100% no-repeat,
-    repeating-linear-gradient(180deg, rgba(120, 126, 134, 0.35) 0 2px, transparent 2px 14px)
+    repeating-linear-gradient(180deg, var(--cab-tick, rgba(120, 126, 134, 0.35)) 0 2px, transparent 2px 14px)
       100% 0 / var(--rd-side, 0px) 100% no-repeat,
-    linear-gradient(rgba(127, 127, 127, 0.10), rgba(127, 127, 127, 0.10)) 0 0 / var(--rd-side, 0px) 100% no-repeat,
-    linear-gradient(rgba(127, 127, 127, 0.10), rgba(127, 127, 127, 0.10)) 100% 0 / var(--rd-side, 0px) 100% no-repeat,
-    rgba(127, 127, 127, 0.04);
+    var(--cab-side, linear-gradient(rgba(127, 127, 127, 0.10), rgba(127, 127, 127, 0.10))) 0 0 / var(--rd-side, 0px) 100% no-repeat,
+    var(--cab-side, linear-gradient(rgba(127, 127, 127, 0.10), rgba(127, 127, 127, 0.10))) 100% 0 / var(--rd-side, 0px) 100% no-repeat,
+    var(--cab-inner, rgba(127, 127, 127, 0.04));
 }
 /* 機櫃的頂板與底座要占高度：頂板＝內距上緣，底座＝最下面那一 U 的下框（透明，
    露出上面那層底座背景）。U 與 U 之間沒有板，照舊是一條虛線。 */
@@ -938,31 +1223,33 @@ function switchToOther(h: FaceHint) {
   bottom: calc(-1 * var(--rd-floor, 7px));
   height: var(--rd-floor, 7px);
   background: linear-gradient(90deg,
-    #b3b9c1 0 9px, transparent 9px,
-    transparent calc(100% - 9px), #b3b9c1 calc(100% - 9px));
+    var(--cab-foot, #b3b9c1) 0 9px, transparent 9px,
+    transparent calc(100% - 9px), var(--cab-foot, #b3b9c1) calc(100% - 9px));
   pointer-events: none;
 }
 .rack-frame.is-industrial::after {
   background: linear-gradient(90deg,
-    #6f767e 0 11px, transparent 11px,
-    transparent calc(100% - 11px), #6f767e calc(100% - 11px));
+    var(--cab-foot, #6f767e) 0 11px, transparent 11px,
+    transparent calc(100% - 11px), var(--cab-foot, #6f767e) calc(100% - 11px));
 }
 
 /* 工業機櫃：箱體更厚重，立柱也更寬 */
 .rack-frame.is-industrial {
   padding-left: calc(11px + var(--rd-side, 0px)); padding-right: calc(11px + var(--rd-side, 0px));
   background:
-    linear-gradient(180deg, #9aa1a9, #7d848c) 0 0 / 100% calc(4px + var(--rd-top, 0px)) no-repeat,
-    linear-gradient(180deg, #7d848c, #656c74) 0 100% / 100% calc(4px + var(--rd-base, 0px)) no-repeat,
-    linear-gradient(90deg, #838a93 0, #a7aeb6 4px, #6f767e 10px)
+    var(--cab-roof, linear-gradient(180deg, #9aa1a9, #7d848c)) 0 0 / 100% calc(4px + var(--rd-top, 0px)) no-repeat,
+    var(--cab-base, linear-gradient(180deg, #7d848c, #656c74)) 0 100% / 100% calc(4px + var(--rd-base, 0px)) no-repeat,
+    linear-gradient(90deg, var(--cab-post, #838a93 0, #a7aeb6 4px, #6f767e 10px))
       var(--rd-side, 0px) 0 / 10px 100% no-repeat,
-    linear-gradient(270deg, #838a93 0, #a7aeb6 4px, #6f767e 10px)
+    linear-gradient(270deg, var(--cab-post, #838a93 0, #a7aeb6 4px, #6f767e 10px))
       calc(100% - var(--rd-side, 0px)) 0 / 10px 100% no-repeat,
-    repeating-linear-gradient(180deg, rgba(90, 95, 105, 0.35) 0 2px, transparent 2px 14px)
+    repeating-linear-gradient(180deg, var(--cab-tick, rgba(90, 95, 105, 0.35)) 0 2px, transparent 2px 14px)
       0 0 / var(--rd-side, 0px) 100% no-repeat,
-    repeating-linear-gradient(180deg, rgba(90, 95, 105, 0.35) 0 2px, transparent 2px 14px)
+    repeating-linear-gradient(180deg, var(--cab-tick, rgba(90, 95, 105, 0.35)) 0 2px, transparent 2px 14px)
       100% 0 / var(--rd-side, 0px) 100% no-repeat,
-    rgba(90, 95, 105, 0.10);
+    var(--cab-side, linear-gradient(transparent, transparent)) 0 0 / var(--rd-side, 0px) 100% no-repeat,
+    var(--cab-side, linear-gradient(transparent, transparent)) 100% 0 / var(--rd-side, 0px) 100% no-repeat,
+    var(--cab-inner, rgba(90, 95, 105, 0.10));
 }
 /* 一般層架（issue #30）：沒有機櫃導軌，畫成層板 —— 每一層下緣一條實線，兩側不封邊。 */
 .rack-frame.is-shelf {
@@ -973,7 +1260,7 @@ function switchToOther(h: FaceHint) {
 
 /* 工業機櫃：箱體，比標準機櫃厚重 —— 粗外框 + 深色底。 */
 .rack-frame.is-industrial {
-  border: 4px solid rgba(90, 95, 105, 0.85);
+  border: 4px solid var(--cab-border, rgba(90, 95, 105, 0.85));
   border-radius: 3px;
   /* 不設 background：上面那段畫立柱與走線區。以前這裡的 background 蓋掉了它，
      工業機櫃的立柱從來沒畫出來過。 */
@@ -1195,6 +1482,8 @@ function switchToOther(h: FaceHint) {
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y;
 }
+/* 縮圖一定放得下，不需要捲：機櫃比名稱窄時，名稱會撐出一條捲軸、還被切掉尾巴 */
+.rd-compact .rack-scroll { overflow: visible; }
 .rack-zoom > .rack-wrap {
   transform-origin: top left;
   /* 寬度必須由**內容**決定，不能跟著外層走：外層的寬度是用這一層量出來的，
@@ -1264,24 +1553,12 @@ function switchToOther(h: FaceHint) {
 }
 .u-occupied.u-top { border-top: 2px solid rgba(0, 0, 0, 0.32); }
 .u-occupied.u-bottom { border-bottom: 2px solid rgba(0, 0, 0, 0.32); }
-/* hover 任一 U → 整台裝置點亮 + 框線（左右框；最上/最下格補上下框）
+/* hover 任一 U → 整台裝置一個外框（畫在最上面那一格、往下延伸整台，蓋在設備圖上面；以前畫在每一格的底層，被設備圖蓋住就看不到）
    ⚠️ **不要用 `filter` 或 `opacity` 來打亮**：那兩個都會讓每一格變成獨立的堆疊環境，
    跨多 U 的名稱（絕對定位在最上面那一格、往下延伸）就跳不出去，會被下面幾格蓋掉 ——
    實機症狀是「游標移過去，裝置名稱就不見了」。改用疊一層半透明白色，不建立堆疊環境。 */
-.u-row.u-hl {
-  box-shadow: inset 2px 0 0 #fbbf24, inset -2px 0 0 #fbbf24;
-}
-.u-row.u-hl::after,
-.u-part.u-hl::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: rgba(255, 255, 255, 0.16);
-  pointer-events: none;
-}
-.u-row.u-hl.u-top { box-shadow: inset 2px 0 0 #fbbf24, inset -2px 0 0 #fbbf24, inset 0 2px 0 #fbbf24; }
-.u-row.u-hl.u-bottom { box-shadow: inset 2px 0 0 #fbbf24, inset -2px 0 0 #fbbf24, inset 0 -2px 0 #fbbf24; }
-.u-row.u-hl.u-top.u-bottom { box-shadow: inset 0 0 0 2px #fbbf24; }
+.d-hl { position: absolute; left: 0; top: calc(-1 * var(--rd-border, 2px)); width: 100%; z-index: 3; box-sizing: border-box; pointer-events: none; border-radius: 2px;
+  background: rgba(255, 255, 255, .1); border: 2px solid #fbbf24; box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), 0 0 10px 1px rgba(251, 191, 36, .6); }
 /* 橫向分格（issue #31）：一個 U 是 12 格的網格，裝置與空隙都用百分比絕對定位。
    整 U 也走同一條路（span=12），所以只有一套幾何要維護。 */
 .u-row.u-slots { padding: 0; position: relative; }
@@ -1316,7 +1593,6 @@ function switchToOther(h: FaceHint) {
 .u-part.u-occupied.u-bottom { border-bottom: 2px solid rgba(0, 0, 0, 0.32); }
 /* 「跨多 U 中間不要有分隔線」由 partVStyle() 用行內 style 處理 ——
    行內樣式會蓋掉這裡的 CSS，寫在這層是沒有用的。 */
-.u-part.u-hl { box-shadow: inset 2px 0 0 #fbbf24, inset -2px 0 0 #fbbf24; }
 .u-part.u-gap { color: rgba(127, 127, 127, 0.5); justify-content: center; }
 .u-part.u-pickable { cursor: pointer; }
 .u-part.u-pickable:hover { background: rgba(24, 160, 88, 0.14); color: var(--primary-color, #18a058); }

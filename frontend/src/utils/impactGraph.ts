@@ -196,11 +196,11 @@ export function ringLayout(
 
 /** 整合類型 → 設定頁的路由名稱（關係圖明細的「開啟原始物件」） */
 export const INTEGRATION_PAGE: Record<string, string> = {
-  librenms: "librenms", opnsense: "firewall_admin", pfsense: "pfsense", fortigate: "fortigate", paloalto: "paloalto",
-  checkpoint: "checkpoint", mikrotik: "mikrotik", proxmox: "virt_admin", esxi: "esxi_admin", hyperv: "hyperv_admin", openstack: "openstack_admin", zabbix: "zabbix",
+  librenms: "librenms", opnsense: "firewall_admin", pfsense: "pfsense", fortigate: "fortigate", paloalto: "paloalto", sophos: "sophos", vyos: "vyos", openwrt: "openwrt", draytek: "draytek", draytek_acs: "draytek",
+  checkpoint: "checkpoint", mikrotik: "mikrotik", proxmox: "virt_admin", esxi: "esxi_admin", hyperv: "hyperv_admin", openstack: "openstack_admin", k8s: "k8s_admin", zabbix: "zabbix", checkmk: "checkmk",
   wazuh: "wazuh", dns_server: "dns", kea_dhcp: "kea_dhcp", isc_dhcp: "isc_dhcp", technitium: "technitium_dhcp",
   windows_dhcp: "windows_dhcp", ocs: "ocs", adguard: "adguard", isoinsight: "isoinsight", rustdesk: "rustdesk",
-  scan_agent: "scan_agents", webhook: "webhooks", snmp: "snmp",
+  scan_agent: "scan_agents", relay_node: "relay_nodes", webhook: "webhooks", snmp: "snmp",
 };
 
 /** 節點 → 原始物件的頁面；找不到合適的頁就回 null（不要給一個點了會 404 的連結） */
@@ -212,10 +212,14 @@ export function subjectLink(n: { type: string; subject_id?: string | null; kind?
     case "ip_address": return id ? { name: "addresses", query: { open: id } } : null;
     case "subnet": return id ? { name: "subnet-detail", params: { id } } : null;
     case "dns_record": return { name: "dns" };
+    case "public_name": return { name: "attack_surface", query: { tab: "fqdn" } };
+    case "cf_tunnel": return { name: "attack_surface", query: { tab: "tunnel" } };
     case "virtual_machine": return { name: "virt" };
     case "integration": return n.kind && INTEGRATION_PAGE[n.kind] ? { name: INTEGRATION_PAGE[n.kind] } : null;
     case "librenms_device": return { name: "librenms" };
     case "zabbix_host": return { name: "zabbix" };
+    case "checkmk_host": return { name: "checkmk" };
+    case "k8s_node": case "k8s_service_ip": case "k8s_pool": case "k8s_hostname": return { name: "k8s_admin" };
     case "wazuh_agent": return { name: "wazuh" };
     case "ocs_computer": return { name: "ocs" };
     case "rustdesk_peer": return { name: "rustdesk" };

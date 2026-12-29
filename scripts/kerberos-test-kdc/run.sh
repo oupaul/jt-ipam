@@ -3,7 +3,7 @@
 # （backend/app/services/winrm_kerberos.py）。只在 docker 內部網路，不綁主機的連接埠。
 #
 #   bash scripts/kerberos-test-kdc/run.sh          # 建映像、起容器、建帳號與 HTTP/hv1.corp.test 服務名稱
-#   docker rm -f jtipam-samba-dc                   # 用完收掉
+#   docker rm -f -v jtipam-samba-dc                   # 用完收掉
 #
 # 起好之後：
 #   JTIPAM_TEST_KDC=<容器 IP> JTIPAM_TEST_KRB_USER=svc-ipam@CORP.TEST JTIPAM_TEST_KRB_PASS='Svc-Ipam-2026!' \
@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 docker build -q -t jtipam-samba-dc . >/dev/null
-docker rm -f jtipam-samba-dc >/dev/null 2>&1 || true
+docker rm -f -v jtipam-samba-dc >/dev/null 2>&1 || true
 docker run -d --name jtipam-samba-dc --hostname dc1.corp.test --privileged jtipam-samba-dc >/dev/null
 for _ in $(seq 1 60); do
   docker exec jtipam-samba-dc bash -c 'samba-tool user list >/dev/null 2>&1' && break
@@ -31,7 +31,8 @@ docker exec jtipam-samba-dc bash -c "
   samba-tool user setpassword 'hv1\$' --newpassword='Hv1-Machine-Pass-2026!' >/dev/null
 "
 # LDAP／AD 登入的真機測試（tests/test_ldap_real_directory.py）：客戶的 AD 允許不加密的簡單綁定，Samba 預設不允許；
-# 測試用帳號 user07（顯示名稱有空白、屬於「IPAM Admins」群組，群組名稱也有空白）與 plain08
+# 測試用帳號 user07（顯示名稱有空白、屬於「IPAM Admins」群組，群組名稱也有空白）與 plain08；
+# nest09 只在「Net Team」裡，「Net Team」再是「IPAM Admins」的成員（巢狀群組：memberOf 只列直接所屬，客戶 2026-11-12）
 docker exec jtipam-samba-dc bash -c "grep -q 'require strong auth' /etc/samba/smb.conf || sed -i '/^\\[global\\]/a\\\\tldap server require strong auth = no' /etc/samba/smb.conf"
 docker restart jtipam-samba-dc >/dev/null
 for _ in $(seq 1 60); do
@@ -43,5 +44,9 @@ docker exec jtipam-samba-dc bash -c "
   samba-tool group add 'IPAM Admins' >/dev/null
   samba-tool group addmembers 'IPAM Admins' user07 >/dev/null
   samba-tool user create plain08 'Plain08-Pass-2026!' >/dev/null
+  samba-tool user create nest09 'Nest09-Pass-2026!' >/dev/null
+  samba-tool group add 'Net Team' >/dev/null
+  samba-tool group addmembers 'Net Team' nest09 >/dev/null
+  samba-tool group addmembers 'IPAM Admins' 'Net Team' >/dev/null
 "
 echo "KDC: $(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' jtipam-samba-dc)  realm CORP.TEST  user svc-ipam@CORP.TEST"

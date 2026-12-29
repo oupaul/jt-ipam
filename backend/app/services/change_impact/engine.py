@@ -45,6 +45,7 @@ ADAPTERS: tuple[tuple[str, Callable[[Ctx], Awaitable[None]]], ...] = (
     ("nat", an.nat),
     ("monitoring", an.monitoring),
     ("virt", an.virt),
+    ("virt", an.kubernetes),
     ("cert", an.certs),
     ("physical", ai.device_relations),
     ("service", m2.service_refs),
@@ -56,6 +57,7 @@ M2_ADAPTERS: tuple[tuple[str, Callable[[Ctx], Awaitable[None]]], ...] = (
     ("network", m2.network_dependents),
     ("workload", m2.workloads),
     ("service", m2.services),
+    ("service", m2.public_names),
 )
 
 # 來源狀態造成的缺口：讓結果不能算「完整」

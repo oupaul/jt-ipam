@@ -35,12 +35,17 @@ export interface DNSServer {
   updated_at: string;
 }
 
+/** 看得到的網域在哪些 DNS 伺服器上（只有名稱；有 DNS 檢視權限就能用） */
+export async function listDnsSources(): Promise<{ id: string; name: string }[]> {
+  return (await apiClient.get<{ id: string; name: string }[]>("/api/v1/dns/sources")).data;
+}
+
 export async function listDNSServers(): Promise<{ items: DNSServer[] }> {
   const { data } = await apiClient.get<{ items: DNSServer[] }>("/api/v1/dns/servers");
   return data;
 }
 
-export type DNSServerType = "powerdns" | "bind9" | "unbound_opnsense" | "windows_dns" | "univention_ucs" | "technitium";
+export type DNSServerType = "powerdns" | "bind9" | "unbound_opnsense" | "windows_dns" | "univention_ucs" | "technitium" | "cloudflare";
 
 export interface DNSServerCreate {
   name: string;
@@ -111,6 +116,10 @@ export interface DNSCompareGroup {
   zones: string[];
   /** 比對哪些紀錄類型（預設 A、AAAA、PTR） */
   compare_types: string[];
+  /** 排除 DHCP 範圍（預設不勾）、不比對的 FQDN（可用 *.example.com）、不比對的 IP／CIDR／起-迄 */
+  exclude_dhcp_ranges: boolean;
+  excluded_names: string[];
+  excluded_ips: string[];
 }
 
 export interface DNSCompareGroupInput {
@@ -121,6 +130,9 @@ export interface DNSCompareGroupInput {
   server_ids?: string[];
   excluded_zones?: string[];
   compare_types?: string[];
+  exclude_dhcp_ranges?: boolean;
+  excluded_names?: string[];
+  excluded_ips?: string[];
 }
 
 /** 比對群組可以選的紀錄類型（與後端 dns_compare.COMPARE_TYPES 同順序） */
@@ -255,6 +267,18 @@ export async function syncLibreNMS(id: string): Promise<{ task_id: string }> {
 }
 
 export interface LinkDevicesResult { candidates: number; linked: number; created: number; }
+export interface LibreNMSGapRow { ip_address_id: string; ip: string | null; hostname: string | null; }
+
+/** IPAM 有主機名稱、但沒有被這台 LibreNMS 監控的位址（與 Zabbix / Checkmk 相同）。 */
+export async function libreNMSCoverageGap(
+  id: string, subnetIds?: string[],
+): Promise<{ items: LibreNMSGapRow[]; count: number; scope: string }> {
+  const { data } = await apiClient.get(`/api/v1/librenms/instances/${id}/coverage-gap`, {
+    params: subnetIds?.length ? { subnet_ids: subnetIds } : {},
+  });
+  return data;
+}
+
 export async function linkLibreNMSDevices(id: string): Promise<LinkDevicesResult> {
   const { data } = await apiClient.post<LinkDevicesResult>(
     `/api/v1/librenms/instances/${id}/link-devices`,
@@ -697,6 +721,13 @@ export interface DnsRecord {
   server_id: string | null;       // 來源整合 DNS 伺服器
   server_name: string | null;
   last_seen_at: string | null;
+  /** 公開 DNS（Cloudflare）的紀錄：不跟 IPAM 比一致性；target_owner＝這個公網位址是我方哪裡 */
+  public?: boolean;
+  proxied?: boolean | null;
+  comment?: string | null;
+  target_owner?: string | null;
+  /** 指到的位址有登錄，但這個帳號沒有權限看是哪一台 */
+  target_hidden?: boolean;
   /** merge=true：同一個比對群組裡相同的紀錄合成這一筆，哪幾台都有 */
   servers?: string[] | null;
   compare_group_name?: string | null;

@@ -7,6 +7,10 @@ import { getAddress } from "@/api/addresses";
 import IPAddressEditModal from "@/components/IPAddressEditModal.vue";
 import UptimeBar from "@/components/UptimeBar.vue";
 import OpenStackPortsCard from "@/components/OpenStackPortsCard.vue";
+import K8sAddressCard from "@/components/K8sAddressCard.vue";
+import IpCableTraceCard from "@/components/IpCableTraceCard.vue";
+import SunshineIpCard from "@/components/SunshineIpCard.vue";
+import ExposurePathCard from "@/components/ExposurePathCard.vue";
 import { useScanProbes, probeLabel } from "@/api/scanProbes";
 import type { IPAddress } from "@/types";
 import { openInNewTab } from "@/utils/openInNewTab";
@@ -113,6 +117,13 @@ async function load(id: string) {
   finally { loading.value = false; }
 }
 function onSaved(a: IPAddress) { addr.value = a; }
+/** Sunshine 設定改了：只更新上方的連線按鈕，正在編輯的欄位不動 */
+const sunshineSeen = ref(0);
+async function refreshSunshine() {
+  const a = addr.value;
+  if (!a) return;
+  try { a.sunshine_available = (await getAddress(a.id)).sunshine_available; } catch { /* 下次載入就會對 */ }
+}
 function onDeleted() { router.push({ name: "addresses" }); }
 function back() {
   if (window.history.length > 1) router.back();
@@ -147,6 +158,7 @@ watch(() => route.params.id, (id) => { if (id) load(String(id)); });
         @bmc-popout="openBmcPopout"
         @rustdesk-open="openRustDesk"
         @rustdesk-files-open="openRustDeskFiles"
+        @sunshine-changed="sunshineSeen++; refreshSunshine()"
       />
 
       <!-- 存活狀況長條圖：由 effective_status 的轉換記錄重建每日狀態 -->
@@ -154,8 +166,18 @@ watch(() => route.params.id, (id) => { if (id) load(String(id)); });
         <UptimeBar :address-id="addr.id" :days="90" />
       </n-card>
 
+      <!-- Sunshine 遠端桌面：能連的人，或這台已經設定過，才會出現 -->
+      <SunshineIpCard v-if="addr" :key="`${addr.id}:${sunshineSeen}`" :address="addr" @changed="refreshSunshine" />
+
+      <!-- 對外路徑：網際網路 → WAN IP → 防火牆 → [手動插入] → 交換器埠 → 內部主機（有 NAT 轉發才出現） -->
+      <ExposurePathCard v-if="addr" :address-id="addr.id" />
+
       <!-- OpenStack 網卡（Neutron port）：只有掛在 OpenStack 上的位址才會出現 -->
       <OpenStackPortsCard v-if="addr" :address-id="addr.id" />
+      <K8sAddressCard v-if="addr" :address-id="addr.id" />
+
+      <!-- 實體線路：沿 IP 的裝置、MAC、FDB 交換器埠找可以追的連接埠（交接包 physical-v1.2） -->
+      <IpCableTraceCard v-if="addr" :address-id="addr.id" />
 
       <!-- 掃描項目（唯讀，由探測結果推導）；OS 已併入上方主要欄位表 -->
       <n-card v-if="addr && showScanSection" size="small" :bordered="true">

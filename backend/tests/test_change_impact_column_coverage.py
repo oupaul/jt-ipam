@@ -36,9 +36,12 @@ COVERED: set[tuple[str, str]] = {
     ("circuits", "ip_address"), ("circuits", "gateway"), ("circuits", "dns_servers"),
     ("vpn_tunnels", "a_endpoint"), ("vpn_tunnels", "b_endpoint"),
     ("jump_hosts", "host"),
+    ("sunshine_hosts", "host_name"), ("sunshine_hosts", "paired_address"),
     ("impact_service_endpoints", "hostname"),
     ("webhook_subscriptions", "target_url"),
     ("scan_agents", "agent_url"),
+    ("relay_nodes", "public_url"),
+    ("devices", "mgmt_address"),
     # DHCP
     ("dhcp_reservations", "ip"), ("dhcp_reservations", "hostname"),
     ("dhcp_pool_ranges", "start_ip"), ("dhcp_pool_ranges", "end_ip"),
@@ -46,23 +49,32 @@ COVERED: set[tuple[str, str]] = {
     ("isoinsight_leases", "ip"),
     # Technitium 範圍發給用戶端的選項（adapters_net.dhcp 的 scope_options）
     ("technitium_dhcp_scopes", "router"), ("technitium_dhcp_scopes", "server_address"),
+    # NAT 規則對外的位址（adapters_net.nat）
+    ("nat_translations", "ext_address"),
     # 防火牆（MikroTik 的位址清單與規則；其他廠牌的規則欄位名稱不像位址，由 adapters_net 讀）
     ("mikrotik_address_lists", "address"),
     ("mikrotik_rules", "src_address"), ("mikrotik_rules", "dst_address"), ("mikrotik_rules", "to_addresses"),
     # 監控與資產
     ("librenms_devices", "hostname"), ("librenms_devices", "primary_ip"),
     ("zabbix_hosts", "host"), ("zabbix_hosts", "ip"),
+    ("checkmk_hosts", "host_name"), ("checkmk_hosts", "ip"),
+    ("k8s_nodes", "ip"), ("k8s_service_ips", "ip"), ("k8s_hostnames", "ip"),
     ("wazuh_agents", "ip"), ("wazuh_agents", "register_ip"),
     ("rustdesk_peers", "hostname"),
     ("vm_interfaces", "primary_ip"),
     # 各整合的連線位址（adapters_ipam._INTEGRATION_URLS）
+    # Cloudflare Tunnel 發布的服務（adapters_net._tunnels）；私有路由的 network 也讀
+    ("cf_tunnel_ingress", "host"), ("cf_tunnel_ingress", "hostname"), ("cf_tunnel_routes", "network"),
     ("adguard_instances", "api_url"), ("dns_servers", "api_url"), ("dns_servers", "server_address"),
     ("esxi_instances", "api_url"), ("esxi_instances", "extra_api_urls"),
     ("hyperv_instances", "host"), ("hyperv_instances", "extra_hosts"),
     ("openstack_instances", "auth_url"), ("openstack_instances", "cubecos_url"),
     ("proxmox_instances", "api_url"), ("proxmox_instances", "extra_api_urls"),
-    ("fortigate_firewalls", "api_url"), ("opnsense_firewalls", "api_url"), ("paloalto_firewalls", "api_url"),
+    ("fortigate_firewalls", "api_url"), ("opnsense_firewalls", "api_url"), ("paloalto_firewalls", "api_url"), ("sophos_firewalls", "api_url"), ("vyos_routers", "api_url"), ("openwrt_routers", "api_url"),
     ("pfsense_firewalls", "api_url"), ("mikrotik_routers", "api_url"),
+    ("draytek_routers", "host"), ("draytek_acs_servers", "base_url"),
+    # FortiGate SD-WAN（0255）：成員的閘道 / 來源位址、效能 SLA 探測目標（adapters_net._fortigate_sdwan）
+    ("fortigate_sdwan_members", "gateway"), ("fortigate_sdwan_health", "server"),
     ("isoinsight_sources", "base_url"), ("kea_dhcp_servers", "api_url"), ("windows_dhcp_servers", "host"),
     ("technitium_dhcp_servers", "api_url"),
     ("cert_push_targets", "api_url"), ("cert_push_targets", "verify_endpoint"),
@@ -70,8 +82,8 @@ COVERED: set[tuple[str, str]] = {
     ("checkpoint_servers", "api_url"), ("checkpoint_gateways", "ipv4_address"),
     # Check Point 第二階段：閘道 Gaia API 的網址、閘道 DHCP 發給用戶端的預設閘道（adapters_net.dhcp）
     ("checkpoint_gaia_targets", "gaia_url"), ("checkpoint_dhcp_subnets", "default_gateway"),
-    ("librenms_instances", "api_url"), ("zabbix_instances", "api_url"), ("wazuh_instances", "api_url"),
-    ("ocs_servers", "base_url"), ("ocs_servers", "db_host"),
+    ("librenms_instances", "api_url"), ("zabbix_instances", "api_url"), ("checkmk_instances", "api_url"), ("k8s_clusters", "api_url"), ("wazuh_instances", "api_url"),
+    ("ocs_servers", "base_url"), ("ocs_servers", "web_url"), ("ocs_servers", "db_host"),
     ("rustdesk_servers", "client_address"), ("rustdesk_servers", "hbbs_host"), ("rustdesk_servers", "relay_host"),
     # SNMP 收集目標的管理位址覆寫（0217，代理連這個位址讀設備）
     ("snmp_targets", "ip_override"),
@@ -80,6 +92,15 @@ COVERED: set[tuple[str, str]] = {
 # 不用讀的欄位與理由
 EXEMPT: dict[tuple[str, str], str] = {
     ("api_tokens", "last_used_ip"): "歷史：API 呼叫者上次的來源位址",
+    ("k8s_cidrs", "cidr"): "叢集內部網段（Pod／Service），不是實體網路上的位址；跟子網路重疊由異常偵測的 Kubernetes 位址衝突處理",
+    ("k8s_hostnames", "host"): "網域名稱本身不是位址；評估從同一列的 ip 找到它，再把名稱列在 virt.k8s_hostname 裡（DNS 要一起改）",
+    ("relay_nodes", "verified_url"): "上次檢查通過時的 public_url，用來判斷網址改過要重新檢查；評估讀 public_url",
+    ("relay_nodes", "last_source_ip"): "觀察值：節點下次回報自己更新",
+    ("relay_sessions", "address"): "歷史：經由轉送節點的連線紀錄當時的位址",
+    ("relay_sessions", "client_ip"): "歷史：經由轉送節點的連線紀錄當時的瀏覽器來源位址",
+    ("sunshine_pairings", "address"): "配對資料當時的位址；評估從 sunshine_hosts 以 IP 記錄找到同一台主機",
+    ("sunshine_sessions", "address"): "歷史：Sunshine 連線紀錄當時的位址",
+    ("sunshine_sessions", "host_name"): "歷史：Sunshine 連線紀錄當時的主機名稱",
     ("audit_logs", "actor_ip"): "歷史：稽核記錄不可改",
     ("integration_own_addresses", "address"): "鏡像：整合回報的設備自身介面位址，每輪同步重抓；整合本身的連線位址已在評估內",
     ("users", "last_login_ip"): "歷史：使用者上次登入的來源位址",
@@ -113,6 +134,12 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("customers", "address"): "郵寄地址",
     ("locations", "address"): "郵寄地址",
     ("providers", "portal_url"): "電信業者的客戶入口網站，不在管理的網路內",
+    ("domains", "registrar_url"): "網域註冊商的管理網站，不在管理的網路內",
+    ("maintenance_scopes", "range_start"): "維護排程的 IP 範圍：暫時性的靜音規則，到期就失效；改址不需要跟著改",
+    ("maintenance_scopes", "range_end"): "同上",
+    ("draytek_acs_devices", "connection_request_url"): "觀察值：VigorACS 回報的裝置連線網址，每輪同步重抓（jt-ipam 不連它）",
+    ("draytek_acs_devices", "reported_ip"): "觀察值：同上，從 connectionRequestUrl 取出的位址",
+    ("draytek_acs_devices", "wan_ip"): "觀察值：ACS 參數讀回的 WAN 位址，每輪同步重抓",
 }
 
 

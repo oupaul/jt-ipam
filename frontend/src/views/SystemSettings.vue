@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getImpactSettings, putImpactSettings } from "@/api/changeImpact";
+import { Maintenance } from "@/api/maintenance";
 import { useChangeImpact } from "@/composables/useChangeImpact";
 /**
  * 系統設定（僅管理員）— 全域、所有使用者共用的設定，獨立於「個人設定」。
@@ -12,11 +13,11 @@ import {
   NButton, NPopconfirm, NTag, NAlert, useMessage,
 } from "naive-ui";
 const origin = window.location.origin;
-import { AdminIcon, SaveIcon, RefreshIcon, RequestsIcon, WarnIcon, DeleteIcon, OkIcon } from "@/icons";
+import { AdminIcon, SaveIcon, RefreshIcon, RequestsIcon, WarnIcon, DeleteIcon, OkIcon, CopyIcon, EyeIcon, PlayIcon } from "@/icons";
 import { getRackEmbedConfig, revealRackEmbedToken, setRackEmbedConfig, type RackEmbedConfig } from "@/api/racks";
 import { getBackupEncryption, removeBackupEncryption, setBackupEncryption, type BackupEncryption } from "@/api/system";
 import { fmtDate } from "@/utils/datetime";
-import { getLdap, putLdap, testLdap, testLdapAuth, type LdapConfig,
+import { getLdap, putLdap, testLdap, testLdapAuth, type LdapAuthTestResult, type LdapConfig,
   getAuditForward, putAuditForward, testAuditForward, type AuditForward,
   getOidcConfig, putOidcConfig, testOidc, type OidcConfig,
   getSamlConfig, putSamlConfig, testSaml, type SamlConfig,
@@ -34,12 +35,14 @@ import { evidenceVendorLabel } from "@/utils/investigateSections";
 import { apiErrMsg } from "@/api/client";
 import GlobalSearchSettings from "@/components/GlobalSearchSettings.vue";
 import DnsResolversSettings from "@/components/DnsResolversSettings.vue";
+import SunshineSettings from "@/components/SunshineSettings.vue";
+import ServerCertSettings from "@/components/ServerCertSettings.vue";
 import { runSftpProbe, fmtRate, roughDuration, type ProbeResult } from "@/utils/sftpProbe";
 import {
   getMapProvider, setMapProvider, getRackNameAlign, setRackNameAlign,
   getOnlineGrace, setOnlineGrace,
   getIpCooldown, setIpCooldown,
-  getCertExpiryDays, setCertExpiryDays,
+  getCertExpiryDays, setCertExpiryDays, getAgentAutoPin, setAgentAutoPin,
   getGeoipConfig, setGeoipConfig, updateGeoipDbNow,
   getGoogleMapsKeyStatus, setGoogleMapsApiKey, clearGoogleMapsApiKey,
   type GeoIPConfig, type RackNameAlign, type LivenessSource,
@@ -211,6 +214,14 @@ async function saveImpact(patch: Record<string, unknown>) {
     msg.success(t("common.ok"));
   } catch { impactCfg.value = prev; msg.error(t("errors.network")); }
 }
+// 維護排程（2026-11-01）：一次維護最長幾小時、範圍超過幾個 IP 要再確認
+const maintCfg = ref({ max_hours: 168, large_threshold: 500 });
+async function saveMaint(patch: Partial<{ max_hours: number; large_threshold: number }>) {
+  const prev = { ...maintCfg.value };
+  maintCfg.value = { ...maintCfg.value, ...patch };
+  try { maintCfg.value = await Maintenance.saveSettings(maintCfg.value); msg.success(t("common.ok")); }
+  catch { maintCfg.value = prev; msg.error(t("errors.network")); }
+}
 function changeRdpClipPaste(v: boolean) { rdpClipPaste.value = v; void saveConsole({ rdp_clipboard_paste: v }); }
 // 主控台中繼：只送這一個欄位（後端「沒帶＝維持原值」），失敗時退回原值
 async function changeConsoleRelay(v: boolean) {
@@ -301,7 +312,7 @@ const livenessAvail = ref<LivenessSource[]>([]);
 
 const VENDOR_LABEL: Record<string, string> = {
   opnsense: "OPNsense", pfsense: "pfSense",
-  fortigate: "FortiGate", paloalto: "Palo Alto", checkpoint: "Check Point", mikrotik: "MikroTik",
+  fortigate: "FortiGate", paloalto: "Palo Alto", sophos: "Sophos", vyos: "VyOS", openwrt: "OpenWrt", draytek: "DrayTek", checkpoint: "Check Point", mikrotik: "MikroTik",
   librenms: "LibreNMS",
 };
 
@@ -350,6 +361,14 @@ async function changeCertExpiry(n: number | null) {
   if (n == null) return;
   certExpiryDays.value = n;
   try { await setCertExpiryDays(n); msg.success(t("common.ok")); } catch (e) { msg.error(apiErrMsg(e)); }
+}
+// 代理自動改成驗證 jt-ipam（2026-11-07）：還沒驗證的代理更新後自己換，不必逐台重跑安裝指令
+const agentAutoPin = ref(true);
+async function changeAgentAutoPin(v: boolean) {
+  const old = agentAutoPin.value;
+  agentAutoPin.value = v;
+  try { await setAgentAutoPin(v); msg.success(t("common.ok")); }
+  catch (e) { agentAutoPin.value = old; msg.error(apiErrMsg(e)); }
 }
 async function changeCooldown(v: number | null) {
   const n = v ?? 0;
@@ -625,12 +644,14 @@ async function doTestSaml() {
 const ldapTestUser = ref("");
 const ldapTestPw = ref("");
 const ldapAuthTesting = ref(false);
+// 結果留在畫面上：看得出為什麼是／不是管理員（客戶 2026-11-12：設了群組對應卻一直是一般使用者）
+const ldapAuthResult = ref<LdapAuthTestResult | null>(null);
 async function doTestLdapAuth() {
   if (!ldapTestUser.value || !ldapTestPw.value) { msg.warning(t("settings.system.ldap_authtest_need")); return; }
   ldapAuthTesting.value = true;
+  ldapAuthResult.value = null;
   try {
-    const r = await testLdapAuth(ldapTestUser.value, ldapTestPw.value);
-    msg.success(`✓ ${r.dn}${r.is_admin ? ` · ${t("users.is_admin")}` : ""}${r.display_name ? " · " + r.display_name : ""}`, { duration: 8000 });
+    ldapAuthResult.value = await testLdapAuth(ldapTestUser.value, ldapTestPw.value);
     ldapTestPw.value = "";
   } catch (e) { msg.error(apiErrMsg(e)); }
   finally { ldapAuthTesting.value = false; }
@@ -657,6 +678,7 @@ async function doTestAf() {
 
 onMounted(() => {
   void loadImpact();
+  Maintenance.settings().then((v) => { maintCfg.value = v; }).catch(() => {});
   void loadRackEmbed();
   void loadBackupEnc();
   getUiDisplay().then((d) => { changeLogDimDays.value = d.change_log_dim_days; }).catch(() => {});
@@ -678,6 +700,7 @@ onMounted(() => {
     .catch(() => {});
   getIpCooldown().then((d) => { cooldownDays.value = d; }).catch(() => {});
   getCertExpiryDays().then((d) => { certExpiryDays.value = d; }).catch(() => {});
+  getAgentAutoPin().then((v) => { agentAutoPin.value = v; }).catch(() => {});
   void loadGeoip();
   void loadLdap();
   void loadLdapGroups();
@@ -830,7 +853,7 @@ async function doPreviewAutolink() {
                     <template #suffix>MB</template>
                   </n-input-number>
                 </div>
-                <n-button size="small" :loading="probe?.running" @click="checkSftpPath">
+                <n-button size="small" :loading="probe?.running" @click="checkSftpPath"><template #icon><n-icon><PlayIcon /></n-icon></template>
                   {{ t("settings.system.sftp_probe_run") }}
                 </n-button>
               </n-space>
@@ -867,10 +890,17 @@ async function doPreviewAutolink() {
         </div>
       </n-card>
 
+      <!-- Sunshine 遠端桌面（預設關閉；PC 與可以連的人在各個 IP 的頁面設定） -->
+      <n-card class="ss-group" size="small" data-testid="ss-sunshine">
+        <template #header><span class="ss-h">{{ t("sunshine.sys_title") }}</span><n-tag size="small" type="warning" :bordered="false" style="margin-left: 6px">Beta</n-tag></template>
+        <SunshineSettings />
+      </n-card>
+
       <!-- 變更影響預演（預設關閉；開了之後選單、IP 頁、裝置頁才有入口） -->
       <n-card class="ss-group" size="small" data-testid="ss-change-impact">
         <template #header><span class="ss-h">{{ t("change_impact.title") }}</span></template>
-        <div class="ss-grid">
+        <!-- 一列一個設定（同資安卡片）：以前放在兩欄格子裡，說明被擠成一行四五個字、右欄對不齊、整張卡大片空白 -->
+        <div class="ss-rows">
           <div class="ss-r fld">
             <div class="ss-r__text">
               <label>{{ t("change_impact.set_enabled") }}</label>
@@ -902,15 +932,52 @@ async function doPreviewAutolink() {
               </n-button>
             </div>
           </div>
-          <div class="fld">
-            <label>{{ t("change_impact.set_valid_hours") }}</label>
-            <n-input-number :value="impactCfg.run_valid_hours" :min="1" :max="168" style="width: 160px"
-                            @update:value="(v: number | null) => v && saveImpact({ run_valid_hours: v })" />
+          <div class="ss-r fld">
+            <div class="ss-r__text">
+              <label>{{ t("change_impact.set_valid_hours") }}</label>
+              <div class="hint">{{ t("change_impact.set_valid_hours_hint") }}</div>
+            </div>
+            <div class="ss-r__ctl">
+              <n-input-number :value="impactCfg.run_valid_hours" :min="1" :max="168" style="width: 160px"
+                              @update:value="(v: number | null) => v && saveImpact({ run_valid_hours: v })" />
+            </div>
           </div>
-          <div class="fld">
-            <label>{{ t("change_impact.set_retention") }}</label>
-            <n-input-number :value="impactCfg.retention_days" :min="7" :max="3650" style="width: 160px"
-                            @update:value="(v: number | null) => v && saveImpact({ retention_days: v })" />
+          <div class="ss-r fld">
+            <div class="ss-r__text">
+              <label>{{ t("change_impact.set_retention") }}</label>
+              <div class="hint">{{ t("change_impact.set_retention_hint") }}</div>
+            </div>
+            <div class="ss-r__ctl">
+              <n-input-number :value="impactCfg.retention_days" :min="7" :max="3650" style="width: 160px"
+                              @update:value="(v: number | null) => v && saveImpact({ retention_days: v })" />
+            </div>
+          </div>
+        </div>
+      </n-card>
+
+      <!-- 維護排程：維護期間範圍內不告警 -->
+      <n-card class="ss-group" size="small" data-testid="ss-maintenance">
+        <template #header><span class="ss-h">{{ t("maint.page_title") }}</span></template>
+        <div class="ss-rows">
+          <div class="ss-r fld">
+            <div class="ss-r__text">
+              <label>{{ t("maint.set_max_hours") }}</label>
+              <div class="hint">{{ t("maint.set_max_hours_hint") }}</div>
+            </div>
+            <div class="ss-r__ctl">
+              <n-input-number :value="maintCfg.max_hours" :min="1" :max="2160" style="width: 140px"
+                              @update:value="(v: number | null) => v && saveMaint({ max_hours: v })" />
+            </div>
+          </div>
+          <div class="ss-r fld">
+            <div class="ss-r__text">
+              <label>{{ t("maint.set_large") }}</label>
+              <div class="hint">{{ t("maint.set_large_hint") }}</div>
+            </div>
+            <div class="ss-r__ctl">
+              <n-input-number :value="maintCfg.large_threshold" :min="10" :max="1000000" style="width: 140px"
+                              @update:value="(v: number | null) => v && saveMaint({ large_threshold: v })" />
+            </div>
           </div>
         </div>
       </n-card>
@@ -1041,6 +1108,28 @@ async function doPreviewAutolink() {
         </div>
       </n-card>
 
+      <!-- 本站 SSL 憑證（直接模式可在網頁更換，失敗自動換回；nginx 模式引導到憑證派送；2026-12-15） -->
+      <n-card class="ss-group" size="small" data-testid="ss-server-cert">
+        <template #header><span class="ss-h">{{ t("server_cert.title") }}</span></template>
+        <ServerCertSettings />
+      </n-card>
+
+      <!-- 代理驗證 jt-ipam -->
+      <n-card class="ss-group" size="small" data-testid="ss-agent-trust">
+        <template #header><span class="ss-h">{{ t("system_settings.grp_agent_trust") }}</span></template>
+        <div class="ss-rows">
+          <div class="ss-r fld">
+            <div class="ss-r__text">
+              <label>{{ t("system_settings.agent_auto_pin") }}</label>
+              <div class="hint">{{ t("system_settings.agent_auto_pin_hint") }}</div>
+            </div>
+            <div class="ss-r__ctl">
+              <n-switch :value="agentAutoPin" data-testid="ss-agent-auto-pin" @update:value="changeAgentAutoPin" />
+            </div>
+          </div>
+        </div>
+      </n-card>
+
       <!-- 機櫃圖對外嵌入 -->
       <n-card class="ss-group" size="small">
         <template #header><span class="ss-h">{{ t("system_settings.grp_rack_embed") }}</span></template>
@@ -1059,15 +1148,15 @@ async function doPreviewAutolink() {
                 {{ rackTokenExpired ? t("llm_settings.mcp_key_expired", { date: fmtDate(rackEmbed.token_expires_at) })
                                     : t("llm_settings.mcp_key_expires", { date: fmtDate(rackEmbed.token_expires_at) }) }}
               </n-tag>
-              <n-button size="small" @click="toggleRackToken">
+              <n-button size="small" @click="toggleRackToken"><template #icon><n-icon><EyeIcon /></n-icon></template>
                 {{ showRackToken ? t("common.hide") : t("common.show") }}
               </n-button>
-              <n-button size="small" @click="copyRackToken">{{ t("common.copy") }}</n-button>
+              <n-button size="small" @click="copyRackToken"><template #icon><n-icon><CopyIcon /></n-icon></template>{{ t("common.copy") }}</n-button>
               <n-select v-model:value="rackTokenDays" :options="tokenDayOptions" size="small" style="width: 110px"
                         :aria-label="t('llm_settings.mcp_key_days')" />
               <n-popconfirm @positive-click="regenRackToken">
                 <template #trigger>
-                  <n-button size="small" type="warning" ghost>
+                  <n-button size="small" type="warning" ghost><template #icon><n-icon><RefreshIcon /></n-icon></template>
                     {{ t("system_settings.rack_embed_regen") }}
                   </n-button>
                 </template>
@@ -1226,7 +1315,7 @@ async function doPreviewAutolink() {
             <n-input v-model:value="ldapPw" type="password" show-password-on="click"
                      :placeholder="ldap.password_set ? t('settings.system.ldap_pw_set') : t('settings.system.ldap_pw_unset')"
                      style="flex:1" />
-            <n-button v-if="ldap.password_set" size="small" quaternary type="error" @click="clearLdapPw">
+            <n-button v-if="ldap.password_set" size="small" quaternary type="error" @click="clearLdapPw"><template #icon><n-icon><DeleteIcon /></n-icon></template>
               {{ t("settings.system.ldap_pw_clear") }}
             </n-button>
           </div>
@@ -1257,7 +1346,7 @@ async function doPreviewAutolink() {
         <div class="fld">
           <label>{{ t("settings.system.ldap_admin_groups") }}</label>
           <n-input v-model:value="ldapGroupsText" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }"
-                   placeholder="CN=IPAM-Admins,OU=Groups,DC=example,DC=com" />
+                   placeholder="CN=IPAM-Admins,OU=Groups,DC=example,DC=com&#10;IPAM-Admins" />
           <div class="hint" style="margin-top:4px">{{ t("settings.system.ldap_admin_groups_hint") }}</div>
         </div>
         <div class="fld">
@@ -1284,6 +1373,20 @@ async function doPreviewAutolink() {
             </n-button>
           </div>
           <div class="hint" style="margin-top:4px">{{ t("settings.system.ldap_authtest_hint") }}</div>
+          <div v-if="ldapAuthResult" class="ldap-auth-result" data-testid="ldap-auth-result">
+            <div>✓ {{ ldapAuthResult.dn }}<span v-if="ldapAuthResult.display_name"> · {{ ldapAuthResult.display_name }}</span></div>
+            <div data-testid="ldap-auth-admin">
+              <b>{{ t("users.is_admin") }}：</b>
+              <template v-if="!ldapAuthResult.admin_groups_configured">{{ t("settings.system.ldap_authtest_admin_unset") }}</template>
+              <template v-else-if="ldapAuthResult.admin_via">{{ t("settings.system.ldap_authtest_admin_yes", {
+                group: ldapAuthResult.admin_via.group, via: t(`settings.system.ldap_admin_via_${ldapAuthResult.admin_via.via}`) }) }}</template>
+              <template v-else>{{ t("settings.system.ldap_authtest_admin_no") }}</template>
+            </div>
+            <div v-if="ldapAuthResult.groups" class="hint">
+              {{ t("settings.system.ldap_authtest_groups", { n: ldapAuthResult.groups.length }) }}
+              <div v-for="g in ldapAuthResult.groups" :key="g" class="ldap-group">{{ g }}</div>
+            </div>
+          </div>
         </div>
         <div class="hint" style="line-height:1.6; margin-top:10px">{{ t("settings.system.ldap_hint") }}</div>
       </n-card>
@@ -1502,6 +1605,9 @@ async function doPreviewAutolink() {
 .ss-wrap { display: flex; flex-direction: column; gap: 16px; max-width: none; }
 /* 卡片外觀（底色／邊框／深色模式）交給 n-card，不要自己刻 —— 自己刻就會與其他頁面不一致 */
 .ss-group { border-radius: 14px; }
+/* LDAP 測試帳密的結果：DN、管理員判定、目錄回的群組（等寬字、可換行） */
+.ldap-auth-result { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; word-break: break-all; }
+.ldap-group { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .ss-h { display: inline-block; font-size: 16px; font-weight: 700; padding-left: 12px;
   line-height: 1.25; border-left: 4px solid #18a058; }
 /* 統一卡片內的垂直節奏。

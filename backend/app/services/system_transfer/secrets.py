@@ -73,6 +73,22 @@ COLUMN_SECRETS: dict[str, list[tuple[str, str, str, Callable[[dict[str, Any]], b
         ("api_key", "api_key_enc", "api_key_nonce",
          _aad_id("paloalto_firewall:{id}:api_key")),
     ],
+    "sophos_firewalls": [
+        ("password", "password_enc", "password_nonce",
+         _aad_id("sophos_firewall:{id}:password")),
+    ],
+    "vyos_routers": [
+        ("api_key", "api_key_enc", "api_key_nonce", _aad_id("vyos_router:{id}:api_key")),
+    ],
+    "openwrt_routers": [
+        ("password", "password_enc", "password_nonce", _aad_id("openwrt_router:{id}:password")),
+    ],
+    "draytek_routers": [
+        ("password", "password_enc", "password_nonce", _aad_id("draytek_router:{id}:password")),
+    ],
+    "draytek_acs_servers": [
+        ("password", "password_enc", "password_nonce", _aad_id("draytek_acs:{id}:password")),
+    ],
     "checkpoint_servers": [
         ("secret", "secret_enc", "secret_nonce",
          _aad_id("checkpoint_server:{id}:secret")),
@@ -108,6 +124,15 @@ COLUMN_SECRETS: dict[str, list[tuple[str, str, str, Callable[[dict[str, Any]], b
          _aad_id("zabbix_instance:{id}:api_token")),
         ("api_password", "api_password_enc", "api_password_nonce",
          _aad_id("zabbix_instance:{id}:api_password")),
+    ],
+    "k8s_clusters": [
+        ("token", "token_enc", "token_nonce", _aad_id("k8s_cluster:{id}:token")),
+        ("client_key", "client_key_enc", "client_key_nonce", _aad_id("k8s_cluster:{id}:client_key")),
+    ],
+    "sunshine_pairings": [("data", "data_enc", "data_nonce", _aad_id("sunshine_pairing:{id}"))],
+    "checkmk_instances": [
+        ("api_secret", "api_secret_enc", "api_secret_nonce",
+         _aad_id("checkmk_instance:{id}:api_secret")),
     ],
     "windows_dhcp_servers": [
         ("password", "password_enc", "password_nonce",
@@ -154,7 +179,9 @@ ENVELOPE_SECRETS: dict[str, tuple[str, str, Callable[[Any, str], bytes]]] = {
 # ─────────────────────────── 4. system_settings 內嵌機密 ───────────────────────────
 # key -> {enc_field: aad_bytes}；均為 "v1:b64nonce:b64ct" 格式（除 phpipam 為 b64 pair）
 _SETTINGS_V1: dict[str, dict[str, bytes]] = {
-    "llm": {"mcp_api_key_enc": b"llm:mcp_api_key", "api_key_enc": b"llm:api_key"},
+    # 判讀／巡檢自己的 LLM Server 金鑰（2026-11-05）：各用各的 AAD，見 system_config._role_key_aad
+    "llm": {"mcp_api_key_enc": b"llm:mcp_api_key", "api_key_enc": b"llm:api_key",
+            "ai_interpret_api_key_enc": b"llm:ai_interpret_api_key", "ai_audit_api_key_enc": b"llm:ai_audit_api_key"},
     "ldap": {"bind_password_enc": b"ldap:bind_password"},
     "oidc": {"client_secret_enc": b"oidc:client_secret"},
     "saml": {"sp_private_key_enc": b"saml:sp_private_key"},

@@ -17,7 +17,7 @@ import CardTitle from "@/components/CardTitle.vue";
 import { getRackDiagram } from "@/api/racks";
 import { usePinned } from "@/composables/usePinned";
 import { RACK_DEVICE_TYPES, rackTypeFill } from "@/utils/rackColors";
-import { RacksIcon, SettingsIcon } from "@/icons";
+import { RacksIcon, SettingsIcon, CancelIcon, SaveIcon } from "@/icons";
 
 const props = defineProps<{
   locations: { id: string; name: string }[];
@@ -138,14 +138,13 @@ const rackOptions = computed(() => props.racks.map((r) => ({
 
     <n-empty v-if="!configured" :description="t('dashboard.racks_empty')">
       <template #extra>
-        <n-button size="small" type="primary" data-testid="dash-racks-settings" @click="openSettings">{{ t("dashboard.racks_settings") }}</n-button>
+        <n-button size="small" type="primary" data-testid="dash-racks-settings" @click="openSettings"><template #icon><n-icon><SettingsIcon /></n-icon></template>{{ t("dashboard.racks_settings") }}</n-button>
       </template>
     </n-empty>
     <n-empty v-else-if="!wanted.length" :description="t('dashboard.racks_none')" />
     <n-spin v-else :show="loading">
       <div class="dr-row">
         <div v-for="d in diagrams" :key="d.rack_id" class="dr-rack">
-          <a class="dr-name" @click="openRack(d.rack_id)">{{ d.name }}</a>
           <!-- 儀表板空間有限：精簡列高、縮小比例，一排機櫃一眼看得完 -->
           <!-- 整排用同一個縮放比例（fit-to＝最高那台的自然高度），大小才看得出誰高誰矮 -->
           <!-- 點機櫃圖本身也到機櫃頁（使用者 2026-10-08：除了點標題外，點機櫃本身也要可以去）；
@@ -153,7 +152,9 @@ const rackOptions = computed(() => props.racks.map((r) => ({
           <div class="dr-diagram" role="link" tabindex="0" :title="t('dashboard.racks_open', { name: d.name })"
                data-testid="dash-rack-diagram" @click="openRack(d.rack_id)" @keydown.enter="openRack(d.rack_id)">
             <RackDiagram :diagram="d" :show-legend="false" :controls="false" :shared-zoom="0.55 * scale" compact bare
-                         :fit-to="rowMaxPx || null" @measured="onMeasured" />
+                         :fit-to="rowMaxPx || null" @measured="onMeasured">
+              <template #name><a class="dr-name" @click.stop="openRack(d.rack_id)">{{ d.name }}</a></template>
+            </RackDiagram>
           </div>
         </div>
       </div>
@@ -185,20 +186,20 @@ const rackOptions = computed(() => props.racks.map((r) => ({
           <n-select v-model:value="formRacks" :options="rackOptions" multiple filterable clearable
                     data-testid="dash-racks-pick" />
         </n-form-item>
-        <n-form-item :label="t('dashboard.racks_scale')">
+        <n-form-item :label="t('dashboard.racks_scale')" :show-feedback="false">
           <div class="dr-scale">
             <n-slider v-model:value="formScale" :min="SCALE_MIN" :max="SCALE_MAX" :step="0.1"
                       :format-tooltip="(v: number) => `${Math.round(v * 100)}%`" data-testid="dash-racks-scale" />
             <span class="dr-scale-v">{{ Math.round(formScale * 100) }}%</span>
           </div>
         </n-form-item>
-        <div class="dr-hint">{{ t("dashboard.racks_scale_hint") }}</div>
+        <div class="dr-hint" style="margin: 4px 0 16px">{{ t("dashboard.racks_scale_hint") }}</div>
         <div class="dr-hint">{{ t("dashboard.racks_hint", { n: MAX }) }}</div>
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="show = false">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" data-testid="dash-racks-save" @click="save">{{ t("common.save") }}</n-button>
+          <n-button @click="show = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" data-testid="dash-racks-save" @click="save"><template #icon><n-icon><SaveIcon /></n-icon></template>{{ t("common.save") }}</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -210,7 +211,7 @@ const rackOptions = computed(() => props.racks.map((r) => ({
 .dr-sub { font-size: 12.5px; opacity: .65; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 機櫃一整排靠下對齊（落地），名稱一律在同一條線上（使用者：「機櫃名稱位置高度要統一」）：
    每一欄撐滿整排的高度，名稱在最上面、機櫃圖用 margin-top:auto 推到底。超出寬度左右捲 */
-.dr-row { display: flex; flex-wrap: nowrap; gap: 18px; align-items: stretch; overflow-x: auto; padding: 0 2px 8px; }
+.dr-row { display: flex; flex-wrap: nowrap; gap: 18px; align-items: stretch; overflow-x: auto; padding: 4px 14px 8px 4px; }   /* 上面要留給滑過的外框：左右捲動的容器連上緣也會裁 */
 .dr-rack { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; }
 .dr-rack > :last-child { margin-top: auto; }
 .dr-diagram { cursor: pointer; border-radius: 6px; transition: box-shadow .12s ease; }

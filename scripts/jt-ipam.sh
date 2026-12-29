@@ -10,7 +10,7 @@
 #   jt-ipam.sh help | -h | --help
 #
 # Subcommands:
-#   install    — fresh install (Debian/Ubuntu; Proxmox LXC or bare metal)
+#   install    — fresh install (Debian/Ubuntu, or RHEL/Rocky/AlmaLinux 9 and 10; Proxmox LXC or bare metal)
 #   upgrade    — upgrade existing install (git pull -> backup -> migrate -> build -> restart)
 #   uninstall  — stop and remove systemd units/timers + nginx site;
 #                by default keeps DB / config / uploads / jtipam user / source.
@@ -23,6 +23,28 @@ set -euo pipefail
 log()  { echo -e "\033[1;32m[jt-ipam]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[warn]\033[0m $*" >&2; }
 die()  { echo -e "\033[1;31mFATAL:\033[0m $*" >&2; exit 1; }
+
+# -- operating system family: debian (apt) or el (RHEL / Rocky / AlmaLinux, dnf) --
+# The same file decides the guacd build tag for the prebuilt packages and their verification,
+# so all three agree on what this OS is (a mismatch means no guacd for the customer).
+# shellcheck source=guacd/os-tag.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guacd/os-tag.sh"
+OS_FAMILY="$(jt_os_family)"
+
+# Install packages with the OS's package manager. Quiet, non-interactive; the caller decides what a
+# failure means. On RHEL-family systems names differ from Debian's: callers pick the right ones.
+pkg_install() {
+    if [[ "$OS_FAMILY" == el ]]; then
+        dnf install -y -q "$@"
+    else
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+    fi
+}
+
+# The command to show a person who has to install something by hand.
+pkg_hint() {
+    if [[ "$OS_FAMILY" == el ]]; then echo "sudo dnf install -y $*"; else echo "sudo apt-get install -y $*"; fi
+}
 
 # -- where to send an operator when something fails --
 #
@@ -143,9 +165,11 @@ ensure_kerberos_support() {
     local u; u="$(stat -c '%U' "$bd/.venv" 2>/dev/null || echo jtipam)"
     [ -x "$bd/.venv/bin/pip" ] || return 0
     if ! command -v kinit >/dev/null 2>&1 || ! command -v krb5-config >/dev/null 2>&1; then
-        log "Installing Kerberos client tools for WinRM (krb5-user, libkrb5-dev)…"
-        if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq krb5-user libkrb5-dev >/dev/null 2>&1; then
-            warn "could not install krb5-user / libkrb5-dev: Hyper-V can still use NTLM; Kerberos stays unavailable"
+        local krb_pkgs=(krb5-user libkrb5-dev)
+        [[ "$OS_FAMILY" == el ]] && krb_pkgs=(krb5-workstation krb5-devel)
+        log "Installing Kerberos client tools for WinRM (${krb_pkgs[*]})…"
+        if ! pkg_install "${krb_pkgs[@]}" >/dev/null 2>&1; then
+            warn "could not install ${krb_pkgs[*]}: Hyper-V can still use NTLM; Kerberos stays unavailable"
             return 0
         fi
     fi
@@ -174,7 +198,9 @@ ensure_kerberos_support() {
 # Ubuntu 25.10 / 26.04 only have freerdp3-x11 (GitHub issue #39). The engine accepts either and
 # passes the same command-line options (checked against an xrdp target).
 freerdp_client_pkg() {
-    if apt-cache policy freerdp2-x11 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+    if [[ "$OS_FAMILY" == el ]]; then
+        echo freerdp      # not installed on RHEL-family systems (see install_freerdp_apt); for messages only
+    elif apt-cache policy freerdp2-x11 2>/dev/null | grep -q 'Candidate: [0-9]'; then
         echo freerdp2-x11
     else
         echo freerdp3-x11
@@ -210,6 +236,31 @@ NUMA
     log "Installed systemd drop-in for NUMA memory-policy calls ($BACKEND_NUMA_DROPIN)."
 }
 
+# Redis 8 (and Valkey) apply the system locale at start (setlocale for collation) and stop with
+# "Failed to configure LOCALE for invalid locale name" when the host's default LANG names a locale that is not
+# installed -- a customer's Ubuntu 26.04 (2026-12-07): redis-server.service failed every time while a manual
+# start from an SSH session (with a valid LANG) worked. jt-ipam never relies on Redis collation, so pin the
+# service to the C locale, which always exists. A drop-in, so the package's unit stays untouched and upgrades
+# fix existing sites too. Called from BOTH install and upgrade; prints "changed" when it wrote the file.
+ensure_redis_locale_dropin() {
+    local svc="$1" file="/etc/systemd/system/$1.service.d/jt-ipam-locale.conf" want
+    want="$(cat <<'LOC'
+# Installed by jt-ipam.sh: Redis / Valkey stop at start when the host's default locale is not installed
+# ("Failed to configure LOCALE for invalid locale name"). jt-ipam does not use Redis collation.
+[Service]
+Environment=LC_ALL=C
+LOC
+)"
+    if [ -f "$file" ] && [ "$(cat "$file")" = "$want" ]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$file")"
+    printf '%s\n' "$want" > "$file"
+    systemctl daemon-reload 2>/dev/null || true
+    log "Installed systemd drop-in pinning $svc to the C locale ($file)." >&2
+    echo changed
+}
+
 # The backend's systemd unit carries a SystemCallFilter allowlist. Xvfb needs four calls the
 # backend itself never makes, and the filter's default action is to KILL -- so Xvfb dies with
 # SIGSYS, instantly and silently, and the console reports only "could not start a display".
@@ -236,7 +287,16 @@ DROPIN
     log "Installed systemd drop-in for the FreeRDP engine ($FREERDP_DROPIN)."
 }
 
+# Not on RHEL-family systems: the engine needs ffmpeg for screen capture, and RHEL / Rocky / AlmaLinux
+# do not ship it (it lives in RPM Fusion, a third-party repository we do not add to a server).
+# guacd, the default engine, handles RDP there -- including xrdp targets.
+FREERDP_EL_UNAVAILABLE="The FreeRDP console engine is not available on RHEL / Rocky / AlmaLinux (it needs ffmpeg, which these systems do not ship). RDP consoles use guacd, the default engine."
+
 install_freerdp_apt() {
+    if [[ "$OS_FAMILY" == el ]]; then
+        warn "$FREERDP_EL_UNAVAILABLE"
+        return 1
+    fi
     log "Installing FreeRDP engine packages (${FREERDP_APT_PACKAGES[*]})…"
     if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${FREERDP_APT_PACKAGES[@]}"; then
         warn "Could not install FreeRDP engine packages; that engine stays unavailable."
@@ -281,145 +341,12 @@ ensure_freerdp_if_selected() {
     install_freerdp_apt || warn "RDP consoles will fail until these are installed."
 }
 
-# ───────────────────────── guacd（必要元件：RDP／VNC 主控台的預設引擎，SSH 可選）─────────────────────────
-# Distributions no longer ship a usable guacd (Debian removed it; Ubuntu only has 1.3.0 with
-# known remote-code-execution bugs), so jt-ipam provides its own build per OS version:
-# scripts/guacd/ builds them, GitHub releases carry them, scripts/guacd/SHA256SUMS pins them.
-# The builds link against the distribution's own libraries (FreeRDP, libvncclient, cairo...),
-# so security fixes for those still come from apt.
-#
-# guacd is a REQUIRED component (since 2026-09-27, GitHub issue #42): the default RDP / VNC console
-# engine. The old engine, aardwolf, is optional (a fallback) -- it has no wheels for new Pythons
-# and crashes on 3.14. install stops if guacd cannot be installed; upgrade installs it when
-# missing and, if that fails, warns loudly but still finishes (stopping after the code update
-# and before the migrations would leave the site broken) -- doctor then reports it as a problem.
-#
-#   install / upgrade                        install it, or keep it current
-#   --guacd-tarball <file>                   offline hosts / builds that are not published yet:
-#                                            use this file (its .deps must sit next to it)
-GUACD_PREFIX=/opt/jt-ipam-guacd
-GUACD_UNIT=jt-ipam-guacd.service
-GUACD_RELEASE_BASE="https://github.com/jasoncheng7115/jt-ipam/releases/download"
-
-# 要裝哪個 build：以 scripts/guacd/SHA256SUMS 實際列出的為準（這個 OS 最新的 rev），沒有才退回 source.env。
-# source.env 的 GUACD_BUILD_REV 是「下一次要編」的版本：先升上去推到 GitHub 才能觸發 workflow 編出新 release，
-# release 與新的 SHA256SUMS 進來之前不可以去抓還不存在的檔案（那段空窗期客戶安裝會失敗；2026-10-23 為了 Ubuntu 26.10）
-guacd_published_rev() {
-    local ver os_tag arch rev
-    ver="$(grep -oP '^GUACD_VERSION=\K\S+' "$REPO_ROOT/scripts/guacd/source.env")"
-    # shellcheck disable=SC1091
-    os_tag="$(. /etc/os-release && echo "${ID}${VERSION_ID}")"
-    arch="$(dpkg --print-architecture)"
-    rev="$(grep -oP "jt-ipam-guacd-\Q${ver}\E-\K[0-9]+(?=-\Q${os_tag}-${arch}\E\.tar\.gz$)" \
-             "$REPO_ROOT/scripts/guacd/SHA256SUMS" 2>/dev/null | sort -n | tail -1 || true)"
-    [[ -n "$rev" ]] || rev="$(grep -oP '^GUACD_BUILD_REV=\K\S+' "$REPO_ROOT/scripts/guacd/source.env")"
-    echo "$rev"
-}
-
-# jt-ipam-guacd-<version>-<rev>-<os><ver>-<arch>, e.g. ...-ubuntu24.04-amd64
-guacd_package_name() {
-    local ver rev
-    ver="$(grep -oP '^GUACD_VERSION=\K\S+' "$REPO_ROOT/scripts/guacd/source.env")"
-    rev="$(guacd_published_rev)"
-    # shellcheck disable=SC1091
-    local os_tag; os_tag="$(. /etc/os-release && echo "${ID}${VERSION_ID}")"
-    echo "jt-ipam-guacd-${ver}-${rev}-${os_tag}-$(dpkg --print-architecture)"
-}
-
-guacd_installed_version() {
-    grep -oP '^version:\s*\K.*' "$GUACD_PREFIX/share/doc/jt-ipam-guacd/SOURCE" 2>/dev/null | head -1
-}
-
-# install_guacd [tarball]
-install_guacd() {
-    command -v apt-get >/dev/null 2>&1 || { warn "guacd needs apt (Debian / Ubuntu); skipped."; return 1; }
-    local name tmp tarball deps sums want got
-    name="$(guacd_package_name)"
-    tmp="$(mktemp -d)"
-    if [[ -n "${1:-}" ]]; then
-        tarball="$1"
-        deps="${tarball%.tar.gz}.deps"
-        [[ -f "$tarball" && -f "$deps" ]] || { warn "guacd: $tarball or its .deps file is missing."; rm -rf "$tmp"; return 1; }
-    else
-        local tag="guacd-${name#jt-ipam-guacd-}"; tag="${tag%-*-*}"   # guacd-<version>-<rev>
-        log "Downloading guacd for this OS ($name)…"
-        if ! curl -fsSL --retry 2 -o "$tmp/$name.tar.gz" "$GUACD_RELEASE_BASE/$tag/$name.tar.gz" \
-           || ! curl -fsSL --retry 2 -o "$tmp/$name.deps" "$GUACD_RELEASE_BASE/$tag/$name.deps"; then
-            warn "guacd: no prebuilt package for this OS at $GUACD_RELEASE_BASE/$tag/ ($name)."
-            warn "  Offline, or a new OS version not built yet: pass --guacd-tarball <file>."
-            rm -rf "$tmp"; return 1
-        fi
-        tarball="$tmp/$name.tar.gz"; deps="$tmp/$name.deps"
-    fi
-    # Integrity: a published build must match scripts/guacd/SHA256SUMS. A local file that is not
-    # listed (a build that has not been published yet) is allowed, but said out loud.
-    sums="$REPO_ROOT/scripts/guacd/SHA256SUMS"
-    got="$(sha256sum "$tarball" | cut -d' ' -f1)"
-    # `|| true`：還沒有 SHA256SUMS（從未發佈過）時 awk 讀不到檔案，set -e 會讓整支腳本安靜地結束
-    want="$(awk -v f="$(basename "$tarball")" '$2==f {print $1}' "$sums" 2>/dev/null || true)"
-    if [[ -n "$want" && "$want" != "$got" ]]; then
-        warn "guacd: checksum mismatch for $(basename "$tarball") (expected $want, got $got) -- NOT installing."
-        rm -rf "$tmp"; return 1
-    elif [[ -z "$want" ]]; then
-        if [[ -z "${1:-}" ]]; then
-            warn "guacd: $(basename "$tarball") is not listed in scripts/guacd/SHA256SUMS -- NOT installing."
-            rm -rf "$tmp"; return 1
-        fi
-        warn "guacd: $(basename "$tarball") is not a published build (not in SHA256SUMS); installing the local file as given."
-    fi
-    log "Installing guacd runtime packages ($(tr '\n' ' ' < "$deps"))…"
-    # shellcheck disable=SC2046
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $(cat "$deps"); then
-        warn "guacd: could not install its runtime packages."; rm -rf "$tmp"; return 1
-    fi
-    systemctl stop "$GUACD_UNIT" 2>/dev/null || true
-    rm -rf "$GUACD_PREFIX"
-    tar -C / -xzf "$tarball" || { warn "guacd: could not unpack $tarball."; rm -rf "$tmp"; return 1; }
-    rm -rf "$tmp"
-    install -m 0644 "$REPO_ROOT/deploy/systemd/$GUACD_UNIT" "/etc/systemd/system/$GUACD_UNIT"
-    systemctl daemon-reload
-    systemctl enable --now "$GUACD_UNIT" >/dev/null 2>&1 || true
-    local i
-    for i in $(seq 1 20); do
-        # 用連的：精簡映像常常沒有 iproute2（ss），用 ss 看的話在那種機器上永遠等滿 10 秒
-        (exec 3<>/dev/tcp/127.0.0.1/4822) 2>/dev/null && break
-        sleep 0.5
-    done
-    if ! systemctl is-active --quiet "$GUACD_UNIT"; then
-        warn "guacd installed but not running -- journalctl -u jt-ipam-guacd -n 50"
-        return 1
-    fi
-    log "guacd $(guacd_installed_version) running on 127.0.0.1:4822 (default RDP / VNC console engine)."
-    return 0
-}
-
-# On upgrade: install guacd (required) when missing, or keep it on the build for this version.
-ensure_guacd_current() {
-    local tarball="${1:-}"
-    command -v apt-get >/dev/null 2>&1 || return 0
-    local installed=0
-    [[ -x "$GUACD_PREFIX/sbin/guacd" ]] && installed=1
-    [[ "$installed" == "0" ]] && log "Installing guacd (required: the RDP / VNC console engine)…"
-    local name want_ver
-    name="$(guacd_package_name)"
-    want_ver="$(grep -oP '^GUACD_VERSION=\K\S+' "$REPO_ROOT/scripts/guacd/source.env") (build $(guacd_published_rev))"
-    if [[ "$installed" == "1" && -z "$tarball" && "$(guacd_installed_version)" == "$want_ver"* ]]; then
-        # Same build: just make sure the unit is current and running
-        install -m 0644 "$REPO_ROOT/deploy/systemd/$GUACD_UNIT" "/etc/systemd/system/$GUACD_UNIT"
-        systemctl daemon-reload
-        systemctl enable --now "$GUACD_UNIT" >/dev/null 2>&1 || true
-        systemctl restart "$GUACD_UNIT" 2>/dev/null || true
-        return 0
-    fi
-    if ! install_guacd "$tarball"; then
-        warn "================================================================================"
-        warn "guacd (REQUIRED) was not installed/updated -- see above. The upgrade continues so the"
-        warn "site keeps working, but RDP / VNC consoles only work through the optional built-in"
-        warn "engine until guacd is in place. Fix, then re-run: sudo $0 upgrade"
-        warn "  (offline host / OS without a prebuilt package: sudo $0 upgrade --guacd-tarball <file>)"
-        warn "================================================================================"
-    fi
-}
+# ───────────────────────── guacd（必要元件）與 Sunshine gateway（選用）─────────────────────────
+# Shared with relay nodes (agent/jt-ipam-relay-node-installer.sh), which install the same two components.
+# shellcheck source=guacd/install.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guacd/install.sh"
+# shellcheck source=sunshine-gateway/install.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sunshine-gateway/install.sh"
 
 # Node.js only builds the frontend; nothing runs on it once the site is up.
 NODE_REQUIRED_MAJOR=22          # same as frontend/package.json "engines", .nvmrc and CI
@@ -435,6 +362,37 @@ node_major() {
     v="$("${1:-node}" -v 2>/dev/null || true)"
     v="${v#v}"; v="${v%%.*}"
     if [[ "$v" =~ ^[0-9]+$ ]]; then echo "$v"; else echo 0; fi
+}
+
+# How to install Node.js by hand on this OS (shown when the automatic install did not work).
+node_install_hint() {
+    if [[ "$OS_FAMILY" == el ]]; then
+        echo "sudo dnf module enable -y nodejs:${NODE_REQUIRED_MAJOR} (RHEL 9 family only) && sudo dnf install -y nodejs npm"
+    else
+        echo "curl -fsSL https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x | sudo bash - && sudo apt-get install -y nodejs"
+    fi
+}
+
+# RHEL-family systems carry Node.js ${NODE_REQUIRED_MAJOR} themselves: EL9 as the nodejs:22 module stream,
+# EL10 in AppStream. No third-party repository needed. Only if that does not give a new enough node
+# (a mirror without the module, an older minor release) fall back to NodeSource's RPM repository.
+# A node from the default EL9 stream (16) is switched over: reset + enable the stream, then distro-sync.
+install_node_el() {
+    log "Installing Node.js ${NODE_REQUIRED_MAJOR} (distribution packages)…"
+    if dnf -q module list nodejs >/dev/null 2>&1; then
+        dnf module reset -y -q nodejs >/dev/null 2>&1 || true
+        dnf module enable -y -q "nodejs:${NODE_REQUIRED_MAJOR}" || warn "could not enable the nodejs:${NODE_REQUIRED_MAJOR} module stream"
+    fi
+    dnf install -y -q nodejs npm || warn "dnf could not install nodejs / npm (see output above)"
+    dnf distro-sync -y -q nodejs npm >/dev/null 2>&1 || true
+    hash -r
+    if (( $(node_major "$NODE_SYSTEM_BIN") < NODE_REQUIRED_MAJOR )); then
+        warn "the distribution's Node.js is older than ${NODE_REQUIRED_MAJOR}; trying NodeSource…"
+        curl -fsSL "https://rpm.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x" | bash - \
+            || warn "NodeSource setup script returned non-zero (see output above)"
+        dnf install -y nodejs || warn "nodejs ${NODE_REQUIRED_MAJOR} did not install from NodeSource either"
+        hash -r
+    fi
 }
 
 # Ensure Node.js >= $NODE_REQUIRED_MAJOR is available to root for the frontend build.
@@ -490,27 +448,31 @@ ensure_node() {
     fi
 
     if (( $(node_major "$(command -v node 2>/dev/null || true)") < NODE_REQUIRED_MAJOR )); then
-        log "Installing Node.js ${NODE_REQUIRED_MAJOR} (NodeSource)…"
-        # NOTE: errors are NOT silenced here — a failed Node install must be visible, not
-        # swallowed (a silent failure leaves the frontend unbuilt yet the install "looks" OK).
-        curl -fsSL "https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x" | bash - \
-            || warn "NodeSource setup script returned non-zero (see output above)"
-        if ! apt-get install -y nodejs; then
-            if [[ -n "$fallback" ]]; then
-                # No purge-and-retry here: it would remove the very node this upgrade falls back
-                # on, and when the retry failed too (offline, proxy) the site would have none.
-                warn "nodejs ${NODE_REQUIRED_MAJOR} did not install; keeping the existing Node.js $("$fallback" -v) ($fallback)."
-            else
-                # Likely the distro libnode-dev/headers (e.g. Ubuntu 22.04 v12) conflict with the
-                # NodeSource package files → purge the distro node stack and retry once.
-                warn "nodejs install hit a conflict; purging distro node packages and retrying…"
-                apt-get purge -y nodejs npm libnode-dev 2>/dev/null || true
-                apt-get autoremove -y 2>/dev/null || true
-                apt-get install -y nodejs || true
+        if [[ "$OS_FAMILY" == el ]]; then
+            install_node_el
+        else
+            log "Installing Node.js ${NODE_REQUIRED_MAJOR} (NodeSource)…"
+            # NOTE: errors are NOT silenced here — a failed Node install must be visible, not
+            # swallowed (a silent failure leaves the frontend unbuilt yet the install "looks" OK).
+            curl -fsSL "https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x" | bash - \
+                || warn "NodeSource setup script returned non-zero (see output above)"
+            if ! apt-get install -y nodejs; then
+                if [[ -n "$fallback" ]]; then
+                    # No purge-and-retry here: it would remove the very node this upgrade falls back
+                    # on, and when the retry failed too (offline, proxy) the site would have none.
+                    warn "nodejs ${NODE_REQUIRED_MAJOR} did not install; keeping the existing Node.js $("$fallback" -v) ($fallback)."
+                else
+                    # Likely the distro libnode-dev/headers (e.g. Ubuntu 22.04 v12) conflict with the
+                    # NodeSource package files → purge the distro node stack and retry once.
+                    warn "nodejs install hit a conflict; purging distro node packages and retrying…"
+                    apt-get purge -y nodejs npm libnode-dev 2>/dev/null || true
+                    apt-get autoremove -y 2>/dev/null || true
+                    apt-get install -y nodejs || true
+                fi
             fi
         fi
         hash -r
-        # NodeSource puts node in /usr/bin, but an older node earlier on PATH still wins --
+        # NodeSource (or the RHEL-family package) puts node in /usr/bin, but an older node earlier on PATH still wins --
         # typically a /usr/local/bin/node link an earlier run made to a sudo user's nvm node --
         # and the build would quietly go on using it.
         cur_bin="$(command -v node 2>/dev/null || true)"
@@ -542,11 +504,11 @@ ensure_node() {
         warn "Node.js ${NODE_REQUIRED_MAJOR} could not be installed -- see above. The upgrade continues and builds the"
         warn "frontend with the existing Node.js $("$cur_bin" -v) ($cur_bin), which still works for now;"
         warn "a later version will need ${NODE_REQUIRED_MAJOR}. Fix it, then re-run the upgrade:"
-        warn "  curl -fsSL https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x | sudo bash - && sudo apt-get install -y nodejs"
+        warn "  $(node_install_hint)"
         warn "  sudo $0 upgrade"
         warn "================================================================================"
     else
-        die "Node.js install failed or too old (need >= ${NODE_REQUIRED_MAJOR}; got '$([[ -n "$cur_bin" ]] && "$cur_bin" -v 2>/dev/null || echo none)').\n  Install Node ${NODE_REQUIRED_MAJOR} manually, then re-run ${mode}:\n  curl -fsSL https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x | sudo bash - && sudo apt-get install -y nodejs"
+        die "Node.js install failed or too old (need >= ${NODE_REQUIRED_MAJOR}; got '$([[ -n "$cur_bin" ]] && "$cur_bin" -v 2>/dev/null || echo none)').\n  Install Node ${NODE_REQUIRED_MAJOR} manually, then re-run ${mode}:\n  $(node_install_hint)"
     fi
     NODE_READY=1
 }
@@ -637,6 +599,8 @@ build_frontend() {
         die "Frontend build failed (see the output above). If it was killed for lack of memory, add swap and re-run."
     fi
     chown -R "$owner" node_modules dist 2>/dev/null || true
+    # The build recreates dist/, and new files take their parent's SELinux type, not the web-content one
+    selinux_label_dist
 }
 
 # Direct-TLS mode on a privileged port: the service does not run as root, so binding
@@ -679,7 +643,7 @@ ensure_unit_dirs() {
 # headers nginx forwards a plain GET, the backend has no HTTP route at that
 # path, and the browser sees a bare 404 with nothing to suggest the proxy.
 # That is exactly how SFTP shipped broken in 0.5.155.
-WS_PROTOCOLS='ssh|sftp|rdp|vnc|novnc|bmc|rustdesk'
+WS_PROTOCOLS='ssh|sftp|rdp|vnc|novnc|bmc|rustdesk|sunshine'
 WS_LOCATION_LINE="location ~ ^/api/v1/addresses/[0-9a-fA-F-]+/(${WS_PROTOCOLS})/ws\$ {"
 
 # Idempotently stop writing tokens into nginx's access log on an EXISTING site (2026-10-09):
@@ -827,6 +791,82 @@ patch_nginx_readyz_phpipam() {
     return 0
 }
 
+# Hosts booted with ipv6.disable=1 (no /proc/sys/net/ipv6) cannot open any IPv6 socket, so nginx refuses to
+# start on `listen [::]:443` ("Address family not supported by protocol"). Drop those lines there. A host that
+# only turned IPv6 off by sysctl can still bind [::], so it keeps them. (2026-12-07, with the Redis `-::1` fix.)
+nginx_drop_ipv6_listen() {
+    local site="$1"
+    [[ -d "${JT_IPV6_PROC:-/proc/sys/net/ipv6}" ]] && return 0
+    if grep -qE '^[[:space:]]*listen[[:space:]]+\[::\]' "$site" 2>/dev/null; then
+        sed -i -E '/^[[:space:]]*listen[[:space:]]+\[::\]/d' "$site"
+        log "This host has no IPv6: nginx listens on IPv4 only ($site)"
+    fi
+}
+
+# nginx 1.25.1 deprecated `listen ... http2` in favour of a separate `http2 on;`, and prints a warning on every
+# `nginx -t` that reads like a broken config (a customer, 2026-12-23). Older nginx does not know `http2 on;` and
+# refuses to start (Debian 12 has 1.22, Ubuntu 24.04 has 1.24), so the template keeps the old form and this
+# rewrites it only where the installed nginx understands the new one. Idempotent.
+nginx_modern_http2() {
+    local site="$1" ver
+    grep -qE '^[[:space:]]*listen[[:space:]].*[[:space:]]http2([[:space:]]|;)' "$site" 2>/dev/null || return 0
+    ver="$(nginx -v 2>&1 | sed -nE 's#^nginx version: [^/]+/([0-9]+\.[0-9]+\.[0-9]+).*#\1#p')"
+    [[ -n "$ver" ]] || return 0
+    [[ "$(printf '%s\n' 1.25.1 "$ver" | sort -V | head -1)" == 1.25.1 ]] || return 0
+    awk '
+      /^[[:space:]]*listen[[:space:]].*[[:space:]]http2([[:space:]]|;)/ {
+        match($0, /^[[:space:]]*/); indent = substr($0, 1, RLENGTH); sub(/[[:space:]]+http2/, "");
+        print; pending = 1; next;
+      }
+      pending && !/^[[:space:]]*listen[[:space:]]/ { print indent "http2 on;"; pending = 0 }
+      { print }
+    ' "$site" > "${site}.tmp" && cat "${site}.tmp" > "$site"
+    rm -f "${site}.tmp"
+    log "nginx $ver: HTTP/2 is now set with \"http2 on;\" ($site)"
+}
+
+# Upgrade: same rules as the other patch_nginx_* functions (back up, gate on `nginx -t`, restore on failure).
+patch_nginx_http2() {
+    local site=/etc/nginx/sites-available/jt-ipam
+    [[ -f "$site" ]] || return 0
+    command -v nginx >/dev/null 2>&1 || return 0
+    local bak="${site}.pre-http2.bak" before
+    before="$(cat "$site")"
+    nginx_modern_http2 "$site"
+    [[ "$before" == "$(cat "$site")" ]] && return 0
+    printf '%s\n' "$before" > "$bak"
+    if ! apply_nginx_config; then
+        warn "nginx -t failed after the HTTP/2 patch; restoring previous config."
+        cat "$bak" > "$site"
+        apply_nginx_config || true
+    fi
+    return 0
+}
+
+# Why Redis / Valkey did not start. journalctl alone says nothing useful: Debian's redis.conf logs to
+# /var/log/redis/redis-server.log, so the journal only has systemd's "exited, status=1" (a customer, 2026-12-07).
+# Prints: who holds the port, the server's own log, and one foreground start (5 s) that shows the real error.
+redis_diagnose() {
+    local conf="$1" svc="$2" port logfile user
+    port="$(awk '$1=="port"{print $2}' "$conf" 2>/dev/null | tail -1)"; port="${port:-6379}"
+    logfile="$(awk '$1=="logfile"{gsub(/"/,"",$2); print $2}' "$conf" 2>/dev/null | tail -1)"
+    user="$(systemctl show -p User --value "$svc" 2>/dev/null)"; user="${user:-redis}"
+    echo "-- port $port:"
+    ss -ltnpH "sport = :$port" 2>/dev/null | sed 's/^/   /' | head -5
+    ss -ltnH "sport = :$port" 2>/dev/null | grep -q . || echo "   (free)"
+    if [[ -n "$logfile" && -f "$logfile" ]]; then
+        echo "-- $logfile (last lines):"
+        tail -n 12 "$logfile" | sed 's/^/   /'
+    fi
+    echo "-- one foreground start as $user (stopped after 5 s):"
+    local bin; bin="$(command -v redis-server || command -v valkey-server || true)"
+    if [[ -n "$bin" ]]; then
+        timeout 5 sudo -u "$user" "$bin" "$conf" --daemonize no --logfile "" 2>&1 | tail -n 12 | sed 's/^/   /'
+    fi
+    echo "-- journal:"
+    journalctl -u "$svc" -n 5 --no-pager 2>/dev/null | sed 's/^/   /'
+}
+
 apply_nginx_config() {
     if ! nginx -t >/dev/null 2>&1; then
         warn "nginx config test failed; leaving the running config alone. Check: sudo nginx -t"
@@ -843,6 +883,84 @@ apply_nginx_config() {
     fi
     warn "nginx did not start. jt-ipam is unreachable until it does -- check: systemctl status nginx"
     return 1
+}
+
+# RHEL-family nginx has no sites-available / sites-enabled / snippets: it reads /etc/nginx/conf.d/*.conf.
+# Create the Debian layout and include it from conf.d, so the site file sits at the same path on every
+# OS and the upgrade patches (patch_nginx_*), doctor and uninstall work unchanged. No-op on Debian /
+# Ubuntu, whose nginx.conf already includes sites-enabled.
+NGINX_SITES_INCLUDE=/etc/nginx/conf.d/jt-ipam-sites.conf
+ensure_nginx_layout() {
+    install -d -m 0755 /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/snippets
+    grep -qs 'sites-enabled' /etc/nginx/nginx.conf && return 0
+    [[ -f "$NGINX_SITES_INCLUDE" ]] && return 0
+    printf '%s\n' '# jt-ipam: this nginx has no sites-enabled include of its own; the jt-ipam site lives there.' \
+        'include /etc/nginx/sites-enabled/*;' > "$NGINX_SITES_INCLUDE"
+    log "nginx: included /etc/nginx/sites-enabled from $NGINX_SITES_INCLUDE"
+}
+
+# SELinux is enforcing by default on the RHEL family. Off (or absent) elsewhere, and in containers.
+selinux_active() {
+    command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" =~ ^(Enforcing|Permissive)$ ]]
+}
+
+# nginx under SELinux: the default policy refuses three things jt-ipam needs, and each refusal looks
+# like something else -- a 502 Bad Gateway, a 403 Forbidden, nginx failing to start:
+#   - proxying to the backend on 127.0.0.1:8000 (and its WebSockets)  -> httpd_can_network_connect
+#   - reading the built UI under /opt/jt-ipam/frontend/dist            -> httpd_sys_content_t label
+#   - listening on 8088, the plain-HTTP Graylog DSV lookup port        -> add 8088 to http_port_t
+# Narrow on purpose: no permissive domain, no blanket relabel of /opt/jt-ipam. Install and upgrade both
+# call it (idempotent); the label is re-applied after every frontend build (selinux_label_dist).
+selinux_setup_nginx() {
+    selinux_active || return 0
+    command -v semanage >/dev/null 2>&1 || pkg_install policycoreutils-python-utils >/dev/null 2>&1 || true
+    if [[ "$(getsebool httpd_can_network_connect 2>/dev/null)" != *"--> on" ]]; then
+        log "SELinux: allowing nginx to connect to the backend (httpd_can_network_connect)…"
+        setsebool -P httpd_can_network_connect 1 \
+            || warn "SELinux: could not set httpd_can_network_connect; nginx will answer 502 until it is set (setsebool -P httpd_can_network_connect 1)"
+    fi
+    if command -v semanage >/dev/null 2>&1; then
+        if ! semanage fcontext -l -C 2>/dev/null | grep -qF "${REPO_ROOT}/frontend/dist(/.*)?"; then
+            log "SELinux: labelling ${REPO_ROOT}/frontend/dist as web content (httpd_sys_content_t)…"
+            semanage fcontext -a -t httpd_sys_content_t "${REPO_ROOT}/frontend/dist(/.*)?" \
+                || warn "SELinux: could not add the file context for ${REPO_ROOT}/frontend/dist; nginx will answer 403"
+        fi
+        if ! semanage port -l 2>/dev/null | awk '$1 == "http_port_t" && $2 == "tcp"' | grep -qw 8088; then
+            log "SELinux: allowing nginx to listen on 8088 (Graylog DSV lookups over plain HTTP)…"
+            semanage port -a -t http_port_t -p tcp 8088 2>/dev/null || semanage port -m -t http_port_t -p tcp 8088 \
+                || warn "SELinux: could not add port 8088 to http_port_t; nginx will not start until it is (or remove the 8088 server block)"
+        fi
+    else
+        warn "SELinux is on but semanage is missing (dnf install policycoreutils-python-utils); nginx may answer 403 for the UI"
+    fi
+    selinux_label_dist
+}
+
+selinux_label_dist() {
+    selinux_active || return 0
+    [[ -d "$REPO_ROOT/frontend/dist" ]] || return 0
+    restorecon -R "$REPO_ROOT/frontend/dist" >/dev/null 2>&1 \
+        || warn "SELinux: restorecon on ${REPO_ROOT}/frontend/dist failed; nginx may answer 403 for the UI"
+}
+
+# firewalld (on by default on RHEL-family servers) drops incoming HTTPS until it is allowed, and the browser
+# just times out -- nothing in jt-ipam's or nginx's logs. Debian / Ubuntu have no firewall by default.
+# Only the ports users open in a browser; 8088 (plain-HTTP DSV lookups, off by default) stays closed.
+open_firewall() {   # <tls mode> <direct-mode port>
+    command -v firewall-cmd >/dev/null 2>&1 || return 0
+    systemctl is-active --quiet firewalld 2>/dev/null || return 0
+    local args=()
+    if [[ "$1" == nginx ]]; then
+        args=(--add-service=https --add-service=http)     # http only redirects to https
+    else
+        args=(--add-port="$2/tcp")
+    fi
+    log "firewalld: allowing ${args[*]//--add-/}…"
+    if firewall-cmd --quiet --permanent "${args[@]}" && firewall-cmd --quiet --reload; then
+        log "firewalld: allowed (permanent)"
+    else
+        warn "firewalld: could not open the port; allow it yourself: firewall-cmd --permanent ${args[*]} && firewall-cmd --reload"
+    fi
 }
 
 # Idempotently add WebSocket upgrade support (consoles) to an EXISTING nginx
@@ -972,6 +1090,55 @@ patch_nginx_agent_relay() {
     return 0
 }
 
+# Relay nodes (2026-12-26): the RDP / VNC / Sunshine pages may connect to relay nodes, which the fixed
+# Content-Security-Policy of the site forbids. jt-ipam sends these pages itself, with the enabled nodes listed.
+# Same safety rules as patch_nginx_websocket. The marker line is the first "location / {" of the main site.
+patch_nginx_console_pages() {
+    local site=/etc/nginx/sites-available/jt-ipam
+    [[ -f "$site" ]] || return 0
+    command -v nginx >/dev/null 2>&1 || return 0
+    grep -q 'relay-check' "$site" && return 0
+    local bak="${site}.pre-console-pages.bak"
+    log "Adding nginx location for the remote desktop pages…"
+    cp -p "$site" "$bak" 2>/dev/null || true
+    local proto='$scheme'
+    grep -q 'jt_fwd_proto' "$site" && proto='$jt_fwd_proto'
+    awk -v proto="$proto" '
+      !ins && /^[[:space:]]*location \/ \{[[:space:]]*$/ {
+        print "    # jt-ipam-console-pages: these pages may connect to relay nodes, so jt-ipam sends them itself with a";
+        print "    # Content-Security-Policy that lists the enabled nodes. An add_header here replaces the server-level set";
+        print "    # (the backend sends all of those headers). When the backend is down the normal page is served.";
+        print "    location ~ \"^/(rdp|vnc|sunshine|relay-check)/[0-9a-fA-F-]{36}$\" {";
+        print "        proxy_pass http://127.0.0.1:8000;";
+        print "        proxy_http_version 1.1;";
+        print "        proxy_set_header Host               $host;";
+        print "        proxy_set_header X-Real-IP          $remote_addr;";
+        print "        proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;";
+        print "        proxy_set_header X-Forwarded-Proto  " proto ";";
+        print "        proxy_set_header X-Request-ID       $request_id;";
+        print "        proxy_hide_header Server;";
+        print "        proxy_hide_header X-Content-Type-Options;";
+        print "        add_header X-Content-Type-Options \"nosniff\" always;";
+        print "        expires off;";
+        print "        proxy_intercept_errors on;";
+        print "        error_page 404 500 502 503 504 =200 /index.html;";
+        print "    }";
+        print "";
+        ins = 1;
+      }
+      { print }
+    ' "$site" > "${site}.tmp" && mv "${site}.tmp" "$site"
+    if ! grep -q 'relay-check' "$site"; then
+        warn "nginx: could not find where to add the remote desktop pages; relay nodes will not work until it is added (see docs/INSTALL.md)."
+    elif apply_nginx_config; then
+        log "nginx location for the remote desktop pages added + reloaded."
+    else
+        warn "nginx -t failed after adding the remote desktop pages; restoring previous config."
+        cp -p "$bak" "$site" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # -- root guard (used by install/upgrade/uninstall; not by help/usage) --
 require_root() {
     if [[ $EUID -ne 0 ]]; then
@@ -983,11 +1150,11 @@ require_root() {
 # Repo root (parent of scripts/)
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# ── Scheduled reference-data refresh (GeoIP, OUI vendors, Recog fingerprints) ──
+# ── Scheduled reference-data refresh (GeoIP, OUI vendors, Recog fingerprints, device models) ──
 # Installed by BOTH install and upgrade. Until 2026-09-29 only hand-configured hosts had
 # these timers: customer installs never refreshed OUI or GeoIP at all, and the OUI unit
 # on hosts that had one pointed at a script that was never committed.
-REFRESH_UNITS=(jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh)
+REFRESH_UNITS=(jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh jt-ipam-device-library-refresh)
 install_refresh_timers() {
     local u
     for u in "${REFRESH_UNITS[@]}"; do
@@ -1016,6 +1183,46 @@ install_ai_audit_timer() {
     systemctl daemon-reload
     systemctl enable --now jt-ipam-ai-audit.timer >/dev/null 2>&1 \
         || warn "could not enable jt-ipam-ai-audit.timer (scheduled AI review will not run)"
+}
+
+# ── Server certificate swap from the web UI (direct mode; 2026-12-15) ──
+# The backend runs as jtipam in a sandbox: it cannot write the certificate or restart itself.
+# It drops a request into /var/lib/jt-ipam/tls-apply/ and jt-ipam-tls-apply.path starts a small
+# root helper that backs up, swaps, restarts, checks the live certificate and rolls back on
+# failure or when the administrator does not confirm in time. The helper is copied root-owned to
+# /usr/local/libexec and run with the system python3: /opt/jt-ipam is owned by jtipam, and root
+# must never run code jtipam can edit. Installed by BOTH install and upgrade, in every TLS mode
+# (the page only offers the swap in direct mode; switching modes later needs nothing else).
+TLS_APPLY_HELPER=/usr/local/libexec/jt-ipam-tls-apply
+install_tls_apply() {  # <service user> <service group>
+    local user="$1" group="$2"
+    install -d -m 0755 -o root -g root /usr/local/libexec
+    install -m 0755 -o root -g root "$REPO_ROOT/scripts/jt-ipam-tls-apply.py" "$TLS_APPLY_HELPER"
+    install -d -m 0750 -o "$user" -g "$group" /var/lib/jt-ipam/tls-apply
+    install -m 0644 "$REPO_ROOT/deploy/systemd/jt-ipam-tls-apply.service" /etc/systemd/system/jt-ipam-tls-apply.service
+    install -m 0644 "$REPO_ROOT/deploy/systemd/jt-ipam-tls-apply.path" /etc/systemd/system/jt-ipam-tls-apply.path
+    systemctl daemon-reload
+    systemctl enable jt-ipam-tls-apply.service >/dev/null 2>&1 \
+        || warn "could not enable jt-ipam-tls-apply.service (an unconfirmed certificate swap would not be rolled back after a reboot)"
+    systemctl enable --now jt-ipam-tls-apply.path >/dev/null 2>&1 \
+        || warn "could not enable jt-ipam-tls-apply.path (System settings -> Server certificate will not be able to apply)"
+}
+
+# Device model library (rack units, ports, power and weight of 18,000+ products). A copy ships
+# with jt-ipam, so this needs no network; the weekly timer then downloads what changed.
+install_device_library() {  # <backend_dir> <env_file> <user>
+    local backend="$1" env_file="$2" user="$3" out rc=0
+    log "Device model library…"
+    out="$(cd "$backend" && timeout 300 sudo -u "$user" bash -c \
+        "set -a; source '$env_file'; set +a; .venv/bin/python -m app.cli.device_library update --bundled" 2>&1)" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        log "Device model library: ${out//$'\t'/ }"
+    else
+        warn "Device model library was not imported (optional -- models can still be entered by hand):"
+        warn "  $(tail -n 3 <<<"$out")"
+        warn "  Retry: sudo -u $user bash -c 'cd $backend; set -a; source $env_file; set +a; .venv/bin/python -m app.cli.device_library update'"
+    fi
+    return 0
 }
 
 # Recog fingerprint database (optional; the IP probe uses it to tell NAS / firewall /
@@ -1051,6 +1258,25 @@ install_recog_db() {  # <backend_dir> <env_file> <user> [zip]
     return 0
 }
 
+# 安裝本體在 scripts/sunshine-gateway/install.sh（轉送節點也用）；這裡加上「後端真的用得了」的檢查。
+sunshine_gateway_check() {  # <backend_dir> <env_file> <user>
+    ( cd "$1" && timeout 60 sudo -u "$3" bash -c \
+        "set -a; source '$2'; set +a; .venv/bin/python -m app.cli.sunshine_gateway check" 2>&1 )
+}
+
+install_sunshine_gateway() {  # <backend_dir> <env_file> <user> [tarball]
+    local out rc=0
+    install_sunshine_gateway_files "$(dirname "$2")/sunshine-gateway.secret" "$(id -gn "$3")" "${4:-}" || return 0
+    out="$(sunshine_gateway_check "$1" "$2" "$3")" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        log "Sunshine gateway $(cat "$SUNSHINE_PREFIX/VERSION") running on 127.0.0.1:18111 (turn it on under Admin -> System settings)."
+    else
+        warn "Sunshine gateway is installed but not usable (optional): ${out##*$'\n'}"
+        warn "  journalctl -u jt-ipam-sunshine-gateway -n 50 --no-pager"
+    fi
+    return 0
+}
+
 usage() {
     cat <<'USAGE'
 jt-ipam — deployment tool (single entry point)
@@ -1059,12 +1285,14 @@ Usage:
   jt-ipam.sh <command> [options]
 
 Commands:
-  install      fresh install (apt / postgres / redis / venv / alembic / pnpm / systemd / nginx / tls)
+  install      fresh install (apt or dnf / postgres / redis or valkey / venv / alembic / pnpm / systemd / nginx / tls)
+               on Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04, RHEL / Rocky Linux / AlmaLinux 9 and 10
                  --tls-mode {nginx|direct|self-signed}   (default nginx)
                  --public-fqdn <fqdn>                     (default ipam.example.com)
                  --bind-port <port>                       (for direct/self-signed, default 8443)
                  --with-freerdp                           also install the FreeRDP console engine
-                                                          (freerdp2-x11 xvfb xclip, ~150 MB of X libraries).
+                                                          (freerdp2-x11 xvfb xclip, ~150 MB of X libraries;
+                                                          Debian / Ubuntu only).
                                                           Needed only for RDP targets that reject the default
                                                           engine -- xrdp and GNOME Remote Login do.
                  --guacd-tarball <file>                   install guacd (required: the RDP / VNC console engine,
@@ -1073,8 +1301,15 @@ Commands:
                  --recog-zip <file>                       install the Recog fingerprint database (optional, used by
                                                           the IP probe) from this recog-content-<ver>.zip instead of
                                                           downloading it from GitHub -- for offline hosts
+                 --sunshine-tarball <file>                install the Sunshine gateway (optional, browser remote
+                                                          desktop) from this moonlight-web-<arch>-….tar.gz instead
+                                                          of downloading it -- for offline hosts
   doctor       check a running install and print an exact fix for anything wrong
   harden-audit give the audit table to a NOLOGIN role (install and upgrade do this; run it after a restore)
+  sbom         print this install's software bill of materials (CycloneDX 1.5 JSON): the Python packages
+               actually installed and the npm packages bundled into the web UI. The same file can be downloaded
+               from Admin > Version Info. For vulnerability tools such as Dependency-Track.
+                 --output <file>                          write to a file instead of stdout
   upgrade      upgrade existing install (git pull -> backup -> pip -> alembic -> build -> restart)
                  --no-pull                                skip git pull
                  --force                                  discard local changes to tracked files (e.g. an edited
@@ -1083,6 +1318,7 @@ Commands:
                                                           (guacd is required and installed/updated on every upgrade)
                  --recog-zip <file>                       update the Recog fingerprint database from this file
                                                           instead of checking GitHub
+                 --sunshine-tarball <file>                use this file for the Sunshine gateway (optional)
   uninstall    stop and remove systemd units/timers + nginx site (keeps data by default)
                  --purge                                  also dropdb + remove config/uploads/system user
                  --yes                                    skip interactive confirmation when using --purge
@@ -1129,8 +1365,11 @@ security_headers_notice() {
 # Never fatal -- the app detects what is missing at runtime and disables just that tool.
 ensure_runtime_deps() {
     local missing=()
-    command -v ping >/dev/null 2>&1 || missing+=("iputils-ping")
-    command -v tracepath >/dev/null 2>&1 || missing+=("iputils-tracepath")
+    # Package names: Debian / Ubuntu first, RHEL family in the [[ el ]] line (ping and tracepath are both iputils there)
+    local p_ping=iputils-ping p_tracepath=iputils-tracepath p_snmp=snmp
+    [[ "$OS_FAMILY" == el ]] && { p_ping=iputils; p_tracepath=iputils; p_snmp=net-snmp-utils; }
+    command -v ping >/dev/null 2>&1 || missing+=("$p_ping")
+    command -v tracepath >/dev/null 2>&1 || missing+=("$p_tracepath")
     # traceroute: preferred over tracepath for path tracing. tracepath probes with
     # high UDP ports which are commonly filtered late in the path (a trace to
     # 8.8.8.8 went silent after hop 7 and never "reached" it); traceroute -I uses
@@ -1140,17 +1379,19 @@ ensure_runtime_deps() {
     # net-snmp client tools (snmpget / snmpbulkwalk) for the LOCAL scan agent's SNMP collection
     # (Integrations -> SNMP, collector "server"). Remote agents get them from their own installer.
     { command -v snmpbulkwalk >/dev/null 2>&1 && command -v snmpget >/dev/null 2>&1; } \
-        || missing+=("snmp")
+        || missing+=("$p_snmp")
     ensure_report_font
     if [ "${#missing[@]}" -eq 0 ]; then
         log "Runtime dependencies present (ping, tracepath, traceroute, snmp)"
         return 0
     fi
+    # sort -u: on RHEL-family systems ping and tracepath are one package
+    mapfile -t missing < <(printf '%s\n' "${missing[@]}" | sort -u)
     log "Installing runtime dependencies: ${missing[*]}"
-    if apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1; then
+    if pkg_install "${missing[@]}" >/dev/null 2>&1; then
         log "Installed ${missing[*]}"
     else
-        warn "could not install ${missing[*]} — the connectivity diagnostics in Tools will show those tools as unavailable (and without 'snmp' the local scan agent cannot do SNMP collection)"
+        warn "could not install ${missing[*]} — the connectivity diagnostics in Tools will show those tools as unavailable (and without '$p_snmp' the local scan agent cannot do SNMP collection)"
     fi
 }
 
@@ -1162,6 +1403,18 @@ ensure_runtime_deps() {
 ensure_report_font() {
     if find /usr/share/fonts /usr/local/share/fonts -name 'NotoSansCJK*' -print -quit 2>/dev/null | grep -q .; then
         log "CJK font for PDF reports present (Noto Sans CJK)"
+        return 0
+    fi
+    if [[ "$OS_FAMILY" == el ]]; then
+        # The same Noto Sans CJK .ttc files from AppStream; EL9 calls the package -ttc-fonts, EL10 renamed it
+        local font_pkg=google-noto-sans-cjk-fonts
+        dnf -q list google-noto-sans-cjk-ttc-fonts >/dev/null 2>&1 && font_pkg=google-noto-sans-cjk-ttc-fonts
+        log "Installing the CJK font for PDF reports ($font_pkg, ~60 MB download)…"
+        if dnf install -y -q "$font_pkg" >/dev/null 2>&1; then
+            log "Installed $font_pkg"
+        else
+            warn "could not install $font_pkg — PDF reports will fall back to another CJK font if one is installed, otherwise PDF export reports that a font is missing (DOCX/ODT still work). Install later with: sudo dnf install $font_pkg"
+        fi
         return 0
     fi
     log "Installing the CJK font for PDF reports (fonts-noto-cjk, ~60 MB download)…"
@@ -1333,6 +1586,29 @@ unharden_audit_table() {
     audit_table_sql audit-unharden.sql || warn "Could not hand the audit table back for migrations; a migration that changes it may fail."
 }
 
+# Software bill of materials of what is installed here (backend/app/services/sbom.py). Read-only, no root needed.
+# JT_IPAM_PYTHON is a test hook (CI has no .venv).
+cmd_sbom() {
+    local out=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --output) out="${2:-}"; shift 2 || { echo "[error] --output needs a file" >&2; exit 2; } ;;
+            *) echo "[error] Unknown option for sbom: $1" >&2; exit 2 ;;
+        esac
+    done
+    local py="${JT_IPAM_PYTHON:-$REPO_ROOT/backend/.venv/bin/python}"
+    if ! command -v "$py" >/dev/null 2>&1 && [[ ! -x "$py" ]]; then
+        echo "[error] $py not found: is jt-ipam installed in $REPO_ROOT?" >&2
+        exit 1
+    fi
+    if [[ -n "$out" ]]; then
+        ( cd "$REPO_ROOT/backend" && "$py" -m app.services.sbom "$REPO_ROOT/frontend" ) > "$out"
+        echo "SBOM written to $out" >&2
+    else
+        ( cd "$REPO_ROOT/backend" && "$py" -m app.services.sbom "$REPO_ROOT/frontend" )
+    fi
+}
+
 cmd_harden_audit() {
     require_root
     local ENV_FILE="${ENV_FILE:-/etc/jt-ipam/backend.env}"
@@ -1340,56 +1616,68 @@ cmd_harden_audit() {
 }
 
 
-cmd_install() {
-    # -- default parameters --
-    local TLS_MODE="nginx"
-    local PUBLIC_FQDN="ipam.example.com"
-    local BIND_PORT_DIRECT=8443
-    local WITH_FREERDP=0
-    local GUACD_TARBALL=""      # guacd 是必要元件，一定會裝（GitHub issue #42）
-    local RECOG_ZIP=""          # Recog 指紋庫（選用）：離線主機用手上的發佈檔
+# This host may ALREADY run PostgreSQL for something else (a customer hit this with
+# SonarQube's cluster). We connect to 127.0.0.1:5432, i.e. THAT cluster — so pgvector
+# has to be installed for ITS major version. Installing postgresql-16-pgvector next to
+# a running 18 cluster leaves `CREATE EXTENSION vector` failing with
+# 'extension "vector" is not available', which is impossible to read as a version mismatch.
+_running_pg_major() {
+    command -v psql >/dev/null 2>&1 || return 1
+    id -u postgres >/dev/null 2>&1 || return 1
+    local n
+    n="$(sudo -u postgres psql -tAc 'SHOW server_version_num' 2>/dev/null | tr -dc '0-9')"
+    [[ -n "$n" ]] || return 1
+    echo $(( n / 10000 ))
+}
 
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --tls-mode) TLS_MODE="$2"; shift 2 ;;
-            --recog-zip) RECOG_ZIP="$(readlink -f "$2")"; shift 2 ;;
-            --with-freerdp) WITH_FREERDP=1; shift ;;
-            --with-guacd) shift ;;                     # 舊參數，保留相容（guacd 一定會裝）
-            --guacd-tarball) GUACD_TARBALL="$(readlink -f "$2")"; shift 2 ;;
-            --public-fqdn) PUBLIC_FQDN="$2"; shift 2 ;;
-            --bind-port) BIND_PORT_DIRECT="$2"; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
-            *) echo "Unknown arg: $1" >&2; exit 2 ;;
-        esac
+# PostgreSQL is really accepting connections on 5432 (local socket). A customer re-running install on
+# Ubuntu 26.04 (2026-12-04) got `systemctl enable --now postgresql` to succeed and the very next psql fail with
+# "/var/run/postgresql/.s.PGSQL.5432: No such file or directory": on Debian / Ubuntu postgresql.service is an
+# empty umbrella (ExecStart=/bin/true), so its success says nothing about any cluster. This handles:
+#   - no cluster for this version (the package's own pg_createcluster did not run or failed) -> create it with
+#     C.UTF-8, which every Debian / Ubuntu has (the SSH session's LANG may not exist on the server);
+#   - the cluster is stopped -> start postgresql@<ver>-main explicitly;
+#   - the cluster got another port because some other cluster holds 5432 -> say which one, instead of
+#     letting psql report a missing socket;
+#   - still not ready after 60 s -> stop with the cluster list and the cluster's log.
+ensure_pg_ready() {
+    local ver="$1" port=5432 i
+    if [[ "$OS_FAMILY" != el ]] && command -v pg_lsclusters >/dev/null 2>&1; then
+        local clusters line
+        clusters="$(pg_lsclusters -h 2>/dev/null || true)"
+        line="$(awk -v v="$ver" '$1==v && $2=="main"' <<<"$clusters")"
+        if [[ -z "$line" ]]; then
+            warn "PostgreSQL $ver has no cluster (the package did not create one); creating $ver/main"
+            pg_createcluster --locale=C.UTF-8 "$ver" main \
+                || die "pg_createcluster $ver main failed (see the error above)."
+            clusters="$(pg_lsclusters -h 2>/dev/null || true)"
+            line="$(awk -v v="$ver" '$1==v && $2=="main"' <<<"$clusters")"
+        fi
+        port="$(awk '{print $3}' <<<"$line")"
+        if [[ -n "$port" && "$port" != 5432 ]]; then
+            local holder
+            holder="$(awk -v v="$ver" '$3==5432 && !($1==v && $2=="main") {print $1"/"$2" ("$4")"}' <<<"$clusters" | head -1)"
+            die "PostgreSQL $ver/main was given port $port because ${holder:-another cluster} holds 5432; jt-ipam connects to 5432.\n$(pg_lsclusters 2>/dev/null)\n  If that cluster is unused: pg_dropcluster --stop <ver> main, then set port = 5432 in /etc/postgresql/$ver/main/postgresql.conf and re-run install."
+        fi
+        if [[ "$(awk '{print $4}' <<<"$line")" != online ]]; then
+            systemctl start "postgresql@${ver}-main" || true
+        fi
+    fi
+    for ((i = 0; i < 60; i++)); do
+        pg_isready -q -p 5432 && return 0
+        sleep 1
     done
+    die "PostgreSQL is not accepting connections on port 5432 after 60 s.\n$(pg_lsclusters 2>/dev/null)\n$(journalctl -u "postgresql@${ver}-main" -n 30 --no-pager 2>/dev/null)\n$(tail -n 20 "/var/log/postgresql/postgresql-${ver}-main.log" 2>/dev/null)"
+}
 
-    case "$TLS_MODE" in
-        nginx|direct|self-signed) ;;
-        *) echo "[error] --tls-mode must be one of: nginx | direct | self-signed (got: $TLS_MODE)" >&2; exit 2 ;;
-    esac
-
-    # -- required checks --
-    require_root
-
+# Install step 1 on Debian / Ubuntu: base tools, Python, PostgreSQL + pgvector, Redis, build tools.
+# Sets cmd_install's PYTHON_BIN and PG_VER (bash locals are visible to the functions a function calls).
+install_packages_debian() {
     if ! command -v lsb_release >/dev/null 2>&1; then
         apt-get update -qq
         apt-get install -y -qq lsb-release
     fi
 
-    local DISTRO
-    DISTRO=$(lsb_release -si)
-    if [[ "$DISTRO" != "Debian" && "$DISTRO" != "Ubuntu" ]]; then
-        echo "[warn] this script targets Debian/Ubuntu; install manually on other distros" >&2
-    fi
-
-    local ETC_DIR="/etc/jt-ipam"
-    local TLS_DIR="$ETC_DIR/tls"
-    local BACKEND_DIR="${REPO_ROOT}/backend"
-    local FRONTEND_DIR="${REPO_ROOT}/frontend"
-    local JTIPAM_USER="jtipam"
-    local JTIPAM_GROUP="jtipam"
-
-    # -- 1. apt packages --
     log "Installing apt packages…"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
@@ -1421,7 +1709,6 @@ cmd_install() {
     # Detect available Python (newest to oldest, needs >= 3.11).
     # madison only reports what is genuinely installable (apt-cache show also matches
     # Provides, which is not reliable here).
-    local PYTHON_BIN=""
     local PYTHON_PKGS=()
     local ver
     for ver in python3.14 python3.13 python3.12 python3.11; do
@@ -1475,19 +1762,7 @@ cmd_install() {
     # server+pgvector pair in the default repos first (16 -> 17 -> 18; the app supports
     # all three), and only add PGDG and look again if none is found (PGDG/trixie
     # provides 17 with pgvector).
-    # This host may ALREADY run PostgreSQL for something else (a customer hit this with
-    # SonarQube's cluster). We connect to 127.0.0.1:5432, i.e. THAT cluster — so pgvector
-    # has to be installed for ITS major version. Installing postgresql-16-pgvector next to
-    # a running 18 cluster leaves `CREATE EXTENSION vector` failing with
-    # 'extension "vector" is not available', which is impossible to read as a version mismatch.
-    _running_pg_major() {
-        command -v psql >/dev/null 2>&1 || return 1
-        id -u postgres >/dev/null 2>&1 || return 1
-        local n
-        n="$(sudo -u postgres psql -tAc 'SHOW server_version_num' 2>/dev/null | tr -dc '0-9')"
-        [[ -n "$n" ]] || return 1
-        echo $(( n / 10000 ))
-    }
+    # (_running_pg_major: see its definition above install_packages_debian)
 
     _pick_pg() {   # echo the first major where server AND pgvector are both installable
         local v     # (via _pkg_installable, which avoids the grep -q SIGPIPE trap above)
@@ -1510,7 +1785,6 @@ cmd_install() {
         done
         return 1
     }
-    local PG_VER
     PG_VER="$(_pick_pg || true)"
     if [[ -z "$PG_VER" ]]; then
         # No pair in the default repos: refresh the index and try once more. This covers
@@ -1554,7 +1828,142 @@ cmd_install() {
     fi
 
     apt-get install -y "${PKGS[@]}"
+}
 
+# Install step 1 on the RHEL family (RHEL / Rocky Linux / AlmaLinux 9 and 10): everything comes from the
+# distribution's own BaseOS / AppStream, plus EPEL for guacd (ensure_epel). What differs from Debian:
+#   - Python: EL9 has python3.12 next to its 3.9; on EL10 the system python3 is 3.12.
+#   - PostgreSQL: EL9 carries 16 as a module stream (the default stream is 13), EL10 ships 16; both
+#     have pgvector built for it in AppStream. The cluster has to be initialised (postgresql-setup), and
+#     its pg_hba.conf uses `ident` for 127.0.0.1, which the password login of the backend cannot pass:
+#     cmd_install switches those two lines to scram-sha-256 (what Debian has out of the box).
+#   - Redis: EL10 replaced it with Valkey (protocol compatible); EL9 has both, Valkey is the newer one.
+#     The backend unit's dependency is rewritten to valkey.service at install time.
+# Sets cmd_install's PYTHON_BIN, PG_VER, REDIS_SVC and REDIS_CONF.
+install_packages_el() {
+    local major; major="$(_jt_os_field VERSION_ID)"; major="${major%%.*}"
+    [[ "$(jt_os_arch)" == amd64 ]] || die "jt-ipam supports RHEL-family systems on x86_64 only (this is $(uname -m))."
+    log "Installing packages with dnf ($(_jt_os_field PRETTY_NAME))…"
+    # Minimal images (containers, "Minimal Install") lack sudo (every PostgreSQL step uses sudo -u postgres),
+    # tar and git (upgrades pull the source with git). Only what is missing: EL9 images carry curl-minimal,
+    # which conflicts with the full curl package, so asking for "curl" fails the whole transaction.
+    local base=() pair
+    for pair in curl:curl gpg:gnupg2 sudo:sudo openssl:openssl tar:tar git:git find:findutils ps:procps-ng; do
+        command -v "${pair%%:*}" >/dev/null 2>&1 || base+=("${pair#*:}")
+    done
+    rpm -q ca-certificates >/dev/null 2>&1 || base+=(ca-certificates)
+    (( ${#base[@]} == 0 )) || dnf install -y -q "${base[@]}"
+
+    ensure_runtime_deps
+    ensure_icmp_capability
+
+    local py_pkgs
+    if [[ "$major" == 9 ]]; then
+        PYTHON_BIN=python3.12; py_pkgs=(python3.12 python3.12-devel)
+    else
+        PYTHON_BIN=python3; py_pkgs=(python3 python3-devel)
+    fi
+
+    local pg_pkgs=(postgresql-server postgresql-contrib pgvector) running
+    running="$(_running_pg_major || true)"
+    if [[ -n "$running" ]]; then
+        (( running >= 16 )) || die "This host already runs PostgreSQL $running on 127.0.0.1:5432, but jt-ipam needs >= 16.\n  Upgrade that cluster, or point jt-ipam at another one (POSTGRES_HOST / POSTGRES_PORT in /etc/jt-ipam/backend.env) and re-run install."
+        # A cluster is already running: add pgvector only (it has to match that cluster's version; checked
+        # when the extension is created below)
+        log "PostgreSQL $running is already running here; only adding pgvector for it."
+        pg_pkgs=(pgvector)
+        PG_VER="$running"
+    elif [[ "$major" == 9 ]]; then
+        dnf module reset -y -q postgresql >/dev/null 2>&1 || true
+        dnf module enable -y -q postgresql:16 || die "could not enable the postgresql:16 module stream (dnf module enable postgresql:16)"
+    fi
+
+    # Valkey where the distribution has it (EL10 has nothing else; EL9 since 9.6), otherwise Redis
+    local kv_pkg=valkey
+    if dnf -q list valkey >/dev/null 2>&1; then
+        REDIS_SVC=valkey; REDIS_CONF=/etc/valkey/valkey.conf
+    else
+        kv_pkg=redis; REDIS_SVC=redis; REDIS_CONF=/etc/redis/redis.conf
+    fi
+
+    local pkgs=(
+        "${pg_pkgs[@]}" "$kv_pkg" "${py_pkgs[@]}"
+        gcc gcc-c++ make pkgconf-pkg-config libpq-devel
+        ipmitool freeipmi
+    )
+    [[ "$TLS_MODE" == "nginx" ]] && pkgs+=(nginx)
+    # semanage / restorecon for the SELinux labels nginx needs (selinux_setup_nginx)
+    selinux_active && pkgs+=(policycoreutils-python-utils)
+    dnf install -y "${pkgs[@]}"
+
+    if [[ -z "$running" ]]; then
+        PG_VER="$(rpm -q --qf '%{VERSION}' postgresql-server 2>/dev/null | cut -d. -f1)"
+        # Unlike Debian, the package does not create a cluster
+        if [[ ! -s /var/lib/pgsql/data/PG_VERSION ]]; then
+            log "Initialising the PostgreSQL $PG_VER cluster…"
+            postgresql-setup --initdb
+        fi
+    fi
+    log "Using PostgreSQL $PG_VER (with pgvector), $REDIS_SVC, $PYTHON_BIN"
+
+    "$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+        || die "need Python >= 3.11 for the backend; $PYTHON_BIN is $("$PYTHON_BIN" -V 2>&1)"
+}
+
+cmd_install() {
+    # -- default parameters --
+    local TLS_MODE="nginx"
+    local PUBLIC_FQDN="ipam.example.com"
+    local BIND_PORT_DIRECT=8443
+    local WITH_FREERDP=0
+    local GUACD_TARBALL=""      # guacd 是必要元件，一定會裝（GitHub issue #42）
+    local RECOG_ZIP=""          # Recog 指紋庫（選用）：離線主機用手上的發佈檔
+    local SUNSHINE_TARBALL=""   # Sunshine Gateway（選用）：同上
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --tls-mode) TLS_MODE="$2"; shift 2 ;;
+            --recog-zip) RECOG_ZIP="$(readlink -f "$2")"; shift 2 ;;
+            --sunshine-tarball) SUNSHINE_TARBALL="$(readlink -f "$2")"; shift 2 ;;
+            --with-freerdp) WITH_FREERDP=1; shift ;;
+            --with-guacd) shift ;;                     # 舊參數，保留相容（guacd 一定會裝）
+            --guacd-tarball) GUACD_TARBALL="$(readlink -f "$2")"; shift 2 ;;
+            --public-fqdn) PUBLIC_FQDN="$2"; shift 2 ;;
+            --bind-port) BIND_PORT_DIRECT="$2"; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            *) echo "Unknown arg: $1" >&2; exit 2 ;;
+        esac
+    done
+
+    case "$TLS_MODE" in
+        nginx|direct|self-signed) ;;
+        *) echo "[error] --tls-mode must be one of: nginx | direct | self-signed (got: $TLS_MODE)" >&2; exit 2 ;;
+    esac
+
+    # -- required checks --
+    require_root
+
+    case "$OS_FAMILY" in
+        debian|el) ;;
+        *) die "This OS ($(_jt_os_field PRETTY_NAME)) is not supported. jt-ipam installs on Debian 12 / 13, Ubuntu 22.04 / 24.04 / 26.04
+  and RHEL / Rocky Linux / AlmaLinux 9 and 10 (x86_64). See docs/INSTALL.md#supported-distributions" ;;
+    esac
+
+    local ETC_DIR="/etc/jt-ipam"
+    local TLS_DIR="$ETC_DIR/tls"
+    local BACKEND_DIR="${REPO_ROOT}/backend"
+    local FRONTEND_DIR="${REPO_ROOT}/frontend"
+    local JTIPAM_USER="jtipam"
+    local JTIPAM_GROUP="jtipam"
+
+    # -- 1. packages: apt on Debian / Ubuntu, dnf on the RHEL family --
+    local PYTHON_BIN="" PG_VER=""
+    local REDIS_SVC=redis-server REDIS_CONF=/etc/redis/redis.conf     # Debian / Ubuntu; the RHEL family uses valkey
+    if [[ "$OS_FAMILY" == el ]]; then
+        install_packages_el
+    else
+        install_packages_debian
+    fi
 
     # -- 2. system user --
     if ! id -u "$JTIPAM_USER" >/dev/null 2>&1; then
@@ -1580,6 +1989,7 @@ cmd_install() {
     # -- 3. PostgreSQL --
     log "Configuring PostgreSQL…"
     systemctl enable --now postgresql
+    ensure_pg_ready "$PG_VER"
 
     # Enable SCRAM-SHA-256
     local PG_HBA PG_CONF
@@ -1587,6 +1997,13 @@ cmd_install() {
     PG_CONF="$(sudo -u postgres psql -tAc 'SHOW config_file;')"
     if ! grep -q "^password_encryption" "$PG_CONF"; then
         echo "password_encryption = scram-sha-256" >> "$PG_CONF"
+    fi
+    # RHEL family: a new cluster trusts `ident` on 127.0.0.1 / ::1, which the backend's password login cannot
+    # pass ("Ident authentication failed"). Switch just those two lines to scram-sha-256, as Debian has them.
+    if [[ "$OS_FAMILY" == el ]] && grep -qE '^host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+ident' "$PG_HBA"; then
+        log "PostgreSQL: password (scram-sha-256) instead of ident for local TCP connections ($PG_HBA)"
+        cp -p "$PG_HBA" "${PG_HBA}.pre-jt-ipam"
+        sed -i -E 's/^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1\/32|::1\/128)[[:space:]]+)ident/\1scram-sha-256/' "$PG_HBA"
     fi
 
     # Create role + DB (if they don't exist)
@@ -1632,19 +2049,26 @@ SQL
         echo -n "$REDIS_PASSWORD" > "$ETC_DIR/.redis-password"
     fi
 
-    # Set requirepass + bind 127.0.0.1
+    # Set requirepass + bind 127.0.0.1 ($REDIS_CONF / $REDIS_SVC: Redis on Debian / Ubuntu, Valkey on the RHEL family)
+    # "-::1": skip ::1 when the host has no IPv6. A plain "::1" makes Redis refuse to start on such a host
+    # (a customer's Ubuntu 26.04, 2026-12-07: "Could not create server TCP listening socket ::1 ... aborting").
+    # Redis understands the "-" prefix since 6.0.9 (checked: 6.2 on EL9, 7.x, 8.0 on Ubuntu 26.04) and Valkey too.
+    local bind_line="bind 127.0.0.1 -::1"
     sed -i \
         -e "s/^# *requirepass .*/requirepass ${REDIS_PASSWORD}/" \
         -e "s/^requirepass .*/requirepass ${REDIS_PASSWORD}/" \
-        -e "s/^bind .*/bind 127.0.0.1 ::1/" \
-        /etc/redis/redis.conf
+        -e "s/^bind .*/${bind_line}/" \
+        "$REDIS_CONF"
 
-    if ! grep -q "^requirepass" /etc/redis/redis.conf; then
-        echo "requirepass ${REDIS_PASSWORD}" >> /etc/redis/redis.conf
+    if ! grep -q "^requirepass" "$REDIS_CONF"; then
+        echo "requirepass ${REDIS_PASSWORD}" >> "$REDIS_CONF"
     fi
 
-    systemctl enable --now redis-server
-    systemctl restart redis-server
+    ensure_redis_locale_dropin "$REDIS_SVC" >/dev/null     # its log line goes to stderr
+    systemctl enable "$REDIS_SVC"
+    if ! systemctl restart "$REDIS_SVC"; then
+        die "$REDIS_SVC did not start.\n$(redis_diagnose "$REDIS_CONF" "$REDIS_SVC")\n  Config: $REDIS_CONF (jt-ipam sets requirepass and '${bind_line}'; the rest is the package default)."
+    fi
 
     # -- 5. backend venv --
     log "Setting up backend venv…"
@@ -1658,7 +2082,7 @@ SQL
     ensure_kerberos_support
     if [[ "$WITH_FREERDP" == "1" ]]; then
         install_freerdp_apt || true
-    else
+    elif [[ "$OS_FAMILY" != el ]]; then
         log "FreeRDP console engine not installed (use --with-freerdp, or install later:"
         log "  sudo apt-get install -y ${FREERDP_APT_PACKAGES[*]} )"
     fi
@@ -1817,6 +2241,11 @@ EOF
     log "Installing systemd units…"
     install -m 0644 "$REPO_ROOT/deploy/systemd/jt-ipam-backend.service" \
         /etc/systemd/system/jt-ipam-backend.service
+    # The unit requires redis-server.service; on the RHEL family the service is valkey (or redis).
+    # Upgrades never reinstall this unit, so rewriting it here once is enough.
+    if [[ "$REDIS_SVC" != redis-server ]]; then
+        sed -i "s/redis-server\.service/${REDIS_SVC}.service/g" /etc/systemd/system/jt-ipam-backend.service
+    fi
     ensure_backend_syscall_dropin
     install -m 0644 "$REPO_ROOT/deploy/systemd/jt-ipam-sync.service" \
         /etc/systemd/system/jt-ipam-sync.service
@@ -1835,16 +2264,21 @@ EOF
     systemctl enable --now jt-ipam-sync.timer
     # Scheduled AI review (does nothing until it is turned on under Admin → LLM / AI)
     install_ai_audit_timer
+    # Server certificate swap from System settings (direct mode), with automatic rollback
+    install_tls_apply "$JTIPAM_USER" "$JTIPAM_GROUP"
     # Daily backup at 03:30; keep 14 days under /var/backups/jt-ipam/
     systemctl enable --now jt-ipam-backup.timer
     # GeoIP / OUI / Recog refresh timers, then the Recog database itself (optional)
     install_refresh_timers
     install_recog_db "$BACKEND_DIR" "$ENV_FILE" "$JTIPAM_USER" "$RECOG_ZIP"
+    install_device_library "$BACKEND_DIR" "$ENV_FILE" "$JTIPAM_USER"
+    # Sunshine gateway (optional; off until an administrator turns it on in the web UI)
+    install_sunshine_gateway "$BACKEND_DIR" "$ENV_FILE" "$JTIPAM_USER" "$SUNSHINE_TARBALL"
 
     # -- 11. nginx site (nginx mode only) --
     if [[ "$TLS_MODE" == "nginx" ]]; then
         log "Installing nginx site (mode: nginx terminates TLS)…"
-        install -d -m 0755 /etc/nginx/snippets
+        ensure_nginx_layout
         install -m 0644 "$REPO_ROOT/deploy/nginx/jt-ipam-proxy.conf" \
             /etc/nginx/snippets/jt-ipam-proxy.conf
 
@@ -1853,6 +2287,8 @@ EOF
             "$REPO_ROOT/deploy/nginx/jt-ipam.conf" \
             > /etc/nginx/sites-available/jt-ipam
         chmod 0644 /etc/nginx/sites-available/jt-ipam
+        nginx_drop_ipv6_listen /etc/nginx/sites-available/jt-ipam
+        nginx_modern_http2 /etc/nginx/sites-available/jt-ipam
         ln -sf /etc/nginx/sites-available/jt-ipam /etc/nginx/sites-enabled/jt-ipam
 
         # Remove apt's default site (its "Welcome to nginx" page gets picked up on IP access);
@@ -1861,6 +2297,8 @@ EOF
             rm -f /etc/nginx/sites-enabled/default
             log "Removed default nginx site (Welcome to nginx page)"
         fi
+
+        selinux_setup_nginx
 
         # Uses /etc/jt-ipam/tls/server.{crt,key} by default (#9 already generated a self-signed bootstrap cert).
         # To swap in a real cert: cp your cert + key to the paths above, then sudo systemctl reload nginx
@@ -1874,6 +2312,8 @@ EOF
     else
         log "Skipping nginx (mode: ${TLS_MODE} — uvicorn terminates TLS directly)"
     fi
+
+    open_firewall "$TLS_MODE" "$BIND_PORT_DIRECT"
 
     # Direct TLS on a privileged port needs an extra capability (see the function)
     if [[ "$TLS_MODE" != "nginx" ]]; then
@@ -2102,6 +2542,20 @@ cmd_doctor() {
             _bad "nginx WebSocket location is missing or out of date" \
                  "sudo $0 upgrade   (rewrites it; consoles cannot connect without it)"
         fi
+        if selinux_active; then
+            if [[ "$(getsebool httpd_can_network_connect 2>/dev/null)" == *"--> on" ]]; then
+                _ok "SELinux lets nginx reach the backend (httpd_can_network_connect)"
+            else
+                _bad "SELinux blocks nginx from reaching the backend (httpd_can_network_connect is off): every page is a 502" \
+                     "sudo setsebool -P httpd_can_network_connect 1   (or: sudo $0 upgrade)"
+            fi
+            if [[ -d "$ROOT/frontend/dist" ]] && ls -Zd "$ROOT/frontend/dist" 2>/dev/null | grep -q httpd_sys_content_t; then
+                _ok "SELinux label on the UI files (httpd_sys_content_t)"
+            else
+                _bad "the UI files are not labelled for nginx under SELinux: the UI answers 403" \
+                     "sudo $0 upgrade   (labels $ROOT/frontend/dist)"
+            fi
+        fi
     else
         # direct mode: uvicorn must serve the SPA itself (no nginx to do it).
         # /healthz alone is not end-to-end -- a customer had every check green
@@ -2148,8 +2602,10 @@ cmd_doctor() {
                     "SELECT 1 FROM pg_extension WHERE extname='vector'" 2>/dev/null | grep -q 1; then
                 _ok "pgvector extension present"
             else
+                local pgv_pkg="postgresql-${pgmaj}-pgvector"
+                [[ "$OS_FAMILY" == el ]] && pgv_pkg=pgvector
                 _bad "pgvector is not enabled in database '$dbname'" \
-                     "sudo apt install -y postgresql-${pgmaj}-pgvector && sudo -u postgres psql -d $dbname -c 'CREATE EXTENSION IF NOT EXISTS vector;'"
+                     "$(pkg_hint "$pgv_pkg") && sudo -u postgres psql -d $dbname -c 'CREATE EXTENSION IF NOT EXISTS vector;'"
             fi
             local aowner
             aowner="$(sudo -u postgres psql -d "$dbname" -tAc "SELECT tableowner FROM pg_tables WHERE tablename='audit_logs'" 2>/dev/null | tr -d ' ')"
@@ -2160,7 +2616,14 @@ cmd_doctor() {
                       "sudo bash $ROOT/scripts/jt-ipam.sh harden-audit"
             fi
         else
-            _bad "cannot reach PostgreSQL as the postgres user" "systemctl status postgresql"
+            # Not "systemctl status postgresql": on Debian / Ubuntu that umbrella unit shows active even with no
+            # cluster running (2026-12-04). The clusters and their own units say what is wrong.
+            if [[ "$OS_FAMILY" == el ]]; then
+                _bad "cannot reach PostgreSQL as the postgres user" "systemctl status postgresql; journalctl -u postgresql -n 50"
+            else
+                _bad "cannot reach PostgreSQL as the postgres user" \
+                     "pg_lsclusters; systemctl status 'postgresql@*'; journalctl -u 'postgresql@*' -n 50 (re-running install creates / starts the cluster)"
+            fi
         fi
     else
         _warn "psql not available; skipped database checks"
@@ -2203,7 +2666,7 @@ cmd_doctor() {
         _ok "Node.js $("$nbin" -v) for building the frontend"
     elif (( nmaj > 0 )); then
         _warn "Node.js $("$nbin" -v) is older than ${NODE_REQUIRED_MAJOR}, which building the frontend needs" \
-              "curl -fsSL https://deb.nodesource.com/setup_${NODE_REQUIRED_MAJOR}.x | sudo bash - && sudo apt-get install -y nodejs   (or: sudo $0 upgrade)"
+              "$(node_install_hint)   (or: sudo $0 upgrade)"
     else
         _warn "Node.js not found (only needed to rebuild the frontend)" "sudo $0 upgrade   (installs it)"
     fi
@@ -2227,6 +2690,18 @@ cmd_doctor() {
             _warn "$rt.timer is not installed (reference data will not refresh)" "sudo $0 upgrade"
         fi
     done
+    # Server certificate swap from System settings (direct mode). Only a warning: nginx mode never uses it.
+    if systemctl is-active --quiet jt-ipam-tls-apply.path \
+            && [[ "$(stat -c '%U' "$TLS_APPLY_HELPER" 2>/dev/null)" == "root" ]]; then
+        _ok "jt-ipam-tls-apply.path enabled (server certificate swap from the web UI)"
+    else
+        _warn "jt-ipam-tls-apply.path is not running (System settings -> Server certificate cannot apply)" \
+              "sudo $0 upgrade"
+    fi
+    if grep -q '"phase": "rollback_failed"' /var/lib/jt-ipam-tls/status.json 2>/dev/null; then
+        _bad "the last server certificate swap could not be rolled back" \
+             "journalctl -u jt-ipam-tls-apply -n 80; backups are in /var/lib/jt-ipam-tls/backup/"
+    fi
     # Recog fingerprint database (optional component of the IP probe)
     local recog_out
     if recog_out="$(cd "$BACKEND_DIR" && timeout 30 sudo -u "${JTIPAM_USER:-jtipam}" bash -c \
@@ -2235,6 +2710,28 @@ cmd_doctor() {
     else
         _warn "Recog fingerprint database not installed (optional; the IP probe identifies less without it)" \
               "sudo -u ${JTIPAM_USER:-jtipam} bash -c 'cd $BACKEND_DIR; set -a; source $ENV_FILE; set +a; .venv/bin/python -m app.cli.recog update'"
+    fi
+    # Device model library (a copy ships with jt-ipam)
+    local devlib_out
+    if devlib_out="$(cd "$BACKEND_DIR" && timeout 30 sudo -u "${JTIPAM_USER:-jtipam}" bash -c \
+            "set -a; source '$ENV_FILE'; set +a; .venv/bin/python -m app.cli.device_library status" 2>/dev/null)"; then
+        _ok "Device model library: ${devlib_out//$'\t'/ }"
+    else
+        _warn "Device model library not imported (optional; models must be entered by hand without it)" \
+              "sudo -u ${JTIPAM_USER:-jtipam} bash -c 'cd $BACKEND_DIR; set -a; source $ENV_FILE; set +a; .venv/bin/python -m app.cli.device_library update'"
+    fi
+    # Sunshine gateway (optional; browser remote desktop)
+    if [[ -x "$SUNSHINE_PREFIX/web-server" ]]; then
+        local sun_out
+        if sun_out="$(sunshine_gateway_check "$BACKEND_DIR" "$ENV_FILE" "${JTIPAM_USER:-jtipam}")"; then
+            _ok "Sunshine gateway $(cat "$SUNSHINE_PREFIX/VERSION" 2>/dev/null) running and answering on 127.0.0.1:18111 (optional)"
+        else
+            _warn "Sunshine gateway is installed but not usable (optional): ${sun_out##*$'\n'}" \
+                  "sudo systemctl restart $SUNSHINE_UNIT; journalctl -u jt-ipam-sunshine-gateway -n 50 --no-pager"
+        fi
+    else
+        _warn "Sunshine gateway not installed (optional; needed only for browser remote desktop to PCs running Sunshine)" \
+              "sudo $0 upgrade   (offline: sudo $0 upgrade --sunshine-tarball <file>)"
     fi
     # Without the directory the backup unit dies at 226/NAMESPACE, and the message
     # looks like "script not found".
@@ -2302,7 +2799,10 @@ cmd_doctor() {
     [[ -n "$vnc_engine" ]] || vnc_engine="guacd"
     echo
     echo "Remote console"
-    if [[ "$rdp_engine" == "freerdp" ]]; then
+    if [[ "$rdp_engine" == "freerdp" && "$OS_FAMILY" == el ]]; then
+        _bad "RDP engine is set to FreeRDP, which is not available on this OS — RDP consoles will not connect" \
+             "switch the RDP engine back to guacd in Admin -> System settings"
+    elif [[ "$rdp_engine" == "freerdp" ]]; then
         if freerdp_ready; then
             _ok "RDP engine: FreeRDP (packages and syscall drop-in present)"
         elif ! freerdp_apt_present; then
@@ -2394,16 +2894,19 @@ cmd_upgrade() {
     local FORCE=0
     local GUACD_TARBALL=""      # guacd 是必要元件：每次升級都會裝上／更新
     local RECOG_ZIP=""          # Recog 指紋庫（選用）：離線主機用手上的發佈檔
+    local SUNSHINE_TARBALL=""   # Sunshine Gateway（選用）：同上
     local _prev=""
     for arg in "$@"; do
       if [[ "$_prev" == "--guacd-tarball" ]]; then GUACD_TARBALL="$(readlink -f "$arg")"; _prev=""; continue; fi
       if [[ "$_prev" == "--recog-zip" ]]; then RECOG_ZIP="$(readlink -f "$arg")"; _prev=""; continue; fi
+      if [[ "$_prev" == "--sunshine-tarball" ]]; then SUNSHINE_TARBALL="$(readlink -f "$arg")"; _prev=""; continue; fi
       case "$arg" in
         --no-pull) DO_PULL=0 ;;
         --force|-f) FORCE=1 ;;
         --with-guacd) ;;                    # 舊參數，保留相容（guacd 一定會裝）
         --guacd-tarball) _prev="--guacd-tarball" ;;
         --recog-zip) _prev="--recog-zip" ;;
+        --sunshine-tarball) _prev="--sunshine-tarball" ;;
       esac
     done
 
@@ -2530,20 +3033,47 @@ cmd_upgrade() {
       /var/lib/jt-ipam/uploads /var/lib/jt-ipam/uploads/floorplans 2>/dev/null || true
 
     # -- 4. backend dependencies --
-    log "Updating backend dependencies (pip install -e .)…"
+    log "Updating backend dependencies to the latest compatible versions…"
     # 先把 pip 升到安全版本（以前升級完全不升 pip）：舊版 pip 內嵌的 certifi 仍信任 2026-10 外洩的 emSign 中間憑證
     ( cd "$ROOT/backend"; as_user .venv/bin/pip install --quiet --upgrade "pip>=26.2.2" ) \
         || warn "Could not upgrade pip to 26.2.2 or later; continuing with the current pip"
-    ( cd "$ROOT/backend"; as_user .venv/bin/pip install --quiet -e . )
+    # 相依套件一起升到最新（--upgrade-strategy eager）：以前只裝缺的，已經裝著的一律不動 → 升級上來的站台
+    # 一直停在舊版，帶著已公開的弱點（11-25：正式站台 Authlib 1.7.2、pyasn1 0.6.4…），而全新安裝與 CI 的
+    # pip-audit 拿的都是最新版，看不出來。現在升級後與全新安裝是同一組版本
+    ( cd "$ROOT/backend"; as_user .venv/bin/pip install --quiet --upgrade --upgrade-strategy eager -e . )
     install_rdp_optional
     ensure_kerberos_support
     ensure_freerdp_if_selected
     ensure_guacd_current "$GUACD_TARBALL"
     # IPMI tools for the BMC console (install on upgrade of existing setups; best-effort)
-    if command -v apt-get >/dev/null 2>&1 && ! command -v ipmitool >/dev/null 2>&1; then
-        log "Installing IPMI tools (ipmitool freeipmi-tools) for the BMC console…"
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ipmitool freeipmi-tools || \
+    if ! command -v ipmitool >/dev/null 2>&1; then
+        local ipmi_pkgs=(ipmitool freeipmi-tools)
+        [[ "$OS_FAMILY" == el ]] && ipmi_pkgs=(ipmitool freeipmi)
+        log "Installing IPMI tools (${ipmi_pkgs[*]}) for the BMC console…"
+        pkg_install "${ipmi_pkgs[@]}" || \
             warn "ipmitool install failed; BMC console unavailable until installed."
+    fi
+
+    # -- 4b. upgrade data check, part 1: stop writes, take the baseline inventory --
+    # An in-place upgrade must not lose existing data (physical handover pack, UPGRADE.md):
+    # every record is compared by id and field after the migration, not just counted. Writes stop
+    # first (backend + the jt-ipam timers and their services) so the baseline and the migration
+    # see the same data. The inventory and the report contain site data: 0700 directory, 0600 files.
+    CHECK_DIR="/var/lib/jt-ipam/upgrade-checks/$(date +%Y%m%d-%H%M%S)"
+    install -d -m 0700 -o "$JTIPAM_USER" -g "$JTIPAM_USER" /var/lib/jt-ipam/upgrade-checks "$CHECK_DIR"
+    mapfile -t PAUSED_TIMERS < <(systemctl list-units --type=timer --state=active --no-legend --plain 'jt-ipam-*.timer' 2>/dev/null | awk '{print $1}')
+    log "Stopping writes for the migration: $SVC ${PAUSED_TIMERS[*]}"
+    for t in "${PAUSED_TIMERS[@]}"; do systemctl stop "$t" "${t%.timer}.service" 2>/dev/null || true; done
+    systemctl stop "$SVC" 2>/dev/null || true
+    uv_cli() { as_user bash -c "cd '$ROOT/backend'; set -a; source '$ENV_FILE'; set +a; .venv/bin/python -m app.cli.upgrade_verify $*"; }
+    resume_writes_hint() {
+      warn "Writes stay stopped ($SVC and the jt-ipam timers are NOT restarted) until the data is checked."
+      warn "  After restoring or confirming the data: systemctl start $SVC ${PAUSED_TIMERS[*]}"
+    }
+    log "Upgrade data check: taking the baseline inventory…"
+    if ! uv_cli snapshot --out "$CHECK_DIR/before.json"; then
+        resume_writes_hint
+        die "could not take the baseline inventory; nothing was migrated. Start the services again: systemctl start $SVC ${PAUSED_TIMERS[*]}"
     fi
 
     # -- 5. database migration --
@@ -2554,12 +3084,30 @@ cmd_upgrade() {
     # env must be sourced inside the sudo subshell (sudo does not carry parent environment by default)
     if ! as_user bash -c "cd '$ROOT/backend'; set -a; source '$ENV_FILE'; set +a; .venv/bin/alembic upgrade head"; then
         harden_audit_table
+        on_err
+        resume_writes_hint
         die "alembic upgrade failed (see above)."
     fi
     harden_audit_table
 
+    # -- 5a. upgrade data check, part 2: compare every record with the baseline --
+    # Any missing record, changed value, changed floor-plan file or new data problem keeps writes
+    # stopped and leaves the report for an authorised person; existing problems are reported apart.
+    log "Upgrade data check: comparing every record with the baseline…"
+    if ! uv_cli compare --before "$CHECK_DIR/before.json" --after-out "$CHECK_DIR/after.json" --report "$CHECK_DIR/report.json"; then
+        warn "Upgrade data check FAILED: the migration changed or lost existing data (report: $CHECK_DIR/report.json)."
+        on_err
+        resume_writes_hint
+        die "upgrade data check failed; do not open the site for writes before the report is resolved."
+    fi
+    log "Upgrade data check passed (report: $CHECK_DIR/report.json)"
+
     # -- 5b. Recog fingerprint database (optional): install if missing, update if GitHub has a newer release --
     install_recog_db "$ROOT/backend" "$ENV_FILE" "$JTIPAM_USER" "$RECOG_ZIP"
+    install_device_library "$ROOT/backend" "$ENV_FILE" "$JTIPAM_USER"
+
+    # -- 5c. Sunshine gateway (optional): install if missing, update when this release pins a newer one --
+    install_sunshine_gateway "$ROOT/backend" "$ENV_FILE" "$JTIPAM_USER" "$SUNSHINE_TARBALL"
 
     # -- 6. frontend build (as root with a clean toolchain, then chown back) --
     log "Building frontend…"
@@ -2569,7 +3117,11 @@ cmd_upgrade() {
     patch_nginx_websocket
     patch_nginx_readyz_phpipam
     patch_nginx_agent_relay
+    patch_nginx_console_pages
     patch_nginx_token_logging
+    patch_nginx_http2
+    # SELinux labels / booleans nginx needs (RHEL family; no-op without SELinux or without the nginx site)
+    [[ -f /etc/nginx/sites-available/jt-ipam ]] && selinux_setup_nginx
 
     # -- 6c. directories the sandboxed units require --
     # Installs from older versions never created /var/backups/jt-ipam, while
@@ -2579,6 +3131,16 @@ cmd_upgrade() {
     # PDF 報告的 fpdf2 會載入 numpy／OpenBLAS，它一載入就呼叫 mbind：沒有這份 drop-in 會被 SystemCallFilter 殺掉
     ensure_backend_syscall_dropin
     ensure_unit_dirs
+    # Redis / Valkey pinned to the C locale (2026-12-07): restart only when the drop-in is new, so a site whose
+    # Redis stopped on an invalid default locale comes back; a working one keeps running untouched
+    local _kv
+    for _kv in redis-server valkey redis; do
+        systemctl cat "$_kv.service" >/dev/null 2>&1 || continue
+        if [[ "$(ensure_redis_locale_dropin "$_kv")" == changed ]] && ! systemctl is-active --quiet "$_kv"; then
+            systemctl restart "$_kv" || warn "$_kv still does not start: sudo bash scripts/jt-ipam.sh doctor"
+        fi
+        break
+    done
 
     # -- 6c2. the daily backup runs /usr/local/bin/jt-ipam-backup.sh, a copy made at install
     # time. Without refreshing it here no fix to the backup script ever reaches an existing
@@ -2591,11 +3153,15 @@ cmd_upgrade() {
     install_refresh_timers
     # -- 6e. scheduled AI review now has its own timer (it used to run inside jt-ipam-sync) --
     install_ai_audit_timer
+    # -- 6f. server certificate swap from System settings (2026-12-15) --
+    install_tls_apply "$JTIPAM_USER" "$(id -gn "$JTIPAM_USER" 2>/dev/null || echo "$JTIPAM_USER")"
 
     # -- 7. restart backend --
     log "Restarting $SVC…"
     systemctl restart "$SVC"
     systemctl is-active --quiet "$SVC" || die "$SVC did not come up after restart; check journalctl -u $SVC"
+    # background timers paused for the data check
+    for t in "${PAUSED_TIMERS[@]}"; do systemctl start "$t" 2>/dev/null || warn "could not restart $t"; done
     local _rdy_tls _rdy_port _rdy_url
     _rdy_tls="$(grep -oP 'BACKEND_TLS_MODE=\K\S+' "$ENV_FILE" 2>/dev/null || echo nginx)"
     if [[ "$_rdy_tls" == "nginx" ]]; then
@@ -2670,10 +3236,15 @@ cmd_uninstall() {
         jt-ipam-geoip-refresh.service
         jt-ipam-recog-refresh.timer
         jt-ipam-recog-refresh.service
+        jt-ipam-device-library-refresh.timer
+        jt-ipam-device-library-refresh.service
         jt-ipam-backup.timer
         jt-ipam-backup.service
         jt-ipam-scan-agent.service
         jt-ipam-guacd.service
+        jt-ipam-sunshine-gateway.service
+        jt-ipam-tls-apply.path
+        jt-ipam-tls-apply.service
     )
     local unit
     for unit in "${UNITS[@]}"; do
@@ -2690,6 +3261,7 @@ cmd_uninstall() {
     done
     systemctl daemon-reload
 
+    rm -f "$TLS_APPLY_HELPER"
     # Remove the backup wrapper (install puts it in /usr/local/bin)
     if [[ -f /usr/local/bin/jt-ipam-backup.sh ]]; then
         rm -f /usr/local/bin/jt-ipam-backup.sh
@@ -2711,6 +3283,12 @@ cmd_uninstall() {
     if [[ -e /etc/nginx/snippets/jt-ipam-proxy.conf ]]; then
         rm -f /etc/nginx/snippets/jt-ipam-proxy.conf
         log "Removed nginx snippet jt-ipam-proxy.conf"
+        NGINX_RELOAD=1
+    fi
+    # RHEL family: the conf.d include install added (only if nothing else uses sites-enabled)
+    if [[ -e "$NGINX_SITES_INCLUDE" ]] && [[ -z "$(ls -A /etc/nginx/sites-enabled 2>/dev/null)" ]]; then
+        rm -f "$NGINX_SITES_INCLUDE"
+        log "Removed $NGINX_SITES_INCLUDE"
         NGINX_RELOAD=1
     fi
     if [[ $NGINX_RELOAD -eq 1 ]] && command -v nginx >/dev/null 2>&1; then
@@ -2735,8 +3313,10 @@ cmd_uninstall() {
     echo -e "\033[1;31m#   * PostgreSQL database jt_ipam (dropdb, all IPAM data)\033[0m" >&2
     echo -e "\033[1;31m#   * $ETC_DIR (config / secrets / TLS certs)\033[0m" >&2
     echo -e "\033[1;31m#   * $DATA_DIR (uploads / floorplans / logs)\033[0m" >&2
+    echo -e "\033[1;31m#   * /var/lib/jt-ipam-tls (earlier server certificates and keys)\033[0m" >&2
     echo -e "\033[1;31m#   * system user $JTIPAM_USER\033[0m" >&2
     echo -e "\033[1;31m#   * $GUACD_PREFIX (guacd, if installed)\033[0m" >&2
+    echo -e "\033[1;31m#   * $SUNSHINE_PREFIX (Sunshine gateway and its pairing keys, if installed)\033[0m" >&2
     echo -e "\033[1;31m# (the source $REPO_ROOT will not be deleted)\033[0m" >&2
     echo -e "\033[1;31m###############################################################\033[0m" >&2
     echo
@@ -2778,7 +3358,18 @@ cmd_uninstall() {
         log "Removed $GUACD_PREFIX"
     fi
 
+    # 2c) Sunshine Gateway 與它保管的配對金鑰
+    if [[ -d "$SUNSHINE_PREFIX" ]]; then
+        rm -rf "$SUNSHINE_PREFIX" "/var/lib/private/${SUNSHINE_STATE##*/}" "$SUNSHINE_STATE"
+        log "Removed $SUNSHINE_PREFIX"
+    fi
+
     # 3) /var/lib/jt-ipam (+ log directory)
+    # earlier certificates swapped from System settings (they include private keys)
+    if [[ -d /var/lib/jt-ipam-tls ]]; then
+        rm -rf /var/lib/jt-ipam-tls
+        log "Removed /var/lib/jt-ipam-tls"
+    fi
     if [[ -d "$DATA_DIR" ]]; then
         rm -rf "$DATA_DIR"
         log "Removed $DATA_DIR"
@@ -2813,6 +3404,7 @@ main() {
         uninstall) shift; cmd_uninstall "$@" ;;
         doctor)    shift; cmd_doctor "$@" ;;
         harden-audit) shift; cmd_harden_audit "$@" ;;
+        sbom)      shift; cmd_sbom "$@" ;;
         *)
             echo "[error] Unknown command: $cmd" >&2
             echo >&2

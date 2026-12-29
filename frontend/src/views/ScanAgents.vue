@@ -6,7 +6,7 @@ import {
   NCard, NDataTable, NSpace, NIcon, NButton, NModal, NForm, NFormItem,
   NInput, NSwitch, NPopconfirm, NTag, NInputGroup, NAlert, NSelect, NTooltip,
   NCheckbox, NCheckboxGroup, NInputNumber, NPopover, NText, NTabs, NTabPane,
-  useMessage, type DataTableColumns,
+  useMessage, useDialog, type DataTableColumns,
 } from "naive-ui";
 import {
   ScanAgentsIcon, PlusIcon, EditIcon, DeleteIcon, RefreshIcon, SyncIcon, SaveIcon, CancelIcon,
@@ -25,6 +25,8 @@ import ScanAgentLoadPanel from "@/components/ScanAgentLoadPanel.vue";
 import { useScanProbes, probeLabel } from "@/api/scanProbes";
 import { autoSort } from "@/composables/useTableSort";
 import { SUDO } from "@/utils/sudo";
+import AgentTrustPicker from "@/components/AgentTrustPicker.vue";
+import { renderTlsState, useAgentTrust } from "@/composables/useAgentTrust";
 import { probeInstall, toolInstallCmd } from "@/utils/probeInstall";
 import { listSnmpAgents, type SnmpAgentInfo } from "@/api/snmp";
 import ColumnPicker from "@/components/ColumnPicker.vue";
@@ -35,7 +37,7 @@ const { catalog } = useScanProbes();
 
 // 所有欄位 = 預設可見（含新加的 tools「相依套件」）。tools 同時在 allKeys（才點得動/開得起來）
 // 與 defaultVisible（才預設打開；在此 → withNewDefaults 讓舊用戶升級後也自動帶出這欄）。
-const SA_COLS = ["name", "enabled", "has_key", "agent_version", "source_ip", "subnet_count", "load",
+const SA_COLS = ["name", "enabled", "has_key", "agent_version", "tls", "source_ip", "subnet_count", "load",
   "tools", "snmp", "last_seen_at", "last_error", "actions"];
 const { visibleKeys: saVis, setVisible: saSet, reset: saReset,
   order: saOrder, setOrder: saSetOrder, orderColumns: saOrderCols } = useColumnPrefs(
@@ -46,6 +48,7 @@ const saPicker = computed(() => [
   { key: "enabled", label: t("cols.enabled") },
   { key: "has_key", label: t("cols.key") },
   { key: "agent_version", label: t("cols.version") },
+  { key: "tls", label: t("certTrust.col") },
   { key: "source_ip", label: t("cols.source_ip") },
   { key: "subnet_count", label: t("cols.subnet") },
   { key: "load", label: t("scan_load.col_load") },
@@ -57,6 +60,7 @@ const saPicker = computed(() => [
 ]);
 
 const msg = useMessage();
+const dialog = useDialog();
 const route = useRoute();
 const router = useRouter();
 
@@ -177,14 +181,44 @@ function onProbesChange(vals: (string | number)[]) {
   enabledProbes.value = vals.map((v) => String(v));
   enabledProbes.value.forEach(ensureInterval);
 }
-const subnetOpts = ref<{ label: string; value: string }[]>([]);
+// 子網路選項標出「目前由哪台代理掃描」：以前勾了就默默從別台搬過來（客戶 2026-11-05：高雄的網段被搬到
+// 本機代理，本機到不了 → 整段判離線）。儲存前另外跳確認（見 submit）。
+const subnetRaw = ref<{ id: string; cidr: string; description: string | null; scan_agent_id: string | null }[]>([]);
+const agentName = (id: string | null) => (id ? rows.value.find((a) => a.id === id)?.name ?? id.slice(0, 8) : "");
+const subnetOpts = computed(() => subnetRaw.value.map((s) => {
+  const base = s.description ? `${s.cidr} (${s.description})` : s.cidr;
+  const other = s.scan_agent_id && s.scan_agent_id !== editing.value?.id;
+  return { label: other ? `${base} · ${t("scanAgentHelp.subnet_held_by", { agent: agentName(s.scan_agent_id) })}` : base,
+           value: s.id };
+}));
 async function loadSubnetOpts() {
   try {
     const res = await listSubnets({ page: 1, pageSize: 500 });
-    subnetOpts.value = res.items.map((s) => ({
-      label: s.description ? `${s.cidr} (${s.description})` : s.cidr, value: s.id,
-    }));
+    subnetRaw.value = res.items.map((s) => ({ id: s.id, cidr: s.cidr, description: s.description ?? null,
+                                               scan_agent_id: s.scan_agent_id ?? null }));
   } catch { /* silent */ }
+}
+/** 這次要指派、但目前由別台代理掃描的子網路 */
+function movesFromOthers(ids: string[]) {
+  return subnetRaw.value.filter((s) => ids.includes(s.id) && s.scan_agent_id && s.scan_agent_id !== editing.value?.id);
+}
+function confirmMoves(moves: ReturnType<typeof movesFromOthers>): Promise<boolean> {
+  return new Promise((resolve) => {
+    dialog.warning({
+      title: t("scanAgentHelp.move_title"),
+      content: () => h("div", { "data-testid": "agent-move-confirm" }, [
+        h("p", { style: "margin:0 0 8px" }, t("scanAgentHelp.move_body")),
+        h("ul", { style: "margin:0;padding-left:20px" }, moves.map((m) =>
+          h("li", t("scanAgentHelp.move_item", { subnet: m.cidr, agent: agentName(m.scan_agent_id) })))),
+      ]),
+      positiveText: t("scanAgentHelp.move_ok"),
+      negativeText: t("common.cancel"),
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
 }
 
 // 一次性金鑰揭露 modal
@@ -193,9 +227,17 @@ const revealedKey = ref("");
 const revealedName = ref("");
 
 const serverOrigin = window.location.origin;
+// 代理怎麼確認連到的是真的 jt-ipam（2026-11-04，見 useAgentTrust）。安裝程式重跑會沿用舊設定，
+// 所以「用系統 CA 驗證」要明講（explicitCa），舊的指紋才會被清掉
+const trust = useAgentTrust({ explicitCa: true });
 const installerOneLiner = computed(() =>
-  `curl -fsSLk ${serverOrigin}/api/v1/scan-agents/installer.sh | ${SUDO} env `
-  + `JT_IPAM_URL=${serverOrigin} JT_IPAM_AGENT_KEY=${revealedKey.value || "<KEY>"} JT_IPAM_INSECURE=1 bash`,
+  `curl ${trust.linux.value[0]} ${serverOrigin}/api/v1/scan-agents/installer.sh | ${SUDO} env `
+  + `JT_IPAM_URL=${serverOrigin} JT_IPAM_AGENT_KEY=${revealedKey.value || "<KEY>"}${trust.linux.value[1]} bash`,
+);
+// 已安裝的主機：金鑰與其他設定沿用主機上的設定檔，只換伺服器驗證（或單純升級）
+const reinstallOneLiner = computed(() =>
+  `curl ${trust.linux.value[0]} ${serverOrigin}/api/v1/scan-agents/installer.sh | ${SUDO} env `
+  + `JT_IPAM_URL=${serverOrigin}${trust.linux.value[1]} bash`,
 );
 
 // SNMP 收集（0217）：這裡只顯示能力與被指派幾個收集目標，設定在 SNMP 頁（憑證不是代理的屬性，換代理不該重填）
@@ -265,7 +307,9 @@ async function submit() {
         relay_max_sessions: form.value.relayMax,
         relay_ports: form.value.relayPorts,
       });
-      await setAgentSubnets(editing.value.id, form.value.subnet_ids);
+      const moves = movesFromOthers(form.value.subnet_ids);
+      if (moves.length && !(await confirmMoves(moves))) return;
+      await setAgentSubnets(editing.value.id, form.value.subnet_ids, moves.length > 0);
       show.value = false;
     } else {
       const created = await createScanAgent({
@@ -282,7 +326,7 @@ async function submit() {
       showKey.value = true;   // 顯示一次性金鑰 + 安裝指令
     }
     await refresh();
-  } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
+  } catch (e: any) { msg.error(apiErrMsg(e)); }
 }
 async function rotate(r: ScanAgent) {
   try {
@@ -353,6 +397,13 @@ const allCols = computed<DataTableColumns<ScanAgent>>(() => autoSort([
         default: () => t("scan_agent.outdated_hint", { v: r.server_agent_version }),
       });
     },
+  },
+  {
+    title: t("certTrust.col"), key: "tls", width: 130,
+    sorter: (a, b) => (a.tls_mode ?? "").localeCompare(b.tls_mode ?? ""),
+    render: (r) => renderTlsState(!!r.last_seen_at, r.tls_mode, "scan-agent-tls",
+      (st) => (st === "pinned" || st === "ca" ? t(`certTrust.hint_${st}`) : t(`scanAgentHelp.trust_fix_${st}`)), t,
+      () => { showHelp.value = true; }),
   },
   {
     title: t("cols.source_ip"), key: "source_ip", width: 150,
@@ -476,6 +527,7 @@ function toolStateLabel(s: ToolState): string {
 }
 
 onMounted(async () => {
+  void trust.load();
   await refresh();
   const want = String(route.query.load || "");
   const hit = want ? rows.value.find((a) => a.id === want) : undefined;
@@ -631,7 +683,7 @@ onMounted(async () => {
                   </n-checkbox>
                   <n-popover v-if="!probeAvailable(p.key)" trigger="click" placement="right">
                     <template #trigger>
-                      <n-button text size="tiny" type="primary" class="probe-help-btn">
+                      <n-button text size="tiny" type="primary" class="probe-help-btn"><template #icon><n-icon><InfoIcon /></n-icon></template>
                         {{ t("scan_probes.install_help") }}
                       </n-button>
                     </template>
@@ -715,11 +767,12 @@ onMounted(async () => {
         <h4>{{ t("scanAgentHelp.key_label") }}</h4>
         <n-input-group>
           <n-input :value="revealedKey" readonly />
-          <n-button @click="copy(revealedKey)">{{ t("scanAgentHelp.copy") }}</n-button>
+          <n-button @click="copy(revealedKey)"><template #icon><n-icon><CloneIcon /></n-icon></template>{{ t("scanAgentHelp.copy") }}</n-button>
         </n-input-group>
+        <AgentTrustPicker :trust="trust" testid="scan-trust" style="margin-top: 12px" />
         <h4>{{ t("scanAgentHelp.oneliner_label") }}</h4>
-        <pre>{{ installerOneLiner }}</pre>
-        <n-button size="small" @click="copy(installerOneLiner)">{{ t("scanAgentHelp.copy") }}</n-button>
+        <pre data-testid="scan-install-oneliner">{{ installerOneLiner }}</pre>
+        <n-button size="small" @click="copy(installerOneLiner)"><template #icon><n-icon><CloneIcon /></n-icon></template>{{ t("scanAgentHelp.copy") }}</n-button>
         <div class="paths-box">
           <div class="paths-title">{{ t("scanAgentHelp.paths_title") }}</div>
           <div class="path-row"><span class="pl">{{ t('scanAgentHelp.path_program') }}</span><code>/opt/jt-ipam-agent/jt_ipam_agent.py</code></div>
@@ -746,10 +799,19 @@ onMounted(async () => {
           <li><span class="sn">3</span><span>{{ t("scanAgentHelp.step3") }}</span></li>
         </ol>
 
+        <AgentTrustPicker :trust="trust" testid="scan-trust" />
         <h4>{{ t("scanAgentHelp.oneliner_label") }}</h4>
         <div class="code-row">
           <pre>{{ installerOneLiner }}</pre>
           <n-button size="small" secondary @click="copy(installerOneLiner)">
+            <template #icon><n-icon><CloneIcon /></n-icon></template>
+            {{ t("scanAgentHelp.copy") }}
+          </n-button>
+        </div>
+        <h4>{{ t("scanAgentHelp.reinstall_label") }}</h4>
+        <div class="code-row">
+          <pre data-testid="scan-reinstall-oneliner">{{ reinstallOneLiner }}</pre>
+          <n-button size="small" secondary @click="copy(reinstallOneLiner)">
             <template #icon><n-icon><CloneIcon /></n-icon></template>
             {{ t("scanAgentHelp.copy") }}
           </n-button>

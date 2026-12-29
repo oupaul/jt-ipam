@@ -69,7 +69,9 @@ async def scope_key(session: AsyncSession, user: Any, cfg: dict[str, Any]) -> st
     vis = await scoped_visibility(session, user, cfg)
     return _h({"v": sorted(str(x) for x in vis) if vis is not None else "all",
                "full": await full_access(session, user), "scope": cfg.get("scope"),
-               "lang": await _language(session, user, cfg)})
+               "lang": await _language(session, user, cfg),
+               # 資訊展示模式自己一條播報流：不可以播到一般模式產生、講問題的那一批
+               **({"info": True} if cfg.get("info_mode") else {})})
 
 
 async def config_revision(session: AsyncSession, cfg: dict[str, Any]) -> str:
@@ -78,7 +80,8 @@ async def config_revision(session: AsyncSession, cfg: dict[str, Any]) -> str:
     it = cfg["intel"]
     llm = await get_llm_config(session)
     return _h({"domains": it["domains"], "items": it["item_limit"], "mask": it["mask_ips"],
-               "llm": [bool(llm.enabled), llm.provider, llm.url, llm.chat_model]})[:32]
+               "llm": [bool(llm.enabled), llm.provider, llm.url, llm.chat_model],
+               **({"info": True} if cfg.get("info_mode") else {})})[:32]
 
 
 # ─────────────────────────── 事實 ───────────────────────────
@@ -149,6 +152,8 @@ async def collect(session: AsyncSession, user: Any, cfg: dict[str, Any], *, prev
     doms = set(it["domains"])
     full = await full_access(session, user)
     f = _Facts()
+    if cfg.get("info_mode"):
+        return await _collect_info(session, user, cfg, doms, now)
 
     ov = await overview.build(session, user=user, cfg=cfg, page=1, now=now)
     m = ov.get("metrics") or {}
@@ -283,6 +288,48 @@ async def collect(session: AsyncSession, user: Any, cfg: dict[str, Any], *, prev
                       "stale_sources": sum(1 for s in sources if s["state"] in ("stale", "failed"))}}
 
 
+async def _collect_info(session: AsyncSession, user: Any, cfg: dict[str, Any], doms: set[str],
+                        now: datetime) -> dict[str, Any]:
+    """資訊展示模式（11-03）：只有現況與數量 —— 沒有異常、事件、持續關注、資料完整性、AI 巡檢與採集健康，
+    也不帶來源狀態。數字取自各主題的 build（已依觀看者權限與顯示範圍過濾）。"""
+    from app.services.warroom import assets, capacity, overview, services, topology
+
+    f = _Facts()
+    ov = await overview.build(session, user=user, cfg=cfg, page=1, now=now)
+    m = ov.get("metrics") or {}
+    f.add("overview", "overview_info", {"at": now.isoformat(), "registered_ips": m.get("registered_ips"),
+                                        "subnets": m.get("subnets")}, priority=1)
+    if "capacity" in doms:
+        cap = await capacity.build(session, user=user, cfg=cfg, page=1, now=now)
+        top = next((x for x in cap.get("items") or [] if x.get("kind") == "subnet"), None)
+        if top:
+            f.add("capacity", "capacity_info", {"top_label": top.get("label"), "top_cidr": top.get("cidr"),
+                                                "top_pct": top.get("pct")}, priority=3)
+    if doms & {"dns", "dhcp", "certs"}:
+        svc = await services.build(session, user=user, cfg=cfg, page=1, now=now)
+        dns = svc.get("dns") or {}
+        if "dns" in doms and dns.get("state") == "ok":
+            f.add("dns", "dns_info", {"groups": dns.get("total")}, priority=3)
+        pool = (svc.get("pool") or {}).get("item")
+        if "dhcp" in doms and pool:
+            f.add("dhcp", "dhcp", {"pool": pool.get("label"), "pct": pool.get("pct")}, priority=3)
+        certs = svc.get("certs") or {}
+        if "certs" in doms and certs.get("state") == "ok":
+            f.add("certs", "certs_info", {"total": certs.get("all")}, priority=3)
+    if "topology" in doms:
+        tm = (await topology.build(session, user=user, cfg=cfg, page=1, now=now)).get("metrics") or {}
+        if tm.get("devices"):
+            f.add("topology", "topology", {"devices": tm.get("devices"), "links": tm.get("links"),
+                                           "inferred": tm.get("inferred")}, priority=4)
+    if "virt" in doms:
+        am = (await assets.build(session, user=user, cfg=cfg, page=1, now=now)).get("metrics") or {}
+        if am.get("vms") is not None and (am.get("hosts") or am.get("vms")):
+            f.add("virt", "virt", {"hosts": am.get("hosts"), "vms": am.get("vms")}, priority=4)
+    return {"facts": f.items, "sources": [], "pinned": [], "baseline": False,
+            "snapshot": {"open_ids": [], "at": now.isoformat()},
+            "stats": {"registered_ips": m.get("registered_ips"), "subnets": m.get("subnets")}}
+
+
 def _comparable(facts: list[dict[str, Any]]) -> dict[str, Any]:
     """輸入雜湊：拿掉「現在幾點」這類每次都變的欄位，才看得出資料有沒有變。"""
     out = []
@@ -336,6 +383,14 @@ _PROMPT = """你是 jt-ipam 的 AI 情報編輯，把下面的事實整理成戰
 """
 
 
+#: 資訊展示模式加在提示詞後面（11-03）：只陳述現況，不評論問題
+_PROMPT_INFO = """
+這是「資訊展示模式」的看板（給不允許顯示問題的單位）：
+- 只陳述現況與數量，不評論好壞，不提出建議；這批沒有 integrity 事實，最後一則照一般資訊寫即可
+- 不可以使用這些字或同義詞：異常、告警、警告、離線、失敗、錯誤、過期、到期、問題、風險、衝突、不一致、缺口、待處理、注意
+"""
+
+
 def _numbers(params: Any) -> set[str]:
     out: set[str] = set()
     blob = json.dumps(params, ensure_ascii=False, default=str)
@@ -365,7 +420,35 @@ def model_view(facts: list[dict[str, Any]], tz: Any, now: datetime) -> list[dict
     return [{**f, "params": fmt(f["params"])} for f in facts]
 
 
-def validate_items(items: Any, facts: list[dict[str, Any]], limit: int) -> list[str]:
+_ENUM = re.compile(r"^\s*(?:[(（]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.、:：)）]|[①-⑳])\s*")
+
+
+def tidy_items(items: Any, facts: list[dict[str, Any]], limit: int) -> Any:
+    """驗證前先整理模型的回覆（正式站 10-26：「at most 12 items」「number not in its facts: 1, 3, 5」）：
+    拿掉每則開頭的「1.」「（2）」這類編號；多寫的則數取前 N 則，但總覽與資料完整性那兩則一定留。"""
+    if not isinstance(items, list):
+        return items
+    out = []
+    for it in items:
+        if isinstance(it, dict) and isinstance(it.get("text"), str):
+            it = {**it, "text": _ENUM.sub("", it["text"], count=1)}
+        out.append(it)
+    if len(out) <= limit:
+        return out
+    by_id = {x["id"]: x["category"] for x in facts}
+
+    def must(it: Any) -> bool:
+        ids = [str(x).strip().upper() for x in (it.get("fact_ids") or [])] if isinstance(it, dict) else []
+        return any(by_id.get(i) in ("overview", "integrity") for i in ids)
+    keep = {i for i, it in enumerate(out) if must(it)}
+    for i in range(len(out)):
+        if len(keep) >= limit:
+            break
+        keep.add(i)
+    return [it for i, it in enumerate(out) if i in keep][:max(limit, len([1 for it in out if must(it)]))]
+
+
+def validate_items(items: Any, facts: list[dict[str, Any]], limit: int, *, info: bool = False) -> list[str]:
     """回傳錯誤清單；空＝通過。只檢查引用與數字出處，不代表敘述正確（決策數字一律由後端給）。"""
     errs: list[str] = []
     if not isinstance(items, list) or not items:
@@ -386,6 +469,11 @@ def validate_items(items: Any, facts: list[dict[str, Any]], limit: int) -> list[
         text = it["text"]
         if len(text) > MAX_TEXT:
             errs.append(f"items[{i}].text too long")
+        if info:
+            from app.services.warroom.info_mode import banned_in
+            w = banned_in(text)
+            if w:
+                errs.append(f"items[{i}] uses a word not allowed on this display: {w}")
         cited = [by_id[x] for x in ids]
         cats[cited[0]["category"]] = cats.get(cited[0]["category"], 0) + 1
         cited_cats.update(c["category"] for c in cited)
@@ -418,7 +506,9 @@ async def _ask_model(session: AsyncSession, user: Any, cfg: dict[str, Any],
     facts = model_view(facts, await _timezone(session, user), datetime.now(UTC))
     data = [{"id": x["id"], "category": x["category"], "code": x["code"], "state": x["state"], **x["params"]}
             for x in facts]
-    base = _PROMPT.replace("{LIMIT}", str(limit)) + "\n" + DATA_RULE_ZH + "\n" + await answer_language(session, user)
+    info = bool(cfg.get("info_mode"))
+    base = (_PROMPT.replace("{LIMIT}", str(limit)) + (_PROMPT_INFO if info else "") + "\n" + DATA_RULE_ZH + "\n"
+            + await answer_language(session, user))
     errors: list[str] = []
     for _attempt in range(2):
         prompt = base
@@ -432,8 +522,8 @@ async def _ask_model(session: AsyncSession, user: Any, cfg: dict[str, Any],
         except (ValueError, TypeError):
             errors = ["reply is not valid JSON"]
             continue
-        items = parsed.get("items") if isinstance(parsed, dict) else None
-        errors = validate_items(items, facts, limit)
+        items = tidy_items(parsed.get("items") if isinstance(parsed, dict) else None, facts, limit)
+        errors = validate_items(items, facts, limit, info=info)
         if not errors:
             by_id = {x["id"]: x for x in facts}
             out = []
@@ -481,6 +571,14 @@ async def generate(session: AsyncSession, stream: WarroomIntelStream, user: Any,
     model: str | None = None
     err: str | None = None
     origin = "template"
+    # 很久沒人看（上一批超過兩個更新間隔）或還沒有任何一批：先發一批系統摘要（最新數字、一秒內），
+    # 模型寫好再換上；不然一打開會先播好幾十秒的舊內容（使用者 10-26：「剛進去不應該要很快產新的」）
+    quick: WarroomIntelBatch | None = None
+    if llm.enabled and (comparable_prev is None or now - comparable_prev.checked_at > 2 * interval):
+        quick = _batch(stream, rev, col, ihash, comparable_prev, now, "template", None, None,
+                       template_items(col["facts"], cfg["intel"]["item_limit"]))
+        session.add(quick)
+        await session.commit()
     if llm.enabled:
         try:
             items, model, err = await _ask_model(session, user, cfg, col["facts"])
@@ -493,6 +591,8 @@ async def generate(session: AsyncSession, stream: WarroomIntelStream, user: Any,
             retry = stream.last_error_code is None
             stream.last_error_code = code
             stream.next_due_at = now + (RETRY_AFTER if retry else interval)
+            if quick is not None:
+                return quick                           # 剛發的系統摘要是新數字，留著它
             if prev is not None and prev.config_revision == rev:
                 return None
             err = code                                 # 還沒有任何一批：先發一批系統摘要
@@ -500,14 +600,13 @@ async def generate(session: AsyncSession, stream: WarroomIntelStream, user: Any,
         err = "intel_ai_not_configured"
     if items is None:
         items = template_items(col["facts"], cfg["intel"]["item_limit"])
-    has_data = any(x["category"] != "integrity" for x in col["facts"]) and (
-        (col["facts"][0]["params"].get("registered_ips") or 0) > 0 or bool(col["sources"]))
-    batch = WarroomIntelBatch(
-        scope_key=stream.scope_key, config_revision=rev, status="ready" if has_data else "empty",
-        origin=origin, model=model, error_code=err if origin == "template" else None,
-        baseline=comparable_prev is None, input_hash=ihash, snapshot_at=now, generated_at=now, checked_at=now,
-        items=items, pinned=col["pinned"], sources=col["sources"], snapshot=col["snapshot"], stats=col["stats"])
-    session.add(batch)
+    if quick is not None and origin == "template":
+        batch = quick                                  # 模型回覆不合格：剛發的系統摘要就是這一批
+        batch.error_code = err
+    else:
+        batch = _batch(stream, rev, col, ihash, comparable_prev, datetime.now(UTC) if quick is not None else now,
+                       origin, model, err, items)
+        session.add(batch)
     stream.next_due_at = now + interval
     # 播報流的錯誤只記「連不上模型」這類失敗（決定要不要 30 秒後重試）；回覆不合格改用系統摘要記在批次上
     stream.last_error_code = err if (origin == "template" and err not in (None, "intel_ai_not_configured",
@@ -515,6 +614,18 @@ async def generate(session: AsyncSession, stream: WarroomIntelStream, user: Any,
     await session.flush()
     await _prune(session, stream.scope_key, now)
     return batch
+
+
+def _batch(stream: WarroomIntelStream, rev: str, col: dict[str, Any], ihash: str, comparable_prev: Any,
+           at: datetime, origin: str, model: str | None, err: str | None,
+           items: list[dict[str, Any]]) -> WarroomIntelBatch:
+    has_data = any(x["category"] != "integrity" for x in col["facts"]) and (
+        (col["facts"][0]["params"].get("registered_ips") or 0) > 0 or bool(col["sources"]))
+    return WarroomIntelBatch(
+        scope_key=stream.scope_key, config_revision=rev, status="ready" if has_data else "empty",
+        origin=origin, model=model, error_code=err if origin == "template" else None,
+        baseline=comparable_prev is None, input_hash=ihash, snapshot_at=at, generated_at=at, checked_at=at,
+        items=items, pinned=col["pinned"], sources=col["sources"], snapshot=col["snapshot"], stats=col["stats"])
 
 
 async def _prune(session: AsyncSession, key: str, now: datetime) -> None:
@@ -664,7 +775,7 @@ async def warnings(session: AsyncSession, user: Any, cfg: dict[str, Any], *,
 
     now = now or datetime.now(UTC)
     it = cfg["intel"]
-    if not it["warning_enabled"] or not it["warning_categories"]:
+    if cfg.get("info_mode") or not it["warning_enabled"] or not it["warning_categories"]:
         return {"state": "off", "items": []}
     if not await full_access(session, user):
         return {"state": "forbidden", "items": []}
@@ -729,6 +840,10 @@ async def build(session: AsyncSession, *, user: Any, cfg: dict[str, Any], page: 
     key = await scope_key(session, user, cfg)
     b = await latest(session, key)
     st = (b.stats if b is not None else None) or {}
+    if cfg.get("info_mode"):
+        return {"key": "ai_intel", "data_at": (b.checked_at if b is not None else now).isoformat(), "page": 1,
+                "pages": 1, "metrics": {"registered_ips": st.get("registered_ips", "—") if b is not None else "—",
+                                        "subnets": st.get("subnets", "—") if b is not None else "—"}}
     return {"key": "ai_intel", "data_at": (b.checked_at if b is not None else now).isoformat(), "page": 1, "pages": 1,
             # 第一批還沒產生：「—」＝沒有可用的結果（null 在畫面上是「無權限」）
             "metrics": {"open_anomalies": st.get("open_anomalies"), "watch": st.get("watch"),
@@ -759,4 +874,6 @@ async def state(session: AsyncSession, user: Any, cfg: dict[str, Any], *, rev: s
         "stale": bool(b is not None and now - b.checked_at > 2 * interval),
         "outdated": bool(b is not None and b.config_revision != rev_now),
     }
+    if cfg.get("info_mode"):
+        out["last_error_code"], out["stale"] = None, False
     return out, (stream if mine else None)

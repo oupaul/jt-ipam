@@ -84,12 +84,13 @@ async def upsert_scheduled_task(
 # 系統診斷用「最後一筆排程作業」判斷 jt-ipam-sync.timer 有沒有在跑，這幾種要排除，
 # 否則代理每 5 分鐘一列會把停擺的排程遮掉。
 NOT_SYNC_TIMER_KINDS = ("ip.identify", "rustdesk.sync", "isc_dhcp.sync",
-                        "oui.refresh", "recog.refresh", "geoip.refresh")
+                        "oui.refresh", "recog.refresh", "geoip.refresh", "device_library.refresh")
 
 # 資料庫更新（沒有對應的整合物件）在作業頁上的目標名稱；也是 upsert 的鍵，所以要固定
 REFRESH_LABELS = {
     "oui.refresh": "Wireshark manuf",
     "recog.refresh": "Recog",
+    "device_library.refresh": "Device library",
     "geoip.refresh": "MaxMind GeoIP",
 }
 
@@ -212,6 +213,21 @@ async def _run(task_id: uuid.UUID, runner: TaskRunner) -> None:
 
     # 最終狀態用一個乾淨的 session 寫：作業那個 session 不管壞成什麼樣子，這筆都要寫得進去
     await _persist_final(task_id, status=status, summary=summary, error=error)
+
+
+async def update_task_progress(task_id: uuid.UUID, summary: dict[str, Any], progress: int | None = None) -> None:
+    """執行中的作業回報進度（例如憑證推送做到哪一步）：用自己的 session，只寫還在跑的作業，
+    晚到的回報不會蓋掉最終結果。絕不 raise。"""
+    values: dict[str, Any] = {"summary": summary}
+    if progress is not None:
+        values["progress"] = max(0, min(99, int(progress)))
+    try:
+        async with SessionLocal() as sess:
+            await sess.execute(update(BackgroundTask).where(
+                BackgroundTask.id == task_id, BackgroundTask.status == "running").values(**values))
+            await sess.commit()
+    except Exception:
+        logger.exception("failed to write progress of task %s", task_id)
 
 
 async def _persist_final(task_id: uuid.UUID, *, status: str, summary: dict[str, Any] | None,

@@ -35,7 +35,7 @@ from app.services.address import (
     IPNotInSubnet,
 )
 from app.services.oui import vendor_for_mac
-from app.services.permission import filter_visible, visible_ids
+from app.services.permission import dns_zone_scope, filter_visible, has_global_read, visible_ids
 from app.services.subnet import find_first_free_address, find_free_addresses, get_usage
 
 
@@ -160,7 +160,9 @@ def _ip_fields(o: IPAddress) -> dict[str, Any]:
         "discovery_source": o.discovery_source,
         "last_seen_scanner": _iso(o.last_seen_scanner), "last_seen_librenms": _iso(o.last_seen_librenms),
         "last_seen_arp": _iso(o.last_seen_arp), "last_seen_wazuh": _iso(o.last_seen_wazuh),
-        "last_seen_zabbix": _iso(o.last_seen_zabbix), "last_seen_ocs": _iso(o.last_seen_ocs),
+        "last_seen_zabbix": _iso(o.last_seen_zabbix), "last_seen_checkmk": _iso(o.last_seen_checkmk),
+        "last_seen_k8s": _iso(o.last_seen_k8s),
+        "last_seen_ocs": _iso(o.last_seen_ocs),
         "last_seen_dns": _iso(o.last_seen_dns),
         "dhcp_reserved": bool(o.dhcp_reserved), "in_dhcp_lease": bool(o.in_dhcp_lease),
         "is_dhcp_server": bool(o.is_dhcp_server),
@@ -182,9 +184,12 @@ async def search_ip(session: AsyncSession, *, user: User, ip: str) -> dict[str, 
             .where(IPAddress.ip == ip))
     if vis is not None:
         if not vis:
-            return {"ip": ip, "matches": [], "count": 0}
+            return {"ip": ip, "matches": [], "count": 0, "unregistered": await _unregistered(session, user, ip)}
         stmt = stmt.where(in_values(IPAddress.subnet_id, vis))
     rows = (await session.execute(stmt.order_by(Subnet.cidr))).all()
+    if not rows:
+        # 沒有記錄不等於系統沒看過（同 get_ip_detail）
+        return {"ip": ip, "matches": [], "count": 0, "unregistered": await _unregistered(session, user, ip)}
     devs = await _visible_device_names(session, user, [r.device_id for r, _c in rows])
     custs = await _name_map(session, Customer.name, [r.customer_id for r, _c in rows])
     vendors = await vendor_map(session, [r.mac for r, _c in rows])
@@ -212,7 +217,16 @@ async def find_free_ip(
         "subnet_id": str(subnet.id),
         "cidr": str(subnet.cidr),
         "ip": ip,
+        "skipped_in_use": await _skipped_in_use(session, subnet),
     }
+
+
+async def _skipped_in_use(session: AsyncSession, subnet: Any) -> list[dict[str, Any]]:
+    """沒有 IP 記錄、但看得到在用而被跳過的位址（指示計的「未納管」）。要講出來：不說的話模型會以為系統
+    沒有這份資料，又自己去 ping 一輪（使用者 11-02）。"""
+    from app.services.unmanaged import for_subnet
+    rows = sorted(await for_subnet(session, subnet.id), key=lambda e: ipaddress.ip_address(e["ip"]))
+    return [{k: e.get(k) for k in ("ip", "sources", "last_seen_at", "mac", "hostname")} for e in rows[:50]]
 
 
 async def _resolve_subnet(
@@ -297,7 +311,8 @@ async def find_free_ips(
 ) -> dict[str, Any]:
     """找指定 subnet 內 count 個可用 IP；consecutive=True 要求連續一段。
 
-    回傳真實未配發的 IP（已排除 ip_addresses 既有紀錄），不要自行臆測。
+    回傳真實未配發的 IP（已排除 ip_addresses 既有紀錄、冷卻中、保留／DHCP 範圍，以及看得到在用的未納管位址），
+    不要自行臆測。被跳過的在用位址列在 skipped_in_use。
     """
     count = max(1, min(int(count), 256))
     subnet = await _resolve_subnet(
@@ -313,6 +328,7 @@ async def find_free_ips(
         "consecutive": consecutive,
         "found": len(ips),
         "ips": ips,
+        "skipped_in_use": await _skipped_in_use(session, subnet),
         "note": (
             "fewer free IPs than requested" if len(ips) < count and not consecutive
             else ("no consecutive run of that size" if consecutive and not ips else "ok")
@@ -420,6 +436,153 @@ async def _librenms_name(session: AsyncSession, ln_id: Any) -> str | None:
     return (ln.sysname or ln.hostname) if ln else None
 
 
+async def _vm_nics(session: AsyncSession, user: User, *, mac: str | None = None,
+                   ip: str | None = None) -> list[dict[str, Any]]:
+    """網卡 MAC 相符（或 guest agent 回報用了這個 IP）的 VM／CT：名稱、VMID、節點、叢集、平台、狀態、網卡。
+
+    使用者 11-03：印表機的 IP 被一台 VM 衝了，AI 只說「廠商是 Proxmox、在上行埠後面」，沒說是哪台 ——
+    系統明明有 VM 網卡的 MAC。VM 是全域資料（同 list_vms），只被授權部分物件的帳號不給。"""
+    from app.models.virt import VirtCluster, VirtualMachine, VMInterface
+    if not (mac or ip) or not await has_global_read(session, user):
+        return []
+    cond = VMInterface.mac == mac if mac else func.host(VMInterface.primary_ip) == ip
+    rows = (await session.execute(
+        select(VirtualMachine, VirtCluster.name, VirtCluster.type, VMInterface.name, VMInterface.mac,
+               VMInterface.primary_ip, VMInterface.bridge)
+        .join(VirtualMachine, VirtualMachine.id == VMInterface.vm_id)
+        .join(VirtCluster, VirtCluster.id == VirtualMachine.cluster_id)
+        .where(cond).order_by(VirtualMachine.name).limit(20))).all()
+    return [{"vm_name": vm.name, "vmid": vm.legacy_vmid, "kind": vm.kind, "node": vm.node, "cluster": cname,
+             "platform": ctype, "status": vm.status, "os_name": vm.os_name, "interface": iname,
+             "mac": str(imac) if imac else None, "ip": _host(iip), "bridge": bridge}
+            for vm, cname, ctype, iname, imac, iip, bridge in rows]
+
+
+#: arp_macs 只看最近這段時間的 ARP（太久以前的對應多半是換過機器，不是現在的衝突）
+_ARP_RECENT_DAYS = 7
+#: 沒有記錄的位址：ARP 看最近 30 天（與未納管目擊的保留期限相同）
+_ARP_UNREGISTERED_DAYS = 30
+
+
+async def _arp_mac_summary(session: AsyncSession, user: User, rows: list[Any], *,
+                           record_mac: str | None = None, with_record: bool = False,
+                           limit: int = 10) -> list[dict[str, Any]]:
+    """ARP 列（由新到舊）→ 每個 MAC 一筆：廠商、最早／最後看到、誰回報、來源、是哪台 VM 的網卡。
+
+    IP 衝突而 VM 沒有 guest agent 時，答案就在這裡：印表機的位址，ARP 卻也看到一個 Proxmox 的 MAC →
+    那是哪台 VM、在哪個節點（使用者 11-03）。呼叫端負責只給全域讀取的帳號（ARP 是全域資料）。"""
+    from app.services.anomaly import reporter_names
+    from app.services.unmanaged import usable_mac
+    by_mac: dict[str, dict[str, Any]] = {}
+    for a in rows:
+        m = str(a.mac)
+        if not usable_mac(m):
+            continue                       # 全零、殘缺、廣播：不是某一台機器
+        e = by_mac.get(m)
+        if e is None:
+            if len(by_mac) >= limit:
+                continue
+            e = by_mac[m] = {"mac": m, "first": a.first_seen_at, "last": a.last_seen_at,
+                             "devs": set(), "sources": set()}
+        if a.first_seen_at and (e["first"] is None or a.first_seen_at < e["first"]):
+            e["first"] = a.first_seen_at
+        if a.last_seen_at and (e["last"] is None or a.last_seen_at > e["last"]):
+            e["last"] = a.last_seen_at
+        e["sources"].add(str(a.source))
+        if a.device_id:
+            e["devs"].add(a.device_id)
+    names = await reporter_names(session, {d for e in by_mac.values() for d in e["devs"]})
+    out = []
+    for m, e in by_mac.items():
+        row: dict[str, Any] = {
+            "mac": m, "vendor": await vendor_for_mac(session, m),
+            "first_seen": _iso(e["first"]), "last_seen": _iso(e["last"]),
+            # 哪幾台設備的 ARP 表看到的（LibreNMS）；掃描代理／防火牆的看 sources
+            "seen_by": sorted(names.get(str(d), str(d)) for d in e["devs"]),
+            "sources": sorted(e["sources"]),
+            "vms": await _vm_nics(session, user, mac=m),
+        }
+        if with_record:
+            row["is_record_mac"] = bool(record_mac) and m == str(record_mac).lower()
+        out.append(row)
+    return out
+
+
+async def _arp_scope_for_record(session: AsyncSession, obj: IPAddress, ip: str, vis: Any) -> Any:
+    """某筆 IP 記錄看得到的 ARP 列（重疊網段：另一筆同位址記錄的子網路掃到的不是這筆的）。
+
+    受限帳號同 get_ip_history：只看這個子網路的列；沒有子網路歸屬的（LibreNMS）要這個子網路是唯一最細的容器。"""
+    from app.services.unmanaged import sole_container
+    if vis is not None:
+        sole = await sole_container(session, obj.subnet_id, ip)
+        return or_(ARPEntry.subnet_id == obj.subnet_id, and_(ARPEntry.subnet_id.is_(None), literal(sole)))
+    twins = [sid for (sid,) in (await session.execute(
+        select(IPAddress.subnet_id).where(IPAddress.ip == ip, IPAddress.subnet_id != obj.subnet_id)
+        .limit(100))).all()]
+    if not twins:
+        return literal(True)
+    from app.core.sqlin import not_in_values
+    return or_(ARPEntry.subnet_id.is_(None), not_in_values(ARPEntry.subnet_id, twins))
+
+
+async def _record_arp_macs(session: AsyncSession, user: User, obj: IPAddress, ip: str,
+                           vis: Any) -> list[dict[str, Any]]:
+    """這個 IP 最近 7 天在 ARP 上出現過的 MAC（最多 10 個），標出哪個是記錄上的、各是哪台 VM 的網卡。"""
+    from datetime import timedelta
+    if not await has_global_read(session, user):
+        return []
+    since = datetime.now(UTC) - timedelta(days=_ARP_RECENT_DAYS)
+    rows = list((await session.execute(
+        select(ARPEntry).where(ARPEntry.ip == ip, ARPEntry.last_seen_at >= since,
+                               await _arp_scope_for_record(session, obj, ip, vis))
+        .order_by(ARPEntry.last_seen_at.desc()).limit(200))).scalars().all())
+    return await _arp_mac_summary(session, user, rows, record_mac=str(obj.mac) if obj.mac else None,
+                                  with_record=True)
+
+
+async def _unregistered(session: AsyncSession, user: User, ip: str) -> dict[str, Any]:
+    """IPAM 沒有（看得到的）記錄的位址：系統還看到了什麼。
+
+    以前 get_ip_detail／search_ip 只回「查無」，模型就說系統沒有這個位址的資料 —— 其實掃描代理目擊過、
+    ARP 有它、VM 自己回報用了它、DHCP 有它的固定分配（2026-11-03 稽核）。
+    目擊照子網路可見性；ARP、VM、DHCP 固定分配是全域資料，只給全域讀取（受限的子網路只看那些子網路的 ARP 列）。"""
+    from datetime import timedelta
+
+    from app.models.dhcp import DHCPReservation
+    from app.models.unmanaged_sighting import UnmanagedSighting
+    vis = await visible_ids(session, user=user, object_type="subnet")
+    s_stmt = (select(UnmanagedSighting, Subnet.cidr).join(Subnet, Subnet.id == UnmanagedSighting.subnet_id)
+              .where(UnmanagedSighting.ip == ip))
+    if vis is not None:
+        s_stmt = s_stmt.where(in_values(UnmanagedSighting.subnet_id, vis) if vis else sa_false())
+    sightings = [{"subnet": str(cidr), "source": s.source, "mac": s.mac, "hostname": s.hostname,
+                  "first_seen": _iso(s.first_seen_at), "last_seen": _iso(s.last_seen_at)}
+                 for s, cidr in (await session.execute(
+                     s_stmt.order_by(UnmanagedSighting.last_seen_at.desc()).limit(20))).all()]
+    arp: list[dict[str, Any]] = []
+    reservations: list[dict[str, Any]] = []
+    if await has_global_read(session, user):
+        since = datetime.now(UTC) - timedelta(days=_ARP_UNREGISTERED_DAYS)
+        a_stmt = select(ARPEntry).where(ARPEntry.ip == ip, ARPEntry.last_seen_at >= since)
+        if vis is not None:
+            a_stmt = a_stmt.where(in_values(ARPEntry.subnet_id, vis) if vis else sa_false())
+        arp = await _arp_mac_summary(session, user, list((await session.execute(
+            a_stmt.order_by(ARPEntry.last_seen_at.desc()).limit(200))).scalars().all()))
+        reservations = [{"hostname": r.hostname, "mac": r.mac, "source_type": r.source_type,
+                         "source_name": r.source_name, "description": r.description}
+                        for r in (await session.execute(
+                            select(DHCPReservation).where(DHCPReservation.ip == ip).limit(20))).scalars().all()]
+    return {"sightings": sightings, "arp": arp, "vms": await _vm_nics(session, user, ip=ip),
+            "dhcp_reservations": reservations}
+
+
+async def _maintenance(session: AsyncSession, object_type: str, object_id: Any) -> list[dict[str, Any]]:
+    """目前涵蓋這個物件的維護（與物件頁的維護橫幅同一份判斷；看得到物件就看得到，同 REST）。"""
+    from app.services.maintenance import active_for_object
+    return [{"title": w.title, "behavior": w.behavior, "until": _iso(until)}
+            for w, until in await active_for_object(session, object_type, object_id)]
+
+
 async def trace_mac(
     session: AsyncSession, *, user: User, mac: str,
 ) -> dict[str, Any]:
@@ -524,6 +687,23 @@ async def trace_mac(
                     key=lambda r: (r["macs_on_port"] or 0, -(datetime.fromisoformat(r["last_seen"]).timestamp()
                                                             if r["last_seen"] else 0)))
     best = access[0] if access else (fdb_rows[0] if fdb_rows else None)
+
+    # ── 這個 MAC 是誰：IP 記錄（照子網路可見性）、裝置自己的連接埠（照裝置可見性）、DHCP 固定分配（全域）
+    from app.services.mac_history import device_ports_for_mac, dhcp_reservations_for_mac
+    rec_stmt = (select(IPAddress, Subnet.cidr).join(Subnet, Subnet.id == IPAddress.subnet_id)
+                .where(IPAddress.mac == mac))
+    if vis_sub is not None:
+        rec_stmt = rec_stmt.where(in_values(IPAddress.subnet_id, vis_sub) if vis_sub else sa_false())
+    recs = (await session.execute(rec_stmt.order_by(IPAddress.ip).limit(50))).all()
+    rec_devs = await _visible_device_names(session, user, [r.device_id for r, _c in recs])
+    rec_custs = await _name_map(session, Customer.name, [r.customer_id for r, _c in recs])
+    ipam_records = [{"ip": _host(r.ip), "subnet": str(cidr), "hostname": r.hostname,
+                     "effective_status": r.effective_status, "owner": r.owner,
+                     "device": rec_devs.get(r.device_id), "customer": rec_custs.get(r.customer_id)}
+                    for r, cidr in recs]
+    device_ports = await device_ports_for_mac(
+        session, mac, dev_ok=lambda did: vis_dev is None or (did is not None and did in vis_dev))
+    dhcp_res = await dhcp_reservations_for_mac(session, mac) if await has_global_read(session, user) else []
     return {
         "mac": mac,
         "vendor": await vendor_for_mac(session, mac),
@@ -535,7 +715,15 @@ async def trace_mac(
                  "macs_on_port": best["macs_on_port"], "role": best["role"]} if best else None),
         "arp_sightings": arp_rows,
         "fdb_sightings": fdb_rows,
-        "note": (f"fdb is the most likely access port. A port with more than {UPLINK_MAC_THRESHOLD} MACs "
+        # 這個 MAC 是哪台 VM／CT 的網卡（名稱、節點、叢集…）：上行埠後面的機器常常就是虛擬機
+        "vms": await _vm_nics(session, user, mac=mac),
+        # IPAM 裡用這個 MAC 的記錄、是哪台裝置自己的連接埠、DHCP 固定分配
+        "ipam_records": ipam_records,
+        "device_ports": device_ports,
+        "dhcp_reservations": dhcp_res,
+        "note": (f"vms lists the virtual machine whose NIC has this MAC (answer with its name and node); "
+                 "ipam_records, device_ports and dhcp_reservations also say whose MAC it is. "
+                 f"fdb is the most likely access port. A port with more than {UPLINK_MAC_THRESHOLD} MACs "
                  "behind it is an uplink/trunk (role=uplink) — the device is not plugged into it. "
                  "For the full history of this MAC use mac_history."),
     }
@@ -597,8 +785,9 @@ async def check_dns_consistency(
     """彙整 DNS 與 IPAM 資料一致性狀態（呼叫前需先跑 sync_server）：總數、各狀態、各 DNS 伺服器，
     以及最多 20 筆不一致的例子（與 GET /dns/consistency、/consistency/inconsistent 同一個範圍）。"""
     from app.models.dns import DNSServer, DNSZone
-    # 只看 IPAM 有對應的類型（與 GET /dns/consistency 一致）
-    ipam_types = DNSRecord.type.in_(("A", "AAAA", "PTR"))
+    from app.services.public_dns import internal_only
+    # 只看 IPAM 有對應的類型，公開 DNS 不對帳（與 GET /dns/consistency 一致）
+    ipam_types = and_(DNSRecord.type.in_(("A", "AAAA", "PTR")), internal_only(), *await _dns_zone_conds(session, user))
     rows = (
         await session.execute(
             select(DNSRecord.consistency_state, func.count())
@@ -629,7 +818,7 @@ async def check_dns_consistency(
         } for r, zone, srv in examples],
         "note": ("States: consistent = DNS and IPAM agree; dns_only = the record exists in DNS but IPAM has no "
                  "matching address; ipam_only = IPAM has it but DNS has no record; mismatch = both exist but "
-                 "the name or address differs. Only A/AAAA/PTR records are compared."),
+                 "the name or address differs. Only A/AAAA/PTR records of internal DNS are compared."),
     }
 
 
@@ -695,6 +884,7 @@ async def stats_overview(session: AsyncSession, *, user: User) -> dict[str, Any]
 
 async def list_racks(
     session: AsyncSession, *, user: User, limit: int = 200, location_id: str | None = None,
+    find_u: int | None = None, find_w: int | None = None,
 ) -> dict[str, Any]:
     """列出機櫃／層架（含所在地點、已掛裝置、每一列還剩多少空間）。問某機房要帶 location_id。
 
@@ -706,6 +896,14 @@ async def list_racks(
     還有空、還剩多少比例）與每台裝置的橫向／層內位置。
     """
     limit = max(1, min(int(limit), 500))
+    if find_u:                      # 找空位：跟畫面「找空位」同一份計算（含預留與電力）
+        from app.services import rack_space
+        from app.services.permission import has_global_read
+        v = await visible_ids(session, user=user, object_type="rack")
+        return await rack_space.find_space(
+            session, u_size=max(1, min(int(find_u), 60)), rack_face=None, power_w=int(find_w) if find_w else None,
+            location_id=_as_uuid(location_id, "location_id") if location_id else None,
+            visible_racks=None if v is None else set(v), with_power=await has_global_read(session, user), limit=min(limit, 50))
     stmt = (select(Rack, Location.name)
             .outerjoin(Location, Location.id == Rack.location_id))
     scope = "all"
@@ -739,9 +937,15 @@ async def list_racks(
             .order_by(Device.rack_id, Device.u_position)
         )).all():
             devs_by_rack.setdefault(rid, []).append(tuple(dev))
+    # 還沒過期的預留：那幾列不能再說是空的
+    from app.services import rack_space as _space
+    reserved: dict[Any, list[Any]] = {}
+    for rv in await _space.reservations_of(session, [r.id for r, _n in rows]) if rows else []:
+        reserved.setdefault(rv.rack_id, []).append(rv)
     out = []
     for rack, loc_name in rows:
         devs = devs_by_rack.get(rack.id, [])
+        resv = reserved.get(rack.id, [])
         kind = getattr(rack, "kind", None)
         levels = not uses_rack_units(kind)
         # 層架最上面那片板的上面也放得下 → 可放的位置比層數多一列
@@ -756,7 +960,7 @@ async def list_racks(
                     * (float(vsp or RACK_SLOTS) / RACK_SLOTS))
             for u in range(int(pos), int(pos) + int(sz or 1)):
                 area[u] = min(1.0, area.get(u, 0.0) + frac)
-        occupied_rows = set(area)
+        occupied_rows = set(area) | {u for r in resv for u in range(r.u_position, r.u_position + r.u_size)}
         used_u = len(occupied_rows)
         free_u = max(placeable - used_u, 0)
         # 完全空的列（給「還能放多大的裝置」參考）
@@ -773,6 +977,8 @@ async def list_racks(
                                                   rack.level_heights, int(rack.u_height or 0))]
                 if levels else None),
             "location": loc_name, "device_count": len(devs),
+            "reservations": [{"name": r.name, "u_position": r.u_position, "u_size": r.u_size, "rack_face": r.rack_face,
+                              "expires_at": r.expires_at.isoformat() if r.expires_at else None} for r in resv],
             "used_u": used_u, "free_u": free_u, "free_u_rows": free_rows,
             # 還有空位、但不是全空的那幾列（一層並排／疊放多台時最需要知道的就是這個）
             "rows_with_space": [
@@ -803,17 +1009,28 @@ async def list_racks(
 
 
 async def list_locations(
-    session: AsyncSession, *, user: User, limit: int = 200,
+    session: AsyncSession, *, user: User, limit: int = 200, location_id: str | None = None,
 ) -> dict[str, Any]:
     """列出地點（機房）：地址、座標、單位、有沒有平面圖、機櫃數、裝置數。
 
     可見性推進 SQL：以前先 LIMIT 再過濾，受限帳號看得到的地點只要排在後面就消失。
+    裝置數跟機房詳情同一套有效位置（機櫃的地點優先）。帶 location_id 時多回機房詳情的摘要
+    （未入櫃、位置衝突、規劃電力），跟畫面同一份計算（交接包 physical-v1.2）。
     """
+    from app.services import location_summary as ls
     limit = max(1, min(int(limit), 500))
     stmt = select(Location)
     vis = await visible_ids(session, user=user, object_type="location")
     if vis is not None:
         stmt = stmt.where(in_values(Location.id, vis) if vis else sa_false())
+    summary = None
+    if location_id:
+        lid = _as_uuid(location_id, "location_id")
+        loc = await session.get(Location, lid)
+        if loc is None or (vis is not None and lid not in vis):
+            raise IPAMToolError("location not found or not visible to this user")
+        summary = {"name": loc.name, **await ls.summary(session, user, await ls.scope(session, user, lid))}
+        stmt = stmt.where(Location.id == lid)
     total = await _count(session, stmt)
     rows = list((await session.execute(stmt.order_by(Location.name).limit(limit))).scalars().all())
     ids = [loc.id for loc in rows]
@@ -823,9 +1040,7 @@ async def list_locations(
         rack_n = {lid: int(n) for lid, n in (await session.execute(
             select(Rack.location_id, func.count()).where(in_values(Rack.location_id, ids))
             .group_by(Rack.location_id))).all()}
-        dev_n = {lid: int(n) for lid, n in (await session.execute(
-            select(Device.location_id, func.count()).where(in_values(Device.location_id, ids))
-            .group_by(Device.location_id))).all()}
+        dev_n = await ls.effective_device_counts(session, user, ids)
     custs = await _name_map(session, Customer.name, [loc.customer_id for loc in rows])
     out = [{
         "id": str(loc.id), "name": loc.name, "address": loc.address,
@@ -835,15 +1050,28 @@ async def list_locations(
         "customer_id": str(loc.customer_id) if loc.customer_id else None,
         "customer": custs.get(loc.customer_id),
         "has_floor_plan": bool(loc.floor_plan_path),
+        # 沒設定房間尺寸的不列（省字數）
+        **({"room_width_mm": loc.room_width_mm, "room_depth_mm": loc.room_depth_mm}
+           if loc.room_width_mm and loc.room_depth_mm else {}),
         "description": loc.description,
     } for loc in rows]
-    return {"locations": out, "count": len(out), **_page(total, len(out))}
+    return {"locations": out, "count": len(out), **_page(total, len(out)),
+            **({"summary": summary} if summary is not None else {})}
+
+
+def _lifecycle(d: Device) -> dict[str, Any]:
+    """資產生命週期與遠端管理位址；日期、資產編號、管理位址沒填的不列（多數裝置沒有，省字數）。"""
+    dates = {k: getattr(d, k) for k in ("purchased_on", "warranty_until", "support_until")}
+    return {"lifecycle": d.lifecycle, **({"asset_tag": d.asset_tag} if d.asset_tag else {}),
+            **({"mgmt_address": d.mgmt_address} if d.mgmt_address else {}),
+            **{k: v.isoformat() for k, v in dates.items() if v is not None}}
 
 
 async def list_devices(
     session: AsyncSession, *, user: User,
     name: str | None = None, type: str | None = None, limit: int = 100,
-    location_id: str | None = None, rack_id: str | None = None,
+    location_id: str | None = None, rack_id: str | None = None, group: str | None = None,
+    lifecycle: str | None = None, due: str | None = None,
 ) -> dict[str, Any]:
     """列出/搜尋裝置（可給 name 子字串或 type 過濾）：畫面「裝置」清單的欄位（主要 IP、類型、虛實、
     製造商、型號、序號、地點、機櫃、單位、說明）＋機櫃位置與 IP 數。其餘（各 IP 明細、VLAN、連接埠、
@@ -858,6 +1086,12 @@ async def list_devices(
         stmt = stmt.where(Device.name.ilike(f"%{name}%"))
     if type:
         stmt = stmt.where(Device.type == type)
+    if lifecycle:
+        stmt = stmt.where(Device.lifecycle == lifecycle)
+    if due in ("soon", "expired", "missing"):
+        from app.services.device_lifecycle import due_condition
+        from app.services.domains import today as local_today
+        stmt = stmt.where(due_condition(due, local_today()))
     scope = "all"
     if location_id:
         stmt = stmt.where(Device.location_id == _as_uuid(location_id, "location_id"))
@@ -865,6 +1099,14 @@ async def list_devices(
     if rack_id:
         stmt = stmt.where(Device.rack_id == _as_uuid(rack_id, "rack_id"))
         scope = f"rack:{rack_id}"
+    # 裝置群組（堆疊／HA）：名稱子字串；「*」＝有群組的全部（2026-11-07：問「有哪些 HA 群組」以前沒工具可叫）
+    from app.models.device_group import DeviceGroup
+    if group and group.strip():
+        stmt = stmt.where(Device.group_id.is_not(None))
+        if group.strip() != "*":
+            stmt = stmt.where(Device.group_id.in_(
+                select(DeviceGroup.id).where(DeviceGroup.name.ilike(f"%{group.strip()}%"))))
+        scope = f"group:{group.strip()}"
     # 可見性推進 SQL：先截斷再過濾會讓受限帳號拿到不足 limit 的結果，
     # 且總數會把看不到的也算進去
     vis = await visible_ids(session, user=user, object_type="device")
@@ -883,6 +1125,9 @@ async def list_devices(
     custs = await _name_map(session, Customer.name, [d.customer_id for d in rows])
     locs = await _name_map(session, Location.name, [d.location_id for d in rows])
     racks = await _name_map(session, Rack.name, [d.rack_id for d in rows])
+    gids = {d.group_id for d in rows if d.group_id}
+    groups = {g.id: g for g in (await session.execute(
+        select(DeviceGroup).where(DeviceGroup.id.in_(gids)))).scalars().all()} if gids else {}   # bounded: ≤ limit
     # 主要 IP 與畫面同一套解析：primary_ip → LibreNMS 管理 IP → 名稱本身是 IP
     from app.api.v1.endpoints.devices import _resolve_device_ips
     ip_map = await _resolve_device_ips(session, rows)
@@ -899,7 +1144,7 @@ async def list_devices(
             "id": str(d.id), "name": d.name, "type": d.type, "fqdn": d.fqdn,
             "primary_ip": ip_map.get(d.id),
             "is_virtual": (d.name or "").strip().lower() in vm_names,
-            "vendor": d.vendor, "model": d.model, "serial": d.serial,
+            "vendor": d.vendor, "model": d.model, "serial": d.serial, **_lifecycle(d),
             "description": d.description, "ip_count": ip_n.get(d.id, 0),
             "customer": custs.get(d.customer_id),
             "location": locs.get(d.location_id),
@@ -910,8 +1155,33 @@ async def list_devices(
             "rack_slot": d.rack_slot, "rack_slot_span": d.rack_slot_span,
             "rack_vslot": d.rack_vslot, "rack_vslot_span": d.rack_vslot_span,
             "rack_id": str(d.rack_id) if d.rack_id else None,
+            "group": ({"name": groups[d.group_id].name, "kind": groups[d.group_id].kind, "role": d.group_role,
+                       "order": d.group_order} if d.group_id in groups else None),
         })
     return {"scope": scope, "count": total, **_page(total, len(out)), "devices": out}
+
+
+async def _device_group(session: AsyncSession, dev: Device, vis_dev: set[uuid.UUID] | None,
+                        vis_ip: set[uuid.UUID] | None) -> dict[str, Any] | None:
+    if not dev.group_id:
+        return None
+    from app.models.device_group import DeviceGroup
+    from app.services.device_groups import members_of
+    g = await session.get(DeviceGroup, dev.group_id)
+    if g is None:
+        return None
+    members = [m for m in await members_of(session, g.id) if vis_dev is None or m.id in vis_dev]
+    racks = await _name_map(session, Rack.name, [m.rack_id for m in members])
+    rep = next((m.name for m in members if m.id == g.representative_id), None)
+    ips = (await session.execute(select(IPAddress.id, IPAddress.ip).where(IPAddress.device_group_id == g.id)
+                                 .order_by(IPAddress.ip))).all()
+    return {
+        "name": g.name, "kind": g.kind, "role": dev.group_role, "order": dev.group_order,
+        "representative": rep,
+        "members": [{"name": m.name, "role": m.group_role, "order": m.group_order, "rack": racks.get(m.rack_id),
+                     "u_position": m.u_position} for m in members],
+        "shared_ips": [_host(ip) for iid, ip in ips if vis_ip is None or iid in vis_ip],
+    }
 
 
 async def get_device(
@@ -1038,16 +1308,19 @@ async def get_device(
     ports = [{"name": n, "type": t, "mac": m, "description": d,
               "peer_device": peer_devs.get(pd), "peer_port": pn if pd in peer_devs else None}
              for n, t, m, d, pn, pd in port_rows]
+    from app.services.device_cards import card_name, device_cards
+    cards = [{"slot": b["label"], "card": card_name(b["card"]["card"]), "serial": b["card"]["serial"], "notes": b["card"]["notes"],
+              "ports": [p["name"] for p in b["card"]["ports"]]} for b in (await device_cards(session, dev))["bays"] if b["card"]]
     # LibreNMS 與其他整合（與 REST /devices/{id}/librenms、/integrations 同一份資料、同一層權限：裝置可讀）
     from app.api.v1.endpoints.devices import get_device_integrations, get_device_librenms
     librenms = await get_device_librenms(device_id=dev.id, _user=user, session=session)
-    integrations = await get_device_integrations(device_id=dev.id, _user=user, session=session)
+    integrations = await get_device_integrations(device_id=dev.id, user=user, session=session)
     if integrations.get("ocs"):
         integrations["ocs"].pop("hw", None)      # 硬體明細很長；要看找 get_ip_detail 的 ocs_hardware
     return {
         "id": str(dev.id), "name": dev.name, "type": dev.type, "type_source": dev.type_source,
         "fqdn": dev.fqdn, "primary_ip": primary_ip, "is_virtual": is_virtual, "virt_vm": virt_vm,
-        "vendor": dev.vendor, "model": dev.model, "serial": dev.serial,
+        "vendor": dev.vendor, "model": dev.model, "serial": dev.serial, **_lifecycle(dev),
         "description": dev.description,
         "customer": cust.name if cust else None,
         "location": loc.name if loc else None,
@@ -1057,6 +1330,8 @@ async def get_device(
         "rack_slot": dev.rack_slot, "rack_slot_span": dev.rack_slot_span,
         "rack_vslot": dev.rack_vslot, "rack_vslot_span": dev.rack_vslot_span,
         "rack": rack_info,
+        # 裝置群組（堆疊／HA／叢集）：同組成員、角色與序號、整組共用的 IP（只列看得到的）
+        "group": await _device_group(session, dev, vis, vis_ip),
         "custom_fields": dev.custom_fields or None,
         **await _timestamps(session, Device, dev.id),
         "ips": [{"ip": _host(o.ip), "subnet": str(cidr), "hostname": o.hostname,
@@ -1067,10 +1342,73 @@ async def get_device(
                 for o, cidr in ips],
         "vlans": [{"number": n, "name": nm} for n, nm in vlans],
         "ports": ports, "port_count": port_total, "ports_truncated": port_total > len(ports),
-        "power_ports": power_ports,
+        "power_ports": power_ports, "cards": cards,
+        # 目前涵蓋這台裝置的維護（維護中不告警）
+        "maintenance": await _maintenance(session, "device", dev.id),
+        # 上面跑的 VM、接的電路、VPN 通道、向供應商租用（全域資料）
+        **await _device_infra(session, user, dev),
         "librenms": librenms,
         "integrations": integrations,
     }
+
+
+async def _device_infra(session: AsyncSession, user: User, dev: Device) -> dict[str, Any]:
+    """裝置頁之外、但跟這台裝置有關的全域資料：上面跑的 VM（虛擬化主機）、電路、VPN 通道、租用設備。
+
+    以前問「這台 PVE 節點上有哪些 VM」「這台路由器接哪條電路、要不要歸還」，get_device 都沒有，模型就說沒有。
+    VM／電路／VPN／租用的清單工具都要全域讀取，這裡同一層：只被授權部分物件的帳號拿到空的（count 是 None＝不知道）。"""
+    empty: dict[str, Any] = {"hosted_vm_count": None, "hosted_vms": [], "circuits": [], "vpn_tunnels": [],
+                             "lease": None}
+    if not await has_global_read(session, user):
+        return empty
+    from app.models.advanced import Circuit, DeviceLease, Provider
+    from app.models.physical import VPNTunnel
+    from app.models.virt import VirtCluster, VirtualMachine
+    # 跑在這台上的 VM：同 relation_chain.vm_host_device —— VM 記錄連到這台，或（沒連時）節點名稱＝裝置名稱／FQDN；
+    # 跟裝置同名的那台是這台自己（裝置記錄的是 VM 的客體），不算
+    own = (dev.name or "").strip().lower()
+    names = [n for n in {own, (dev.fqdn or "").strip().lower()} if n]
+    cond = VirtualMachine.device_id == dev.id
+    if names:
+        cond = or_(cond, and_(VirtualMachine.device_id.is_(None),
+                              func.lower(VirtualMachine.node).in_(names)))  # bounded: 名稱與 FQDN 兩個
+    vm_stmt = select(VirtualMachine).where(cond, func.lower(VirtualMachine.name) != own)
+    vm_total = await _count_rows(session, vm_stmt)
+    vms = list((await session.execute(vm_stmt.order_by(VirtualMachine.name).limit(50))).scalars().all())
+    vm_ips = await _name_map(session, IPAddress.ip, [v.primary_ip_id for v in vms])
+    clusters = await _name_map(session, VirtCluster.name, [v.cluster_id for v in vms])
+    hosted = [{"name": v.name, "vmid": v.legacy_vmid, "kind": v.kind, "status": v.status,
+               "cluster": clusters.get(v.cluster_id), "primary_ip": _host(vm_ips.get(v.primary_ip_id))}
+              for v in vms]
+    circuits = [{"cid": c.cid, "provider": pname, "status": c.status, "ip_address": c.ip_address,
+                 "contract_end_date": _date_only(c.contract_end_date)}
+                for c, pname in (await session.execute(
+                    select(Circuit, Provider.name).outerjoin(Provider, Provider.id == Circuit.provider_id)
+                    .where(Circuit.device_id == dev.id).order_by(Circuit.cid).limit(50))).all()]
+    tunnels = list((await session.execute(
+        select(VPNTunnel).where(or_(VPNTunnel.a_device_id == dev.id, VPNTunnel.b_device_id == dev.id))
+        .order_by(VPNTunnel.name).limit(50))).scalars().all())
+    peers = await _visible_device_names(session, user, [
+        t.b_device_id if t.a_device_id == dev.id else t.a_device_id for t in tunnels])
+    vpn = []
+    for t in tunnels:
+        a_side = t.a_device_id == dev.id
+        peer_id = t.b_device_id if a_side else t.a_device_id
+        vpn.append({"name": t.name, "type": t.type, "status": t.status,
+                    "peer_device": peers.get(peer_id), "peer_endpoint": t.b_endpoint if a_side else t.a_endpoint,
+                    "pairing_method": t.pairing_method})
+    lease_row = (await session.execute(
+        select(DeviceLease, Provider.name, Circuit.cid)
+        .outerjoin(Provider, Provider.id == DeviceLease.provider_id)
+        .outerjoin(Circuit, Circuit.id == DeviceLease.circuit_id)
+        .where(DeviceLease.device_id == dev.id))).first()
+    lease = None
+    if lease_row is not None:
+        ls, pname, cid = lease_row
+        lease = {"provider": pname, "circuit": cid, "return_required": ls.return_required,
+                 "return_due": ls.return_due.isoformat() if ls.return_due else None, "note": ls.note}
+    return {"hosted_vm_count": vm_total, "hosted_vms": hosted, "circuits": circuits, "vpn_tunnels": vpn,
+            "lease": lease}
 
 
 async def list_customers(
@@ -1102,6 +1440,15 @@ async def list_customers(
     return {"customers": out, "count": len(out), **_page(total, len(out))}
 
 
+async def _seen_devices(session: AsyncSession, user: User, ids: Any, *, limited: bool) -> set[Any]:
+    """帶裝置名稱時用：逐台授權的帳號只給它看得到的裝置。"""
+    want = {i for i in ids if i}
+    if not limited or not want:
+        return want
+    vis = await visible_ids(session, user=user, object_type="device")
+    return want if vis is None else want & vis
+
+
 async def list_nat(
     session: AsyncSession, *, user: User, limit: int = 100,
     subnet_cidr: str | None = None, subnet_id: str | None = None,
@@ -1115,6 +1462,12 @@ async def list_nat(
         in_scope = select(IPAddress.id).where(in_values(IPAddress.subnet_id, scope_ids))
         stmt = stmt.where(NATTranslation.src_ip_id.in_(in_scope)
                           | NATTranslation.dst_ip_id.in_(in_scope))
+    # 只看得到某幾台防火牆的帳號：只有那幾台同步來的規則（同 REST /nat）
+    from app.services.permission import firewall_data_scope, firewall_origin_cond
+    fw_scope = await firewall_data_scope(session, user)
+    mine = firewall_origin_cond(NATTranslation.source_origin, fw_scope)
+    if mine is not None:
+        stmt = stmt.where(mine)
     total = await _count_rows(session, stmt)
     rows = list((await session.execute(
         stmt.order_by(NATTranslation.name).limit(limit)
@@ -1122,7 +1475,8 @@ async def list_nat(
     ip_ids = {i for r in rows for i in (r.src_ip_id, r.dst_ip_id) if i}
     ips = {i: _inet_host(v) for i, v in (await session.execute(
         select(IPAddress.id, IPAddress.ip).where(in_values(IPAddress.id, ip_ids)))).all()} if ip_ids else {}
-    devs = await _names_for_ids(session, Device, {r.device_id for r in rows})
+    devs = await _names_for_ids(session, Device, await _seen_devices(
+        session, user, {r.device_id for r in rows}, limited=fw_scope is not None))
     fw_names = await _firewall_name_map(session)
     out = []
     for r in rows:
@@ -1134,6 +1488,7 @@ async def list_nat(
             "interface": r.src_interface, "protocol": r.protocol,
             "ip_version": r.ip_version, "disabled": r.disabled, "no_rdr": r.no_rdr, "log": r.log,
             # 來源 / 目的：優先顯示關聯到的 jt-ipam IP，否則顯示防火牆上的別名；*_not＝「除了這些以外」
+            "external_address": r.ext_address,      # 對外的公網位址（防火牆規則上寫的）
             "src_ip": ips.get(r.src_ip_id), "src_alias": r.src_alias, "src_not": r.src_not,
             "src_port": r.src_port, "src_port_to": r.src_port_to, "src_port_alias": r.src_port_alias,
             "dst_ip": ips.get(r.dst_ip_id), "dst_alias": r.dst_alias, "dst_not": r.dst_not,
@@ -1202,11 +1557,16 @@ async def list_vpn_tunnels(session: AsyncSession, *, user: User, limit: int = 20
     from app.models.physical import VPNTunnel
 
     lim = _clamp_limit(limit)
-    total = await _count_rows(session, select(VPNTunnel))
+    from app.services.permission import firewall_data_scope, firewall_origin_cond
+    fw_scope = await firewall_data_scope(session, user)
+    mine = firewall_origin_cond(VPNTunnel.source_origin, fw_scope)
+    stmt = select(VPNTunnel) if mine is None else select(VPNTunnel).where(mine)
+    total = await _count_rows(session, stmt)
     rows = list((await session.execute(
-        select(VPNTunnel).order_by(VPNTunnel.name).limit(lim)
+        stmt.order_by(VPNTunnel.name).limit(lim)
     )).scalars().all())
-    dev_ids = {d for t in rows for d in (t.a_device_id, t.b_device_id) if d}
+    dev_ids = await _seen_devices(session, user, {d for t in rows for d in (t.a_device_id, t.b_device_id)},
+                                  limited=fw_scope is not None)
     # 解析每台 device 的名稱與管理 IP（讓答案能說「VPN 做在哪台裝置 / 哪個 IP 上」）
     names: dict[Any, str] = {}
     dev_pip: dict[Any, Any] = {}
@@ -1239,11 +1599,29 @@ async def list_vpn_tunnels(session: AsyncSession, *, user: User, limit: int = 20
         return None
 
     fw_names = await _firewall_name_map(session)
+    from app.models.advanced import Contact, ContactAssignment, ContactRole
+    from app.services.circuit_links import circuits_carrying
+    contacts: dict[Any, list[dict[str, Any]]] = {}
+    if rows and fw_scope is None:      # 聯絡人與電路是全域資料：逐台授權的帳號不給
+        for asg, who, role in (await session.execute(
+                select(ContactAssignment, Contact, ContactRole)
+                .join(Contact, Contact.id == ContactAssignment.contact_id)
+                .outerjoin(ContactRole, ContactRole.id == ContactAssignment.role_id)
+                .where(ContactAssignment.object_type == "vpn_tunnel",
+                       in_values(ContactAssignment.object_id, [t.id for t in rows]))
+                .order_by(ContactAssignment.priority.desc(), Contact.name))).all():
+            contacts.setdefault(asg.object_id, []).append(
+                {"name": who.name, "role": (role.builtin_key or role.name) if role else None,
+                 "phone": who.phone, "email": who.email})
     out = []
     for t in rows:
         source, fw = _sync_origin(t.source_origin, fw_names)
+        carried = []
+        for side, ep in (("a", t.a_endpoint), ("b", t.b_endpoint)) if fw_scope is None else ():
+            carried += [{"side": side, "circuit": c.cid} for c in await circuits_carrying(session, ep)]
         out.append({
             "id": str(t.id), "name": t.name, "type": t.type, "status": t.status,
+            "contacts": contacts.get(t.id, []), "carried_by_circuits": carried,
             "source": source, "firewall": fw,
             "a_device": names.get(t.a_device_id),
             "a_device_ip": _dev_ip(t.a_device_id),
@@ -1290,21 +1668,36 @@ async def recent_ip_changes(
         **_page(min(n, _COUNT_CAP), len(rows)), "total_is_lower_bound": n > _COUNT_CAP}
 
 
+async def _dns_zone_conds(session: AsyncSession, user: User) -> list[Any]:
+    """只看使用者被授權的 DNS 網域；看得到全部時沒有條件。"""
+    scope = await dns_zone_scope(session, user)
+    return [] if scope is None else [in_values(DNSRecord.zone_id, scope)]
+
+
 async def dns_lookup(session: AsyncSession, *, user: User, name: str) -> dict[str, Any]:
     """用名稱（hostname / FQDN 子字串）查 DNS 紀錄：每筆帶 TTL、所在 zone 與 DNS 伺服器、一致性、對應的 IPAM 位址。"""
     from app.models.dns import DNSServer, DNSZone
-    stmt = (select(DNSRecord, DNSZone.name, DNSServer.name)
+    stmt = (select(DNSRecord, DNSZone.name, DNSServer.name, DNSServer.type)
             .join(DNSZone, DNSZone.id == DNSRecord.zone_id).join(DNSServer, DNSServer.id == DNSZone.server_id)
-            .where(DNSRecord.name.ilike(f"%{name}%")))
+            .where(DNSRecord.name.ilike(f"%{name}%"), *await _dns_zone_conds(session, user)))
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(DNSRecord.name, DNSRecord.type).limit(50))).all()
-    ip_ids = {r.ipam_address_id for r, _z, _s in rows if r.ipam_address_id}
+    ip_ids = {r.ipam_address_id for r, *_ in rows if r.ipam_address_id}
+    ip_ids = set(await filter_visible(session, user=user, object_type="ip", object_ids=list(ip_ids)))
     ips = {i: _inet_host(v) for i, v in (await session.execute(
         select(IPAddress.id, IPAddress.ip).where(in_values(IPAddress.id, ip_ids)))).all()} if ip_ids else {}
     return {**_page_meta(total, len(rows)), "count": total, "records": [{
         "name": r.name, "type": r.type, "value": r.value, "ttl": r.ttl, "zone": zone, "server": srv,
-        "consistency_state": r.consistency_state, "ipam_ip": ips.get(r.ipam_address_id),
-    } for r, zone, srv in rows]}
+        **_dns_public_fields(r, stype), "ipam_ip": ips.get(r.ipam_address_id),
+    } for r, zone, srv, stype in rows]}
+
+
+def _dns_public_fields(r: DNSRecord, server_type: str) -> dict[str, Any]:
+    """公開 DNS（Cloudflare）的紀錄不跟 IPAM 對帳：不給一致性，改給「經不經過代理」與備註。"""
+    from app.services.public_dns import is_public
+    if not is_public(server_type):
+        return {"consistency_state": r.consistency_state}
+    return {"public_dns": True, "proxied": r.proxied, "comment": r.comment}
 
 
 async def global_search(session: AsyncSession, *, user: User, q: str) -> dict[str, Any]:
@@ -1591,7 +1984,28 @@ async def switch_port_for_ip(
     # 越少 MAC 越像存取埠；同樣多時最近看到的排前面（兩段穩定排序）
     locs.sort(key=lambda x: x["last_seen_at"] or "", reverse=True)
     locs.sort(key=lambda x: x["macs_on_port"] or 9999)
-    return {**base, "mac": mac, "locations": locs, "likely_access_port": locs[0] if locs else None}
+    # 埠的 VLAN 設定（0256）與子網路登記的 VLAN：主機接的埠設定裡沒有這個子網路的 VLAN＝接錯埠或埠設錯
+    from app.models.physical import DevicePort
+    from app.models.vlan import VLAN
+    pv: dict[tuple[str, str], Any] = {}
+    keys = {(loc["switch_device_id"], loc["port"]) for loc in locs if loc["switch_device_id"] and loc["port"]}
+    if keys:
+        for p in (await session.execute(select(DevicePort).where(
+                in_values(DevicePort.device_id, {uuid.UUID(d) for d, _p in keys}),
+                in_values(DevicePort.name, {pn for _d, pn in keys})))).scalars():
+            pv[(str(p.device_id), p.name)] = p
+    for loc in locs:
+        p = pv.get((loc["switch_device_id"], loc["port"]))
+        loc["port_vlan"] = None if p is None or not (p.vlan_mode or p.pvid) else {
+            "mode": p.vlan_mode, "pvid": p.pvid, "untagged": p.untagged_vlans, "tagged": p.tagged_vlans}
+    subnet_vlan = await session.scalar(select(VLAN.number).join(Subnet, Subnet.vlan_id == VLAN.id)
+                                       .where(Subnet.id == ipa.subnet_id))
+    best = locs[0] if locs else None
+    bv = (best or {}).get("port_vlan")
+    mismatch = bool(subnet_vlan and bv and bv["mode"] in ("access", "trunk")
+                    and subnet_vlan not in (bv["untagged"] or []) + (bv["tagged"] or []))
+    return {**base, "mac": mac, "locations": locs, "likely_access_port": best,
+            "subnet_vlan": subnet_vlan, "vlan_mismatch": mismatch}
 
 
 # ─────────────────── 寫入工具（admin only）───────────────────
@@ -1836,6 +2250,14 @@ async def get_ip_history(
     }
 
 
+async def _ip_group_name(session: AsyncSession, obj: IPAddress) -> str | None:
+    if not obj.device_group_id:
+        return None
+    from app.models.device_group import DeviceGroup
+    g = await session.get(DeviceGroup, obj.device_group_id)
+    return g.name if g else None
+
+
 async def get_ip_detail(session: AsyncSession, *, user: User, ip: str) -> dict[str, Any]:
     """單一 IP 的完整資料：IP 編輯表單與詳細資料頁上的每個欄位。
 
@@ -1854,11 +2276,12 @@ async def get_ip_detail(session: AsyncSession, *, user: User, ip: str) -> dict[s
     stmt = select(IPAddress).where(IPAddress.ip == ip)
     if vis is not None:                      # None＝全部可見（admin 或萬用授權）
         if not vis:
-            return {"found": False, "ip": ip}
+            return {"found": False, "ip": ip, "unregistered": await _unregistered(session, user, ip)}
         stmt = stmt.where(in_values(IPAddress.subnet_id, vis))
     found = list((await session.execute(stmt.order_by(IPAddress.subnet_id).limit(20))).scalars().all())
     if not found:
-        return {"found": False, "ip": ip}
+        # 沒有記錄不等於系統沒看過：目擊、ARP、VM 回報、DHCP 固定分配
+        return {"found": False, "ip": ip, "unregistered": await _unregistered(session, user, ip)}
     obj = found[0]
     sub = await session.get(Subnet, obj.subnet_id) if obj.subnet_id else None
     devs = await _visible_device_names(session, user, [obj.device_id])
@@ -1880,9 +2303,17 @@ async def get_ip_detail(session: AsyncSession, *, user: User, ip: str) -> dict[s
         cidrs = await _name_map(session, Subnet.cidr, [o.subnet_id for o in found[1:]])
         others = [{"subnet": str(cidrs.get(o.subnet_id)), "subnet_id": str(o.subnet_id),
                    "hostname": o.hostname, "effective_status": o.effective_status} for o in found[1:]]
+    mac_txt = str(obj.mac) if obj.mac else None
     return {
         "found": True,
         **_ip_fields(obj),
+        # 這個 IP 的 MAC 是哪台 VM 的網卡；哪台 VM 自己回報用了這個 IP（IP 衝突時就是對方）
+        "vms_with_this_mac": await _vm_nics(session, user, mac=mac_txt) if mac_txt else [],
+        "vms_reporting_this_ip": await _vm_nics(session, user, ip=_host(obj.ip)),
+        # 最近在 ARP 上用這個 IP 的每個 MAC（is_record_mac＝記錄上的那個；其他的＝衝突的對方，vms 是哪台 VM）
+        "arp_macs": await _record_arp_macs(session, user, obj, ip, vis),
+        # 目前涵蓋這個 IP 的維護（維護中不告警）
+        "maintenance": await _maintenance(session, "ip", obj.id),
         "subnet": str(sub.cidr) if sub else None,
         "subnet_description": sub.description if sub else None,
         "hostname_source_pin": obj.hostname_source_pin,
@@ -1890,6 +2321,8 @@ async def get_ip_detail(session: AsyncSession, *, user: User, ip: str) -> dict[s
         "mac_vendor": await vendor_for_mac(session, obj.mac),
         "device": devs.get(obj.device_id),
         "device_id": str(obj.device_id) if obj.device_id else None,
+        # 共用給裝置群組的 IP（堆疊管理 IP、HA 虛擬 IP）：device 是群組的代表裝置
+        "device_group": await _ip_group_name(session, obj),
         "customer": cust.name if cust else None,
         "customer_id": str(obj.customer_id) if obj.customer_id else None,
         # 「上線跟著裝置」這一輪的依據是同裝置的哪個位址
@@ -1924,6 +2357,8 @@ async def get_ip_detail(session: AsyncSession, *, user: User, ip: str) -> dict[s
         "ocs_hardware": obj.ocs_hw,
         # RustDesk Server（開源版）：對應到這個 IP 的 RustDesk ID 與線上狀態（不帶連線網址）
         "rustdesk": await _rustdesk_brief(session, obj.id),
+        # Kubernetes：哪個叢集的節點、哪個 Service／Pod 在用、哪些網域名稱指向它（同 IP 詳細頁的卡片）
+        "kubernetes": await _k8s_brief(session, obj.id),
         # OS 偵測（依來源優先序 scanner/librenms/wazuh 解析）+ 探測項目
         **_os,
         "effective_probes": await _effective_probes(session, sub, obj),
@@ -2034,6 +2469,10 @@ async def list_subnet_ips(
     has_more = off + len(rows) < total
     devs = await _visible_device_names(session, user, [r.device_id for r in rows])
     vendors = await vendor_map(session, [r.mac for r in rows])
+    extra: dict[str, Any] = {}
+    if off == 0:
+        # 看得到在用、但沒有記錄的位址（指示計的「未納管」，前 50 個）：問「這個網段哪些 IP 在用」時也算
+        extra["unmanaged"] = await _skipped_in_use(session, sub)
     return {
         "subnet": str(sub.cidr),
         "count": len(rows),
@@ -2055,6 +2494,8 @@ async def list_subnet_ips(
             "os_family": r.os_family, "os_guess": r.os_guess,
             "last_seen": _ip_last_seen(r), "discovery_source": r.discovery_source,
         } for r in rows],
+        # 放在清單後面：結果過長時從尾巴截掉的是這段，不是記錄
+        **extra,
     }
 
 
@@ -2143,7 +2584,7 @@ def _public_extra_config(raw: Any) -> dict[str, Any] | None:
 
 
 async def _firewall_name_map(session: AsyncSession) -> dict[str, str]:
-    """六家防火牆（含 Check Point 管理伺服器、MikroTik 路由器）的 id（字串）→ 名稱。"""
+    """各家防火牆（含 Check Point 管理伺服器、MikroTik／VyOS／OpenWrt／DrayTek 路由器）的 id（字串）→ 名稱。"""
     out: dict[str, str] = {}
     for _vendor, model in _firewall_vendor_models():
         out.update({str(i): n for i, n in (await session.execute(select(model.id, model.name))).all()})
@@ -2159,7 +2600,7 @@ def _sync_origin(origin: str | None, fw_names: dict[str, str]) -> tuple[str, str
 
 
 async def list_firewalls(session: AsyncSession, *, user: User, limit: int = 200) -> dict[str, Any]:
-    """所有防火牆清單：OPNsense / pfSense / FortiGate / Palo Alto / Check Point（管理伺服器）/ MikroTik。
+    """所有防火牆清單：OPNsense / pfSense / FortiGate / Palo Alto / Sophos / Check Point（管理伺服器）/ MikroTik / VyOS / OpenWrt / DrayTek。
     每筆帶 `vendor` 與編輯畫面上的設定（同步項目、間隔、驗證憑證、限定子網路、VDOM／vsys／網域…），不含密鑰。
 
     **所有廠牌一起回**：只回其中一種的話，模型會拿一份不完整的清單當成全部去回答
@@ -2170,11 +2611,15 @@ async def list_firewalls(session: AsyncSession, *, user: User, limit: int = 200)
     lim = _clamp_limit(limit, 200)
     total = 0
     rows: list[tuple[str, Any]] = []
+    from app.services.permission import firewall_scope
+    fw_scope = await firewall_scope(session, user)
+    limited = not await has_global_read(session, user)
     for vendor, model in _firewall_vendor_models():
-        total += await _count_rows(session, select(model))
+        base = select(model) if fw_scope is None else select(model).where(in_values(model.id, fw_scope))
+        total += await _count_rows(session, base)
         if len(rows) < lim:
             rows.extend((vendor, f) for f in (await session.execute(
-                select(model).order_by(model.name).limit(lim - len(rows)))).scalars().all())
+                base.order_by(model.name).limit(lim - len(rows)))).scalars().all())
     scope_ids: list[Any] = []
     for _v, f in rows:
         scope_ids.extend(getattr(f, "scope_subnet_ids", None) or [])
@@ -2210,6 +2655,15 @@ async def list_firewalls(session: AsyncSession, *, user: User, limit: int = 200)
             item["vdoms"] = list(f.vdoms or [])
         elif vendor == "paloalto":
             item["vsys"] = list(f.vsys_list or [])
+        elif vendor in ("sophos", "openwrt"):
+            item["username"] = f.username
+        if vendor in ("vyos", "openwrt"):
+            item["version"] = f.version
+        elif vendor == "draytek":
+            # SSH 直連（Beta）：管理位址、型號韌體、各資料集的採集結果；密碼與主機金鑰不回
+            item.update({"host": f.host, "port": f.port, "username": f.username, "model": f.model,
+                         "firmware": f.firmware, "serial": f.serial, "host_key_verified": bool(f.host_key),
+                         "dataset_status": {k: (v or {}).get("status") for k, v in (f.dataset_status or {}).items()}})
         elif vendor == "checkpoint":
             item.update({"auth_mode": f.auth_mode, "username": f.username, "domains": list(f.domains or []),
                          "packages": list(f.packages or []), "last_summary": f.last_summary})
@@ -2218,20 +2672,36 @@ async def list_firewalls(session: AsyncSession, *, user: User, limit: int = 200)
                          "routeros_version": f.routeros_version, "board_name": f.board_name,
                          "cpu_load_limit": f.cpu_load_limit, "section_delay_ms": f.section_delay_ms,
                          "max_response_mb": f.max_response_mb})
+        if limited:       # 逐台授權的帳號：限定範圍的子網路、機房、單位與裝置要另外有權限，這裡不列
+            for k in ("scope_subnets", "scope_location", "scope_customer", "iface_subnet_map", "device"):
+                item.pop(k, None)
         out.append(item)
     return {**_page_meta(total, len(out)), "firewalls": out}
 
 
+async def _only_firewalls(session: AsyncSession, user: User, stmt: Any, column: Any) -> Any:
+    """只留這個帳號看得到的防火牆與路由器（column＝整合實例 id 的欄位）；全部都看得到就不加條件。"""
+    from app.services.permission import firewall_scope
+    ids = await firewall_scope(session, user)
+    return stmt if ids is None else stmt.where(in_values(column, ids))
+
+
 def _firewall_vendor_models() -> tuple[tuple[str, Any], ...]:
-    """六家防火牆整合的資料表（Check Point 的整合單位是管理伺服器、MikroTik 是路由器）。"""
+    """各家防火牆整合的資料表（Check Point 的整合單位是管理伺服器、MikroTik／VyOS／OpenWrt／DrayTek 是路由器）。"""
     from app.models.checkpoint import CheckPointServer
+    from app.models.draytek import DrayTekRouter
     from app.models.firewall import OPNsenseFirewall
     from app.models.fortigate import FortiGateFirewall
     from app.models.mikrotik import MikroTikRouter
+    from app.models.openwrt import OpenWrtRouter
     from app.models.paloalto import PaloAltoFirewall
     from app.models.pfsense import PfSenseFirewall
+    from app.models.sophos import SophosFirewall
+    from app.models.vyos import VyOSRouter
     return (("opnsense", OPNsenseFirewall), ("pfsense", PfSenseFirewall), ("fortigate", FortiGateFirewall),
-            ("paloalto", PaloAltoFirewall), ("checkpoint", CheckPointServer), ("mikrotik", MikroTikRouter))
+            ("paloalto", PaloAltoFirewall), ("sophos", SophosFirewall), ("checkpoint", CheckPointServer),
+            ("mikrotik", MikroTikRouter), ("vyos", VyOSRouter), ("openwrt", OpenWrtRouter),
+            ("draytek", DrayTekRouter))
 
 
 async def list_mikrotik_rules(
@@ -2250,6 +2720,7 @@ async def list_mikrotik_rules(
         stmt = stmt.where(MikroTikRouter.name == router_name)
     if table in ("filter", "nat", "mangle"):
         stmt = stmt.where(MikroTikRule.table_name == table)
+    stmt = await _only_firewalls(session, user, stmt, MikroTikRouter.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         MikroTikRouter.name, MikroTikRule.table_name, MikroTikRule.position).limit(_clamp_limit(limit)))).all()
@@ -2280,6 +2751,7 @@ async def list_mikrotik_address_lists(
         stmt = stmt.where(MikroTikRouter.name == router_name)
     if list_name:
         stmt = stmt.where(MikroTikAddressList.list_name == list_name)
+    stmt = await _only_firewalls(session, user, stmt, MikroTikRouter.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         MikroTikAddressList.list_name, MikroTikAddressList.address).limit(_clamp_limit(limit, 300)))).all()
@@ -2361,6 +2833,7 @@ async def list_fortigate_policies(
         stmt = stmt.where(FortiGateFirewall.name == firewall_name)
     if vdom:
         stmt = stmt.where(FortiGatePolicy.vdom == vdom)
+    stmt = await _only_firewalls(session, user, stmt, FortiGateFirewall.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         FortiGateFirewall.name, FortiGatePolicy.vdom, FortiGatePolicy.policyid).limit(_clamp_limit(limit)))).all()
@@ -2384,6 +2857,7 @@ async def list_fortigate_addresses(
         stmt = stmt.where(FortiGateFirewall.name == firewall_name)
     if vdom:
         stmt = stmt.where(FortiGateAddressObject.vdom == vdom)
+    stmt = await _only_firewalls(session, user, stmt, FortiGateFirewall.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(
         stmt.order_by(FortiGateFirewall.name, FortiGateAddressObject.vdom, FortiGateAddressObject.name)
@@ -2411,6 +2885,7 @@ async def list_paloalto_policies(
         stmt = stmt.where(PaloAltoFirewall.name == firewall_name)
     if vsys:
         stmt = stmt.where(PaloAltoPolicy.vsys == vsys)
+    stmt = await _only_firewalls(session, user, stmt, PaloAltoFirewall.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         PaloAltoFirewall.name, PaloAltoPolicy.vsys, PaloAltoPolicy.position).limit(_clamp_limit(limit)))).all()
@@ -2436,6 +2911,7 @@ async def list_paloalto_addresses(
         stmt = stmt.where(PaloAltoFirewall.name == firewall_name)
     if vsys:
         stmt = stmt.where(PaloAltoAddressObject.vsys == vsys)
+    stmt = await _only_firewalls(session, user, stmt, PaloAltoFirewall.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(
         stmt.order_by(PaloAltoFirewall.name, PaloAltoAddressObject.vsys, PaloAltoAddressObject.name)
@@ -2463,6 +2939,7 @@ async def list_checkpoint_rules(
         stmt = stmt.where(CheckPointServer.name == server_name)
     if layer:
         stmt = stmt.where(CheckPointRule.layer == layer)
+    stmt = await _only_firewalls(session, user, stmt, CheckPointServer.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         CheckPointServer.name, CheckPointRule.domain, CheckPointRule.package, CheckPointRule.layer,
@@ -2489,6 +2966,7 @@ async def list_checkpoint_objects(
         stmt = stmt.where(CheckPointServer.name == server_name)
     if name:
         stmt = stmt.where(CheckPointObject.name.ilike(f"%{name}%"))
+    stmt = await _only_firewalls(session, user, stmt, CheckPointServer.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         CheckPointServer.name, CheckPointObject.domain, CheckPointObject.name).limit(_clamp_limit(limit, 300)))).all()
@@ -2523,6 +3001,7 @@ async def list_firewall_rules(
         OPNsenseFirewall, OPNsenseFirewall.id == OPNsenseRule.firewall_id)
     if fw_id is not None:
         stmt = stmt.where(OPNsenseRule.firewall_id == fw_id)
+    stmt = await _only_firewalls(session, user, stmt, OPNsenseFirewall.id)
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(
         OPNsenseFirewall.name, OPNsenseRule.sequence).limit(_clamp_limit(limit)))).all()
@@ -2544,6 +3023,7 @@ async def list_firewall_aliases(session: AsyncSession, *, user: User, limit: int
     members_cap = 50      # 封鎖清單類的別名動輒上千個成員，逐一列出會擠掉其他別名
     mstmt = select(OPNsenseAliasMapping, OPNsenseFirewall.name).join(
         OPNsenseFirewall, OPNsenseFirewall.id == OPNsenseAliasMapping.firewall_id)
+    mstmt = await _only_firewalls(session, user, mstmt, OPNsenseFirewall.id)
     total = await _count_rows(session, mstmt)
     maps = (await session.execute(mstmt.order_by(
         OPNsenseFirewall.name, OPNsenseAliasMapping.alias_name).limit(lim))).all()
@@ -2551,6 +3031,8 @@ async def list_firewall_aliases(session: AsyncSession, *, user: User, limit: int
         OPNsenseFirewall, OPNsenseFirewall.id == OPNsenseSyncedAlias.firewall_id)
     pstmt = select(PfSenseSyncedAlias, PfSenseFirewall.name).join(
         PfSenseFirewall, PfSenseFirewall.id == PfSenseSyncedAlias.firewall_id)
+    ostmt = await _only_firewalls(session, user, ostmt, OPNsenseFirewall.id)
+    pstmt = await _only_firewalls(session, user, pstmt, PfSenseFirewall.id)
     s_total = await _count_rows(session, ostmt) + await _count_rows(session, pstmt)
     synced: list[dict[str, Any]] = []
 
@@ -2583,7 +3065,7 @@ async def get_topology(
     session: AsyncSession, *, user: User,
     subnet_cidr: str | None = None, include_l3: bool = True, include_vpn: bool = True, limit: int = 150,
 ) -> dict[str, Any]:
-    """網路拓樸（裝置 / 子網路 / VPN / 纜線 / FDB 推導的二層連線）：節點與邊。
+    """網路拓樸（裝置 / 子網路 / VPN / Cloudflare Tunnel / 纜線 / FDB 推導的二層連線）：節點與邊。
 
     2026-10-15 以前只回邊（而且少了狀態、證據、埠、VPN 端點），模型答不出「這台是什麼、IP 多少」。
     節點與邊各自最多 `limit` 筆，並受字元預算限制（AI 對話會把過長的結果從尾巴硬截）；
@@ -2599,6 +3081,7 @@ async def get_topology(
         subnet_ids = [sub.id]
     graph = await build_topology(
         session, user=user, subnet_ids=subnet_ids, include_l3=include_l3, include_vpn=include_vpn,
+        include_tunnels=include_vpn,
         scope_limited=not await has_global_read(session, user),
     )
     if graph.get("too_large"):
@@ -2606,10 +3089,11 @@ async def get_topology(
                 "hint": "Too many devices to draw at once; call again with subnet_cidr to narrow it down."}
     labels = {n["data"]["id"]: n["data"].get("label") for n in graph["nodes"]}
     node_keys = ("id", "label", "type", "vendor", "model", "ip", "status", "os", "hardware", "sw_version",
-                 "sysname", "rack", "location", "description", "host", "cluster", "endpoint", "tunnel", "vpn_type")
-    edge_keys = ("kind", "label", "type", "status", "via", "evidence", "port", "peer_port", "source_port",
-                 "target_port", "vlan", "direct", "port_mac_count", "a_endpoint", "b_endpoint", "ssid", "color",
-                 "distance_m", "protocol")
+                 "sysname", "rack", "location", "description", "host", "cluster", "endpoint", "tunnel", "vpn_type",
+                 "registered")
+    edge_keys = ("kind", "label", "type", "status", "tunnel_count", "via", "evidence", "port", "peer_port", "source_port",
+                 "target_port", "vlan", "direct", "port_mac_count", "bond", "a_endpoint", "b_endpoint", "ssid", "color",
+                 "distance_m", "protocol", "services")
 
     def _keep(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
         return {k: d[k] for k in keys if d.get(k) not in (None, "")}
@@ -2649,7 +3133,7 @@ async def get_topology(
 
 
 async def list_dns_servers(session: AsyncSession, *, user: User, limit: int = 200) -> dict[str, Any]:
-    """DNS 伺服器/供應商清單（PowerDNS / BIND9 / UCS / OPNsense Unbound / Windows DNS / Technitium）：
+    """DNS 伺服器/供應商清單（PowerDNS / BIND9 / UCS / OPNsense Unbound / Windows DNS / Technitium / Cloudflare）：
     編輯畫面的設定（同步間隔、限定子網路、比對群組、非機密的連線設定）與它有哪些 zone。"""
     from app.models.dns import DNSServer, DNSZone
     from app.models.dns_compare_group import DNSCompareGroup
@@ -2681,6 +3165,9 @@ async def list_dns_zones(session: AsyncSession, *, user: User, limit: int = 200)
     """DNS 區域清單：所在 DNS 伺服器、關聯子網路、記錄數。"""
     from app.models.dns import DNSServer, DNSZone
     stmt = select(DNSZone, DNSServer.name, DNSServer.type).join(DNSServer, DNSServer.id == DNSZone.server_id)
+    scope = await dns_zone_scope(session, user)
+    if scope is not None:
+        stmt = stmt.where(in_values(DNSZone.id, scope))
     total = await _count_rows(session, stmt)
     rows = (await session.execute(stmt.order_by(DNSServer.name, DNSZone.name).limit(_clamp_limit(limit)))).all()
     cidrs = await _subnet_cidr_map(session, [i for z, _n, _t in rows for i in (z.associated_subnet_ids or [])])
@@ -2704,14 +3191,16 @@ async def list_dns_records(
 ) -> dict[str, Any]:
     """List DNS records pulled from integrated servers — every type (A/AAAA/PTR/CNAME/MX/TXT/SRV/NS/SOA).
     Filter by name/value substring (name) and record type (rtype). missing_ip=true →
-    only A/AAAA records whose target IP has no matching address in IPAM. Each row carries ttl, zone,
+    only A/AAAA records of internal DNS whose target IP has no matching address in IPAM. Each row carries ttl, zone,
     source DNS server, has_ipam_ip (resolved by actual IP value) and consistency_state."""
     from sqlalchemy import or_ as _or
 
     from app.models.address import IPAddress as _IPA
     from app.models.dns import DNSRecord, DNSServer, DNSZone
-    stmt = (select(DNSRecord, DNSZone.name, DNSServer.name)
-            .join(DNSZone, DNSZone.id == DNSRecord.zone_id).join(DNSServer, DNSServer.id == DNSZone.server_id))
+    from app.services.public_dns import internal_only
+    stmt = (select(DNSRecord, DNSZone.name, DNSServer.name, DNSServer.type)
+            .join(DNSZone, DNSZone.id == DNSRecord.zone_id).join(DNSServer, DNSServer.id == DNSZone.server_id)
+            .where(*await _dns_zone_conds(session, user)))
     if name:
         pat = f"%{name.strip()}%"
         stmt = stmt.where(_or(DNSRecord.name.ilike(pat), DNSRecord.value.ilike(pat)))
@@ -2722,11 +3211,11 @@ async def list_dns_records(
             select(_IPA.id).where(func.host(_IPA.ip) == DNSRecord.value)
             .correlate(DNSRecord).exists()
         )
-        stmt = stmt.where(DNSRecord.type.in_(("A", "AAAA")), ~ip_here)
+        stmt = stmt.where(DNSRecord.type.in_(("A", "AAAA")), internal_only(), ~ip_here)
     total = await _count_rows(session, stmt)
     rows = list((await session.execute(
         stmt.order_by(DNSRecord.name, DNSRecord.type).limit(_clamp_limit(limit)))).all())
-    ip_vals = {r.value for r, _z, _s in rows if r.type in ("A", "AAAA") and r.value}
+    ip_vals = {r.value for r, *_ in rows if r.type in ("A", "AAAA") and r.value}
     have: set[str] = set()
     if ip_vals:
         for (host,) in (await session.execute(
@@ -2736,10 +3225,10 @@ async def list_dns_records(
     return {**_page_meta(total, len(rows)), "records": [{
         "name": r.name, "type": r.type, "value": r.value, "ttl": r.ttl,
         "zone": zone, "server": srv, "source": r.source,
-        "consistency_state": r.consistency_state,
+        **_dns_public_fields(r, stype),
         "has_ipam_ip": (r.value in have) if r.type in ("A", "AAAA") else None,
         "last_seen_at": _iso_ts(r.last_seen_at),
-    } for r, zone, srv in rows]}
+    } for r, zone, srv, stype in rows]}
 
 
 async def list_ip_requests(
@@ -3138,7 +3627,8 @@ async def list_attack_surface(
     if fqdn:
         want = fqdn.strip().rstrip(".").lower()
         items = [i for i in items
-                 if any(f.lower() == want for f in (i["identity"].get("fqdns") or []))]
+                 if any(f.lower() == want for f in (i["identity"].get("fqdns") or []))
+                 or any(p["name"] == want for p in i.get("public_names") or [])]
         scope = f"fqdn:{want}"
     elif ip:
         want_ip = ip.strip()
@@ -3158,6 +3648,8 @@ async def list_attack_surface(
             "registered": i["identity"].get("registered"),
             "hostname": i["identity"].get("hostname"),
             "fqdns": i["identity"].get("fqdns") or [],
+            # 公開 DNS（Cloudflare）上連得到這個開口的名稱；ambiguous＝防火牆有好幾個公網位址、分不出是哪一個
+            "public_names": i.get("public_names") or [],
             "port": i.get("port"), "protocol": i.get("protocol"),
             "via": i.get("via"), "source": i.get("source"),
             "firewall": i.get("firewall"), "name": i.get("name"), "descr": i.get("descr"),
@@ -3168,21 +3660,64 @@ async def list_attack_surface(
             "wazuh": i["identity"].get("wazuh"),
             "status": i["identity"].get("status"),
             "service": i.get("service"),
+            # 經過 Cloudflare Tunnel 發布的（via=tunnel；firewall 是 tunnel 的名稱）
+            "tunnel": i.get("tunnel"),
         } for i in shown],
         # 外部 DNS：這些名稱從網際網路上查到什麼、那個位址是誰的、跟內部一不一致（設定了才有，2026-10-19）
-        "external_dns": await _external_dns_for(session, shown),
+        "external_dns": await _external_dns_for(session, shown, fqdn),
+        # Cloudflare Tunnel 本身：連線端、跑在哪台、給 WARP 使用者的內部網段（沒有發布服務的 tunnel 在上面看不到）
+        **({"tunnels": await _tunnel_summary(session, n)} if scope == "all" else {}),
+        **({} if scope.startswith("ip:") else await _edge_summary(session, scope.partition("fqdn:")[2])),
     }
 
 
-async def _external_dns_for(session: AsyncSession, items: list[dict[str, Any]]) -> dict[str, Any] | None:
-    from app.services import external_dns as xdns
-    if not xdns.configured(await xdns.get_settings(session)):
-        return None
-    want = {str(f).lower().rstrip(".") for i in items for f in (i["identity"].get("fqdns") or [])}
-    if not want:
+async def _edge_summary(session: AsyncSession, name: str) -> dict[str, Any]:
+    """網域在 Cloudflare 的加密與憑證、公開 DNS 最近的異動；問單一名稱時只給它的。沒有 Cloudflare 就不出現。"""
+    from app.services.cloudflare_zone import load
+    from app.services.public_dns import public_names
+    from app.services.public_dns_changes import page
+    zones = await load(session, await public_names(session))
+    changes = await page(session, name=name or None, limit=20)
+    if not zones and not changes["total"] and not name:
         return {}
-    names = (await xdns.view(session))["names"]
-    return {f: {k: names[f][k] for k in ("status", "addresses", "owners", "checked_at")}
+    return {
+        "zones": [{"zone": z.zone, "encryption_to_origin": z.ssl_mode, "min_tls": z.min_tls_version,
+                   "settings_known": z.settings_known, "certificates_known": z.certs_known,
+                   "certificate_expires": z.expires_at, "names_expiring": z.expiring[:50],
+                   "names_without_certificate": z.uncovered[:50]}
+                  for z in zones if not name or name == z.zone or name.endswith(f".{z.zone}")],
+        "dns_changes": {"total": changes["total"], "keep_days": changes["keep_days"], "items": [
+            {k: c[k] for k in ("at", "name", "type", "change", "before", "after")} for c in changes["items"]]},
+    }
+
+
+async def _tunnel_summary(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
+    from app.services.cloudflare_tunnel import load
+    return [{
+        "name": t.name, "status": t.status, "server": t.server, "config_source": t.config_source,
+        # false＝服務清單讀不到，不等於沒有發布服務
+        "services_known": t.config_ok, "services": sum(x.serves for x in t.services),
+        "runs_on": {"ip": t.host.ip, "hostname": t.host.hostname, "known_from": t.host_by} if t.host else None,
+        "connectors": [{"version": c.version, "public_ip": c.origin_ip, "firewall": c.firewall,
+                        "not_our_address": c.foreign, "since": c.since} for c in t.connectors],
+        "private_routes": [str(r.network) for r in t.routes],
+        # 名稱指到這條 tunnel，但沒有服務接它
+        "names_without_service": [x.name for x in t.names if t.config_ok and not t.serving(x.name)],
+    } for t in (await load(session))[:limit]]
+
+
+async def _external_dns_for(session: AsyncSession, items: list[dict[str, Any]],
+                            fqdn: str | None = None) -> dict[str, Any] | None:
+    from app.services import external_dns as xdns
+    want = {str(f).lower().rstrip(".") for i in items
+            for f in [*(i["identity"].get("fqdns") or []), *(p["name"] for p in i.get("public_names") or [])]}
+    if fqdn:      # 問的名稱不在防火牆開口上（走 Tunnel、代管服務）：公開 DNS 裡的資料照樣回答
+        want.add(fqdn.strip().rstrip(".").lower())
+    view = await xdns.view(session)
+    if not view["configured"] and not view["has_public_dns"]:
+        return None
+    names = view["names"]
+    return {f: {k: names[f][k] for k in ("status", "addresses", "owners", "checked_at", "public") if k in names[f]}
             for f in sorted(want) if f in names}
 
 
@@ -3236,6 +3771,11 @@ async def list_vms(
     if scope_ids is not None:
         stmt = stmt.where(VirtualMachine.primary_ip_id.in_(
             select(IPAddress.id).where(in_values(IPAddress.subnet_id, scope_ids))))
+    from app.services.permission import virt_scope, visible_ip_ids
+    clusters_seen = await virt_scope(session, user)
+    if clusters_seen is not None:
+        stmt = stmt.where(in_values(VirtualMachine.cluster_id, clusters_seen))
+    limited = not await has_global_read(session, user)
     total = await _count_rows(session, stmt)
     rows = list((await session.execute(stmt.order_by(VirtualMachine.name).limit(_clamp_limit(limit)))).scalars().all())
     # 一次撈齊（以前每台 VM 各查網卡、IP、裝置 —— 兩百台就是六百次查詢）
@@ -3245,13 +3785,16 @@ async def list_vms(
                 in_values(VMInterface.vm_id, [v.id for v in rows])).order_by(VMInterface.name))).scalars().all():
             ifaces.setdefault(i.vm_id, []).append(i)
     ip_ids = {v.primary_ip_id for v in rows if v.primary_ip_id}
+    if limited:           # 逐個叢集授權的帳號：IPAM 的位址與裝置要另外有權限（網卡回報的位址照樣給）
+        ip_ids = await visible_ip_ids(session, user, ip_ids)
     ips = {i: _inet_host(x) for i, x in (await session.execute(
         select(IPAddress.id, IPAddress.ip).where(in_values(IPAddress.id, ip_ids)))).all()} if ip_ids else {}
-    devs = await _names_for_ids(session, Device, {v.device_id for v in rows})
+    devs = await _names_for_ids(session, Device, await _seen_devices(
+        session, user, {v.device_id for v in rows}, limited=limited))
     clusters = await _names_for_ids(session, VirtCluster, {v.cluster_id for v in rows})
     # 平台（proxmox／vmware／hyper-v／openstack）：「這台是哪個平台的 VM」不必從叢集名稱猜
     platforms = await _names_for_ids(session, VirtCluster, {v.cluster_id for v in rows}, attr="type")
-    tenants = await _names_for_ids(session, Tenant, {v.tenant_id for v in rows})
+    tenants = await _names_for_ids(session, Tenant, set() if limited else {v.tenant_id for v in rows})
     vlans = await _names_for_ids(session, VLAN, {i.vlan_id for lst in ifaces.values() for i in lst}, attr="number")
     out = [{
         "id": str(v.id), "name": v.name,
@@ -3273,6 +3816,115 @@ async def list_vms(
         } for i in ifaces.get(v.id, [])],
     } for v in rows]
     return {"scope": scope, "count": total, **_page_meta(total, len(out)), "vms": out}
+
+
+async def _k8s_brief(session: AsyncSession, ip_id: Any) -> dict[str, Any] | None:
+    from app.services import k8s as k8s_svc
+    out = await k8s_svc.by_ip(session, ip_id)
+    return out if any(out.values()) else None
+
+
+async def list_k8s(
+    session: AsyncSession, *, user: User, cluster: str | None = None, ip: str | None = None,
+    host: str | None = None, subnet_cidr: str | None = None, limit: int = 200,
+) -> dict[str, Any]:
+    """Kubernetes（唯讀同步）：叢集、節點、佔用實體網段的位址（LoadBalancer／externalIPs／Whereabouts 的 Pod）、
+    位址集區、網域名稱（Ingress／Gateway／HTTPRoute／GRPCRoute／OpenShift Route）、叢集網段。
+    ip＝只看跟這個位址有關的（節點、佔用者、名稱、涵蓋它的集區與網段）；host＝名稱包含這段文字的；
+    subnet_cidr＝只看落在這個網段裡的（集區與叢集網段取有重疊的）。"""
+    from app.models.k8s import K8sCidr, K8sCluster, K8sHostname, K8sIPPool, K8sNode, K8sServiceIP
+    from app.services import k8s as k8s_svc
+    cap = _clamp_limit(limit)
+    cq = select(K8sCluster).order_by(K8sCluster.name)
+    if cluster:
+        cq = cq.where(func.lower(K8sCluster.name) == cluster.strip().lower())
+    clusters = list((await session.execute(cq)).scalars().all())
+    if cluster and not clusters:
+        raise IPAMToolError(f"找不到叫做「{cluster}」的 Kubernetes 叢集")
+    cids = [c.id for c in clusters]
+    names = {c.id: c.name for c in clusters}
+    addr = ipaddress.ip_address(ip) if ip else None
+    net = ipaddress.ip_network(subnet_cidr, strict=False) if subnet_cidr else None
+
+    async def section(model: Any, order: Any, *extra: Any) -> tuple[list[Any], int]:
+        stmt = select(model).where(in_values(model.cluster_id, cids), *extra)
+        return (list((await session.execute(stmt.order_by(*order).limit(cap))).scalars().all()),
+                await _count_rows(session, stmt))
+
+    def ip_eq(col: Any) -> list[Any]:
+        from sqlalchemy import cast, literal
+        from sqlalchemy.dialects.postgresql import INET
+        out = [func.host(col) == str(addr)] if addr else []
+        if net is not None:
+            out.append(col.op("<<=")(cast(literal(str(net)), INET)))
+        return out
+    node_rows, node_total = await section(K8sNode, (K8sNode.cluster_id, K8sNode.name), *ip_eq(K8sNode.ip))
+    svc_rows, svc_total = await section(K8sServiceIP, (K8sServiceIP.ip,), *ip_eq(K8sServiceIP.ip))
+    hn_extra = ip_eq(K8sHostname.ip) + ([K8sHostname.host.ilike(f"%{host.strip().lower()}%")] if host else [])
+    hn_rows, hn_total = await section(K8sHostname, (K8sHostname.host, K8sHostname.kind), *hn_extra)
+    pool_rows = list((await session.execute(select(K8sIPPool).where(in_values(K8sIPPool.cluster_id, cids))
+                                            .order_by(K8sIPPool.provider, K8sIPPool.name))).scalars().all())
+    cidr_rows = list((await session.execute(select(K8sCidr).where(in_values(K8sCidr.cluster_id, cids))
+                                            .order_by(K8sCidr.kind, K8sCidr.cidr))).scalars().all())
+    if addr is not None:
+        v = int(addr)
+        pool_rows = [p for p in pool_rows if any(
+            ipaddress.ip_address(b["start"]).version == addr.version
+            and int(ipaddress.ip_address(b["start"])) <= v <= int(ipaddress.ip_address(b["end"]))
+            for b in p.blocks or [])]
+        cidr_rows = [r for r in cidr_rows if addr in ipaddress.ip_network(str(r.cidr), strict=False)]
+    if net is not None:
+        def overlaps(b: dict[str, Any]) -> bool:
+            lo, hi = ipaddress.ip_address(b["start"]), ipaddress.ip_address(b["end"])
+            return lo.version == net.version and int(lo) <= int(net[-1]) and int(net[0]) <= int(hi)
+        pool_rows = [p for p in pool_rows if any(overlaps(b) for b in p.blocks or [])]
+        cidr_rows = [r for r in cidr_rows if ipaddress.ip_network(str(r.cidr), strict=False).version == net.version
+                     and ipaddress.ip_network(str(r.cidr), strict=False).overlaps(net)]
+    if host:            # 只問名稱時，其他段落不相干
+        node_rows, node_total, svc_rows, svc_total, pool_rows, cidr_rows = [], 0, [], 0, [], []
+    routable = {c.id: c.pod_network_routable for c in clusters}
+    counts: dict[tuple[str, Any], int] = {}
+    for model, key in ((K8sNode, "nodes"), (K8sServiceIP, "service_ips"), (K8sHostname, "hostnames")):
+        for cid, n in (await session.execute(select(model.cluster_id, func.count()).where(
+                in_values(model.cluster_id, cids)).group_by(model.cluster_id))).all():
+            counts[(key, cid)] = int(n)
+
+    def block(rows: list[Any], total: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {**_page_meta(total, len(rows)), "items": items}
+    return {
+        "clusters": [{
+            "name": c.name, "api_url": c.api_url, "server_version": c.server_version, "enabled": c.enabled,
+            "last_sync_at": _iso(c.last_sync_at), "last_error": c.last_error,
+            "missing_permissions": c.missing_permissions, "pod_network_routable": c.pod_network_routable,
+            "nodes": counts.get(("nodes", c.id), 0), "service_ips": counts.get(("service_ips", c.id), 0),
+            "hostnames": counts.get(("hostnames", c.id), 0),
+        } for c in clusters],
+        "nodes": block(node_rows, node_total, [{
+            "cluster": names.get(n.cluster_id), "name": n.name, "ip": _inet_host(n.ip), "roles": n.roles,
+            "ready": n.ready, "kubelet_version": n.kubelet_version, "os_image": n.os_image,
+            "provider_id": n.provider_id, "pod_cidrs": n.pod_cidrs,
+        } for n in node_rows]),
+        # kind：loadbalancer | external（spec.externalIPs）| pod（Pod 次要網卡）| egress（node＝目前在哪個節點）| apiserver
+        "service_ips": block(svc_rows, svc_total, [{
+            "cluster": names.get(r.cluster_id), "kind": r.kind, "namespace": r.namespace, "name": r.name,
+            "ip": _inet_host(r.ip), "ports": r.ports, "node": r.node,
+            "registered_in_ipam": r.jt_ipam_address_id is not None,
+        } for r in svc_rows]),
+        "pools": block(pool_rows, len(pool_rows), [{
+            "cluster": names.get(p.cluster_id), "provider": p.provider, "use": p.use, "name": p.name,
+            "blocks": p.blocks, "auto_assign": p.auto_assign, "disabled": p.disabled,
+        } for p in pool_rows]),
+        "hostnames": block(hn_rows, hn_total, [{
+            "cluster": names.get(h.cluster_id), "kind": h.kind, "namespace": h.namespace, "name": h.name,
+            "host": h.host, "ip": _inet_host(h.ip), "tls": h.tls,
+        } for h in hn_rows]),
+        # routable：能不能直接路由到實體網路（Calico 判斷得出來；None＝看不出來，照叢集的 pod_network_routable）
+        "cidrs": block(cidr_rows, len(cidr_rows), [{
+            "cluster": names.get(r.cluster_id), "kind": r.kind, "cidr": str(r.cidr), "source": r.source,
+            "routable": r.routable, "encapsulation": r.encapsulation,
+            "effective_routable": k8s_svc.effective_routable(r, bool(routable.get(r.cluster_id))),
+        } for r in cidr_rows]),
+    }
 
 
 async def list_wireless_links(session: AsyncSession, *, user: User, limit: int = 200) -> dict[str, Any]:
@@ -3323,6 +3975,7 @@ async def list_circuits(session: AsyncSession, *, user: User, limit: int = 200) 
         select(Circuit).order_by(Circuit.cid).limit(min(int(limit), 500))
     )).scalars().all())
     today = datetime.now(UTC).date()
+    extra = await _circuit_extras(session, user, rows)
     out = []
     for c in rows:
         prov = await session.get(Provider, c.provider_id) if c.provider_id else None
@@ -3340,8 +3993,85 @@ async def list_circuits(session: AsyncSession, *, user: User, limit: int = 200) 
             "dns_servers": c.dns_servers, "device": dev.name if dev else None,
             "tenant": tenant.name if tenant else None,
             "monthly_fee_cents": c.monthly_fee_cents, "description": c.description,
+            **extra.get(c.id, {"wan_addresses": [], "contacts": [], "leased_devices": []}),
         })
     return {"circuits": out, "count": len(out), "total": total, "truncated": total > len(out)}
+
+
+async def _circuit_extras(session: AsyncSession, user: User, rows: list[Any]) -> dict[Any, dict[str, Any]]:
+    """電路詳細資料的 WAN 位址（照子網路權限）、聯絡人（電路與供應商的）、租用設備（照裝置權限）。"""
+    from app.models.advanced import (
+        CircuitAddress,
+        Contact,
+        ContactAssignment,
+        ContactRole,
+        DeviceLease,
+    )
+    from app.models.subnet import Subnet
+    from app.services.permission import visible_ids
+    if not rows:
+        return {}
+    ids = [c.id for c in rows]
+    out: dict[Any, dict[str, Any]] = {c.id: {"wan_addresses": [], "contacts": [], "leased_devices": []} for c in rows}
+    vis = await visible_ids(session, user=user, object_type="subnet", required="read")
+    for link, cidr, ip, ip_sub in (await session.execute(
+            select(CircuitAddress, Subnet.cidr, IPAddress.ip, IPAddress.subnet_id)
+            .outerjoin(Subnet, Subnet.id == CircuitAddress.subnet_id)
+            .outerjoin(IPAddress, IPAddress.id == CircuitAddress.address_id)
+            .where(in_values(CircuitAddress.circuit_id, ids)))).all():
+        sub_id = link.subnet_id or ip_sub
+        if vis is not None and sub_id not in vis:
+            continue
+        addr = str(cidr) if cidr is not None else (str(ip).split("/")[0] if ip is not None else None)
+        if addr:
+            out[link.circuit_id]["wan_addresses"].append({"role": link.role, "address": addr})
+    prov_of = {c.provider_id: [] for c in rows}
+    for c in rows:
+        prov_of[c.provider_id].append(c.id)
+    for asg, who, role in (await session.execute(
+            select(ContactAssignment, Contact, ContactRole)
+            .join(Contact, Contact.id == ContactAssignment.contact_id)
+            .outerjoin(ContactRole, ContactRole.id == ContactAssignment.role_id)
+            .where(((ContactAssignment.object_type == "circuit") & in_values(ContactAssignment.object_id, ids))
+                   | ((ContactAssignment.object_type == "provider")
+                      & in_values(ContactAssignment.object_id, list(prov_of))))
+            .order_by(ContactAssignment.priority.desc(), Contact.name))).all():
+        item = {"name": who.name, "role": (role.builtin_key or role.name) if role else None,
+                "phone": who.phone, "email": who.email, "of": asg.object_type}
+        targets = [asg.object_id] if asg.object_type == "circuit" else prov_of.get(asg.object_id, [])
+        for cid in targets:
+            if cid in out:
+                out[cid]["contacts"].append(item)
+    dev_vis = await visible_ids(session, user=user, object_type="device", required="read")
+    for lease, name in (await session.execute(
+            select(DeviceLease, Device.name).join(Device, Device.id == DeviceLease.device_id)
+            .where(in_values(DeviceLease.circuit_id, ids)).order_by(Device.name))).all():
+        if dev_vis is not None and lease.device_id not in dev_vis:
+            continue
+        out[lease.circuit_id]["leased_devices"].append(name)
+    return out
+
+
+async def list_domains(session: AsyncSession, *, user: User, limit: int = 200) -> dict[str, Any]:
+    """網域清單（畫面「進階 → 網域」的每個欄位）：註冊商（手填或 RDAP）、註冊商網址與帳號名稱（不存密碼）、
+    DNS 託管（手填或由 NS 推測）、NS、到期日與剩餘天數、自動續約、綁著的服務。"""
+    from app.models.domain import Domain
+    from app.services.domains import summary_for_ai
+    total = (await session.execute(select(func.count()).select_from(Domain))).scalar_one()
+    rows = list((await session.execute(select(Domain).order_by(Domain.name).limit(min(int(limit), 500)))).scalars())
+    out = [summary_for_ai(d) for d in rows]
+    return {"domains": out, "count": len(out), "total": total, "truncated": total > len(out)}
+
+
+async def list_maintenance(session: AsyncSession, *, user: User, status: str = "all",
+                           limit: int = 100) -> dict[str, Any]:
+    """維護排程（畫面「維護排程」）：進行中、即將開始、已結束；只列看得到範圍的（與 REST 同一套可見性）。"""
+    from app.api.v1.endpoints.maintenance import list_windows
+    if status not in ("active", "upcoming", "past", "all"):
+        raise IPAMToolError("status 只能是 active、upcoming、past 或 all")
+    res = await list_windows(user=user, session=session, status=status,  # type: ignore[arg-type]
+                             limit=max(1, min(int(limit), 500)))
+    return {"maintenance": res["items"], "count": len(res["items"])}
 
 
 async def list_providers(session: AsyncSession, *, user: User, limit: int = 200) -> dict[str, Any]:
@@ -3410,6 +4140,8 @@ async def list_cables(session: AsyncSession, *, user: User, limit: int = 200) ->
         "id": str(c.id), "label": c.label, "type": c.type, "color": c.color,
         "length_m": float(c.length_m) if c.length_m is not None else None, "status": c.status,
         "description": c.description, "terminations": ends.get(c.id, []),
+        # auto＝佈線自動推斷（LLDP / CDP 或交換器 MAC 表），evidence 是依據
+        "source": c.source, "evidence": c.evidence if c.source == "auto" else None,
     } for c in rows]}
 
 
@@ -3441,11 +4173,11 @@ async def _cable_ends(session: AsyncSession, cable_ids: list[Any]) -> dict[Any, 
 
 async def cable_trace(session: AsyncSession, *, user: User, cable_id: str) -> dict[str, Any]:
     """追蹤一條纜線：兩端接到哪台裝置的哪個埠，以及多跳路徑（沿纜線走、穿過跳接面板的前後埠，
-    直到兩邊的終點；與畫面「追蹤」同一套走法 —— 直接呼叫 /ports/{id}/trace 的實作）。"""
+    直到兩邊的終點；與畫面「追線」同一套走法 —— services/port_trace，第一段固定是這條線）。"""
     from fastapi import HTTPException
 
-    from app.api.v1.endpoints.physical import trace_port
     from app.models.physical import Cable, CableTermination
+    from app.services.port_trace import trace
     c = await session.get(Cable, _as_uuid(cable_id, "cable_id"))
     if c is None:
         raise IPAMToolError("cable not found")
@@ -3457,7 +4189,7 @@ async def cable_trace(session: AsyncSession, *, user: User, cable_id: str) -> di
         if t is None or t.object_type != "device_port":
             return None
         try:
-            return await trace_port(t.object_id, user, session)
+            return await trace(session, user, t.object_id, first_cable_id=c.id)
         except HTTPException:
             return None
 
@@ -3493,14 +4225,38 @@ async def cable_trace(session: AsyncSession, *, user: User, cable_id: str) -> di
     return {
         "cable": {"id": str(c.id), "label": c.label, "type": c.type, "color": c.color,
                   "length_m": float(c.length_m) if c.length_m is not None else None,
-                  "status": c.status, "description": c.description},
+                  "status": c.status, "description": c.description,
+                  "source": c.source, "evidence": c.evidence if c.source == "auto" else None},
         "terminations": ends.get(c.id, []),
         "path": path[:60], "path_truncated": len(path) > 60,
+        # 為什麼停下來（end＝走到底；unpaired_panel_port、ambiguous、no_connected_cable…見 services/port_trace）
+        "stop_reasons": {side: tr.get("stop_reason") for side, tr in (("A", ta), ("B", tb)) if tr},
     }
 
 
+async def _resolve_feeds(session: AsyncSession, refs: Any) -> list[uuid.UUID]:
+    """失效模擬的迴路：id、迴路名稱或「配電盤 / 名稱」（不分大小寫）。同名多條要講清楚是哪一條，不任選。"""
+    from app.models.physical import PowerFeed, PowerPanel
+    items = [refs] if isinstance(refs, str) else list(refs or [])
+    if not items or len(items) > 20:
+        raise IPAMToolError("fail_feeds needs 1 to 20 feeds")
+    rows = (await session.execute(select(PowerFeed.id, PowerFeed.name, PowerPanel.name.label("panel"))
+                                  .join(PowerPanel, PowerPanel.id == PowerFeed.panel_id))).all()
+    out: list[uuid.UUID] = []
+    for ref in items:
+        key = str(ref).strip().lower()
+        hits = [r.id for r in rows if key in (str(r.id), r.name.lower(), f"{r.panel} / {r.name}".lower())]
+        if not hits:
+            raise IPAMToolError(f"feed not found: {ref}")
+        if len(hits) > 1:
+            names = sorted(f"{r.panel} / {r.name}" for r in rows if r.id in hits)
+            raise IPAMToolError(f"feed name is ambiguous: {ref}; use one of {names}")
+        out.append(hits[0])
+    return out
+
+
 async def list_power(
-    session: AsyncSession, *, user: User, limit: int = 200, rack_id: str | None = None,
+    session: AsyncSession, *, user: User, limit: int = 200, rack_id: str | None = None, fail_feeds: Any = None,
 ) -> dict[str, Any]:
     """電力清單：配電盤（所在地點）、饋線（屬於哪個配電盤、供哪個機櫃，電壓/電流/相位）、插座（掛在哪條饋線）、
     裝置電源埠（裝置的 PSU 接到哪個插座 —— 畫面「設備接電」用的是這個關聯，不是插座上的 device）。
@@ -3551,6 +4307,22 @@ async def list_power(
     dev_names = await _names_for_ids(session, Device, {pp.device_id for pp in pports}
                                    | {pp.device_id for lst in by_outlet.values() for pp in lst}
                                    | {o.device_id for o in outlets})
+    # 規劃電力（issue #54，交接包 physical-v1.2；畫面上的迴路表格、機櫃電力卡片是同一份計算）。
+    # 總數由後端完整計算，不受這裡的 limit 影響；AI 不要自己從截斷的清單加總
+    from app.services.power_scenario import preview_failure
+    from app.services.power_summary import feed_summaries
+    from app.services.power_summary import rack_summary as _rack_summary
+    loads = await feed_summaries(session, feeds)
+    rack_summary = None
+    if rack_id:
+        rs = await _rack_summary(session, _as_uuid(rack_id, "rack_id"))
+        rack_summary = {k: rs[k] for k in ("known_total_w", "assigned_w", "unassigned_w", "allocation_unknown_w",
+                                           "completeness", "unknown_devices", "partial")}
+        rack_summary["feeds"] = [{k: f[k] for k in ("name", "panel", "rack_allocated_w", "full_allocated_w",
+                                                    "planning_capacity_w", "utilization_pct", "status", "partial")}
+                                 for f in rs["feeds"]]
+        rack_summary["devices"] = [{k: d[k] for k in ("name", "included", "exclude_reason", "load_w", "issues",
+                                                      "allocations")} for d in rs["devices"]]
     return {
         "scope": scope, "truncated": any(t > n for t, n in zip(
             totals, (len(panels), len(feeds), len(outlets), len(pports)), strict=True)),
@@ -3562,7 +4334,18 @@ async def list_power(
             "id": str(f.id), "name": f.name, "panel": panel_names.get(f.panel_id), "rack": rack_names.get(f.rack_id),
             "voltage_v": f.voltage_v, "amperage_a": f.amperage_a, "phase": f.phase, "supply_type": f.supply_type,
             "description": f.description,
+            **{k: loads.get(f.id, {}).get(k) for k in ("planning_capacity_w", "warning_pct", "full_allocated_w",
+                                                       "utilization_pct", "status", "partial", "unknown_devices")},
         } for f in feeds],
+        # 帶 rack_id 時：已知小計、完整度、未接線、分配未知、各迴路本櫃份額與全迴路、每台裝置的分配
+        **({"rack_summary": rack_summary} if rack_summary is not None else {}),
+        # 帶 fail_feeds 時：失效模擬（畫面「失效模擬」同一份計算，唯讀）
+        **({"failure_preview": await preview_failure(session, await _resolve_feeds(session, fail_feeds))}
+           if fail_feeds else {}),
+        "semantics": ("All loads are planning values, not live measurement. load_w is the whole device's planning "
+                      "input, counted once; max_watts is a PSU rating, never a load. null means unknown, not 0. "
+                      "partial=true means some loads or shares are unknown, so totals are a lower bound. "
+                      "Different feeds do not prove independent upstream UPS or panels."),
         "outlets": [{
             "id": str(o.id), "label": o.label, "feed": feed_names.get(o.feed_id), "rack": rack_names.get(o.rack_id),
             "description": o.description,
@@ -3625,15 +4408,17 @@ async def list_ocs_computers(
     """
     from datetime import UTC, datetime, timedelta
 
-    from sqlalchemy import cast, or_
+    from sqlalchemy import cast, literal_column, or_
 
     scope_ids, scope = await _scope_subnet(
         session, user=user, subnet_cidr=subnet_cidr, subnet_id=subnet_id)
     conds: list[Any] = [or_(IPAddress.ocs_id.isnot(None), IPAddress.last_seen_ocs.isnot(None))]
     if scope_ids is not None:
         conds.append(in_values(IPAddress.subnet_id, scope_ids))
-    # 一台電腦＝一個 OCS 電腦編號；沒有編號的舊資料一個 IP 當一台
-    key = func.coalesce(cast(IPAddress.ocs_id, String), cast(IPAddress.id, String))
+    # 一台電腦＝某一套 OCS 的一個電腦編號；沒有編號的舊資料一個 IP 當一台
+    # 常數寫成字面值：同一個運算式在 SELECT 與 GROUP BY 各綁一個參數時，PostgreSQL 認不出是同一個
+    key = func.coalesce(func.coalesce(cast(IPAddress.ocs_server_id, String), literal_column("''"))
+                        + literal_column("':'") + cast(IPAddress.ocs_id, String), cast(IPAddress.id, String))
     last = func.max(IPAddress.last_seen_ocs)
     grouped = select(key.label("k"), last.label("ls")).where(*conds).group_by(key)
     if stale_days is not None:
@@ -3646,7 +4431,7 @@ async def list_ocs_computers(
     if keys:
         for a in (await session.execute(select(IPAddress).where(
                 *conds, in_values(key, keys, type_=String())).order_by(IPAddress.ip))).scalars().all():
-            k = str(a.ocs_id) if a.ocs_id is not None else str(a.id)
+            k = f"{a.ocs_server_id or ''}:{a.ocs_id}" if a.ocs_id is not None else str(a.id)
             by_key.setdefault(k, []).append(a)
     cidrs = await _subnet_cidr_map(session, {a.subnet_id for lst in by_key.values() for a in lst})
 
@@ -4015,9 +4800,10 @@ async def create_device(
     except ValidationError as exc:
         raise _invalid_args(exc) from exc
 
+    from app.services.device_groups import GroupError
     try:
         dev = await create_device_checked(session, payload)
-    except (PlacementError, CustomFieldError) as exc:
+    except (PlacementError, CustomFieldError, GroupError) as exc:
         raise _ui_error(exc) from exc
     await _audit_tool_write(session, user=user, object_type="device", object_id=dev.id,
                             action="create", diff={"after": payload.model_dump(mode="json")})
@@ -4310,7 +5096,7 @@ async def power_calc(
 
 
 # 每個 tool entry：name → (callable, description, json schema for parameters)
-_CONSOLE_KINDS = ("ssh", "sftp", "rdp", "vnc", "novnc", "bmc", "rustdesk")
+_CONSOLE_KINDS = ("ssh", "sftp", "rdp", "vnc", "novnc", "bmc", "rustdesk", "sunshine")
 # 寫入工具參數的列舉值：與 REST schema 同一份來源（改允許清單時工具說明跟著變）
 from app.core.scan_probes import VALID_PROBES as _PROBE_ENUM  # noqa: E402
 from app.schemas.device import _VALID_TYPES as _DEVICE_TYPE_ENUM  # noqa: E402
@@ -4321,7 +5107,7 @@ _IP_STATE_ENUM = _writable_ip_states()
 async def list_connection_targets(
     session: AsyncSession, *, user: User, protocol: str | None = None, limit: int = 200,
 ) -> dict[str, Any]:
-    """瀏覽器遠端連線（SSH／SFTP／RDP／VNC／PVE noVNC／BMC／RustDesk 網頁）已啟用、且呼叫者可連線的 IP。唯讀，絕不回帳密。
+    """瀏覽器遠端連線（SSH／SFTP／RDP／VNC／PVE noVNC／BMC／RustDesk 網頁／Sunshine）已啟用、且呼叫者可連線的 IP。唯讀，絕不回帳密。
 
     篩選與 REST 連線管理頁共用 services/connection_targets（2026-10-15 以前只查 SSH／RDP／VNC，只開了
     noVNC、BMC、RustDesk 的位址整列消失）。另外列出只開 SFTP 的位址（連線管理頁沒有 SFTP 欄）。
@@ -4333,22 +5119,25 @@ async def list_connection_targets(
     proto = (protocol or "").lower().strip()
     if proto and proto not in _CONSOLE_KINDS:
         raise IPAMToolError(f"invalid protocol {proto[:16]!r}; allowed: {', '.join(_CONSOLE_KINDS)}")
-    targets, rd_web, _vis = await usable_connection_targets(session, user=user, include_sftp=True)
+    found = await usable_connection_targets(session, user=user, include_sftp=True)
+    targets, rd_web = found.rows, found.rustdesk_web
     field = {"ssh": "ssh_enabled", "sftp": "sftp_enabled", "rdp": "rdp_enabled", "vnc": "vnc_enabled",
              "novnc": "novnc_enabled", "bmc": "bmc_enabled"}
     pve: dict[Any, Any] = {}
     if proto == "rustdesk":
         targets = [ip for ip in targets if ip.id in rd_web]
+    elif proto == "sunshine":
+        targets = [ip for ip in targets if ip.id in found.sunshine]
     elif proto == "novnc":
         # PVE 主控台要對應得到 Proxmox 的 VM/CT 才算可用（與 REST 的 novnc_available 相同）
         kept = []
         for ip in targets:
-            if ip.novnc_enabled and (tgt := await resolve_pve_target(session, ip)) is not None:
+            if ip.id in found.consoles and ip.novnc_enabled and (tgt := await resolve_pve_target(session, ip)) is not None:
                 pve[ip.id] = tgt
                 kept.append(ip)
         targets = kept
     elif proto:
-        targets = [ip for ip in targets if getattr(ip, field[proto])]
+        targets = [ip for ip in targets if ip.id in found.consoles and getattr(ip, field[proto])]
 
     def _key(ip: IPAddress) -> tuple[int, int]:
         a = ipaddress.ip_address(str(ip.ip).split("/")[0])
@@ -4378,6 +5167,7 @@ async def list_connection_targets(
         dev = devs.get(ip.device_id) if ip.device_id else None
         cust_id = ip.customer_id or (sub[2] if sub else None)
         os_ = await effective_os(session, ip)     # 與 IP 詳細資料頁一致：依來源優先序
+        ok = ip.id in found.consoles              # 只在 Sunshine 名單裡的人，其他方式都不可用
         items.append({
             "ip": str(ip.ip).split("/")[0], "ip_id": str(ip.id),
             "subnet": str(sub[1]) if sub else None,
@@ -4388,9 +5178,10 @@ async def list_connection_targets(
             "device_kind": ip.device_kind, "os": os_["os_guess"], "os_family": os_["os_family"],
             "mac": str(ip.mac) if ip.mac else None,
             # 這個位址可用的連線方式（noVNC 要對應得到 PVE VM/CT；RustDesk 要伺服器開放網頁連線）
-            "ssh": bool(ip.ssh_enabled), "sftp": bool(ip.sftp_enabled), "rdp": bool(ip.rdp_enabled),
-            "vnc": bool(ip.vnc_enabled), "novnc": bool(ip.novnc_enabled and pve.get(ip.id) is not None),
-            "bmc": bool(ip.bmc_enabled), "rustdesk": ip.id in rd_web,
+            "ssh": ok and bool(ip.ssh_enabled), "sftp": ok and bool(ip.sftp_enabled),
+            "rdp": ok and bool(ip.rdp_enabled), "vnc": ok and bool(ip.vnc_enabled),
+            "novnc": ok and bool(ip.novnc_enabled and pve.get(ip.id) is not None),
+            "bmc": ok and bool(ip.bmc_enabled), "rustdesk": ip.id in rd_web, "sunshine": ip.id in found.sunshine,
         })
     return {"items": items, "count": len(items), "total": total, "truncated": total > len(items),
             "protocol": proto or "any"}
@@ -4450,6 +5241,7 @@ async def list_anomalies(
         "rogue_dhcp": _an.detect_rogue_dhcp,
         "external_exposure": _an.detect_external_exposure,
         "dangling_dns": _an.detect_dangling_dns,
+        "public_dns": _an.detect_public_dns,       # 2026-12-23：公開 DNS（Cloudflare）的設定問題
         "dns_compare_mismatch": _an.detect_dns_compare_mismatch,   # 2026-10-10：DNS 比對群組各台不一樣
         "duplicate_ip_records": _an.detect_duplicate_ip_records,
         "suspicious_changes": _an.detect_suspicious_changes,
@@ -4457,6 +5249,7 @@ async def list_anomalies(
         # 這三類也曾經漏掉（2026-10-01 補）：畫面上有、AI 問不到
         "arp_only_liveness": _an.detect_arp_only_liveness,
         "stale_device_links": _an.detect_stale_device_links,
+        "k8s_conflicts": _an.detect_k8s_conflicts,     # 2026-11-18 Kubernetes 佔用的位址跟 IPAM 打架
         "mac_flapping": _an.detect_mac_flapping,
         "identity_changes": _an.detect_identity_changes,
     }
@@ -4527,7 +5320,15 @@ async def investigate_ip(
     （與對應的 REST 端點同一層，不會因為走 AI 對話就鬆一級）。
     """
     from app.services.investigate import collect_dossier
-    return await collect_dossier(session, user=user, ip=str(ip).strip())
+    d = await collect_dossier(session, user=user, ip=str(ip).strip())
+    if not d.get("found"):
+        try:
+            ipaddress.ip_address(d.get("ip") or "")
+        except ValueError:
+            return d
+        # 沒有記錄不等於系統沒看過（同 get_ip_detail）；只加在 AI 工具這邊，REST 的調查頁不變
+        d["unregistered"] = await _unregistered(session, user, d["ip"])
+    return d
 
 
 
@@ -4588,9 +5389,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "search_ip": {
         "fn": search_ip,
         "description": (
-            "Find the IPAM record(s) of one IP (several when overlapping subnets hold it) with subnet, hostname, "
-            "MAC, state, liveness, owner, device, customer, switch port, device type, OS, last seen and flags. "
-            "More detail: get_ip_detail."),
+            "IPAM record(s) of one IP (several in overlapping subnets) with subnet, hostname, MAC, state, "
+            "liveness, owner, device, customer, switch port, device type, OS, last seen and flags; none: "
+            "unregistered. More: get_ip_detail."),
         "parameters": {
             "type": "object",
             "properties": {"ip": {"type": "string", "description": "IPv4 or IPv6"}},
@@ -4601,7 +5402,8 @@ TOOLS: dict[str, dict[str, Any]] = {
         "fn": find_free_ip,
         "description": (
             "Get the FIRST free IP in a subnet (by id or CIDR). For multiple or "
-            "consecutive free IPs, use find_free_ips instead."
+            "consecutive free IPs, use find_free_ips instead. Addresses seen in use without an IP record "
+            "are skipped and listed in skipped_in_use."
         ),
         "parameters": {
             "type": "object",
@@ -4616,7 +5418,8 @@ TOOLS: dict[str, dict[str, Any]] = {
         "description": (
             "Find multiple free IPs in a subnet (by id or CIDR). Set count for how "
             "many; set consecutive=true to require a contiguous run. Returns only "
-            "genuinely unallocated IPs — never invent or extend the list yourself."
+            "genuinely unallocated IPs — never invent or extend the list yourself. Addresses seen in use "
+            "(scan agent or ARP) without an IP record are skipped and listed in skipped_in_use."
         ),
         "parameters": {
             "type": "object",
@@ -4656,8 +5459,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "trace_mac": {
         "fn": trace_mac,
         "description": (
-            "Where a MAC is now: current ARP sightings and switch FDB sightings with role access/uplink; 'fdb' is"
-            " the most likely access port. Full history: mac_history."),
+            "Who a MAC is and where it is now: vms (VM/CT with this NIC MAC: name, node), ipam_records, "
+            "device_ports, dhcp_reservations, ARP and FDB sightings (role access/uplink; 'fdb' = likely access "
+            "port). History: mac_history."),
         "parameters": {
             "type": "object",
             "properties": {"mac": {"type": "string", "description": "MAC address"}},
@@ -4704,50 +5508,53 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_racks": {
         "fn": list_racks,
         "description": (
-            "Racks and shelving units with location, device count, used/free rows and each device's position "
-            "(u_position/u_size, rack_slot/rack_vslot on a 60-cell grid). Shelf kinds (shelf, wire_shelf, "
-            "wood_shelf, angle_shelf, kallax) count LEVELS not U: use rows_label and rows_with_space before "
-            "saying a row is full."),
+            "Racks and shelving units: used/free rows, device positions, reservations. Shelf kinds count LEVELS "
+            "not U: use rows_label and rows_with_space before saying a row is full. "
+            "Where a new device fits: find_u."),
         "parameters": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500},
-                "location_id": {"type": "string", "description": "Restrict to one location (機房); otherwise all racks"},
+                "location_id": {"type": "string", "description": "One location"},
+                "find_u": {"type": "integer", "description": "U"},
+                "find_w": {"type": "integer", "description": "Watts"},
             },
         },
     },
     "list_locations": {
         "fn": list_locations,
-        "description": ("List locations (地點／機房): address, latitude/longitude, customer, has_floor_plan, "
-                        "description, rack_count, device_count. Replies carry total and truncated."),
+        "description": ("List locations (地點／機房) with rack and device counts. location_id adds its "
+                        "summary: unracked devices, placement conflicts, planning power."),
         "parameters": {
             "type": "object",
-            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}},
+            "properties": {"location_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}},
         },
     },
     "list_devices": {
         "fn": list_devices,
         "description": (
-            "List or search devices (name substring, type). Rows have the device-list columns (primary IP, type, "
-            "vendor, model, serial, location, rack and position, customer). Ports, power, VLANs and integrations "
-            "are in get_device; for shelving units call list_racks (rows are levels, not U)."),
+            "List devices (name substring, device group). Rows have the device-list columns. "
+            "Ports, power, VLANs and integrations are in get_device; for shelving units call list_racks."),
         "parameters": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
                 "type": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500},
-                "location_id": {"type": "string", "description": "Restrict to one location (機房)"},
-                "rack_id": {"type": "string", "description": "Restrict to one rack"},
+                "location_id": {"type": "string", "description": "one location (機房)"},
+                "rack_id": {"type": "string"},
+                "group": {"type": "string", "description": "device group (stack/HA) name; * = every grouped device"},
+                "lifecycle": {"type": "string", "enum": ["planned", "active", "stock", "retired"]},
+                "due": {"type": "string", "enum": ["soon", "expired", "missing"], "description": "warranty / support end"},
             },
         },
     },
     "get_device": {
         "fn": get_device,
         "description": (
-            "One device by id or name: every field of the device page, its IPs, ports and what they connect to, "
-            "power ports, VLANs, rack position, LibreNMS / Wazuh / VM / OCS / RustDesk data. If several devices "
-            "share the name you get ambiguous=true with candidates: ask, or call again with device_id."),
+            "One device by id or name: every field of the device page, IPs, ports and peers, cards, power ports, VLANs, "
+            "rack position, LibreNMS / Wazuh / VM / OCS / RustDesk data, hosted_vms, circuits, vpn_tunnels, lease,"
+            " maintenance. Name shared: ambiguous=true with candidates; ask, or pass device_id."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -4791,8 +5598,8 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "ip": {"type": "string"},
                 "subnet_cidr": {"type": "string",
-                                "description": "subnet the IP is in, when the same IP exists in several"},
-                "ip_id": {"type": "string", "description": "exact IP record id (from an overlap error or search)"},
+                                "description": "when the IP is in several subnets"},
+                "ip_id": {"type": "string", "description": "IP record id"},
             },
             "required": ["ip"],
         },
@@ -4823,17 +5630,17 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_vpn_tunnels": {
         "fn": list_vpn_tunnels,
         "description": (
-            "VPN tunnels (WireGuard / IPsec / OpenVPN) from firewalls or entered by hand: firewall, status, both "
-            "ends, algorithms. site_to_site pairing is reliable only when pairing_method=wireguard_pubkey; "
-            "ipsec_endpoint is best effort. b_endpoint is the remote gateway when the far side is not managed."),
+            "VPN tunnels (WireGuard / IPsec / OpenVPN) from firewalls or entered by hand: both ends, algorithms, "
+            "status. site_to_site pairing is reliable only when pairing_method=wireguard_pubkey; ipsec_endpoint is best "
+            "effort."),
         "parameters": {"type": "object", "properties": {
             "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "dns_lookup": {
         "fn": dns_lookup,
-        "description": ("Look up DNS records by hostname / FQDN substring (any record type): value, TTL, zone, "
-                        "DNS server, consistency state and the matching IPAM address. At most 50 rows; "
-                        "'total' / 'truncated' tell whether there are more."),
+        "description": ("Look up DNS records by hostname / FQDN substring (any type), internal and public "
+                        "(public_dns=true, Cloudflare), with zone, server and matching IPAM address. "
+                        "At most 50 rows."),
         "parameters": {"type": "object", "properties": {"name": {"type": "string"}},
                        "required": ["name"]},
     },
@@ -4848,7 +5655,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_connection_targets": {
         "fn": list_connection_targets,
         "description": (
-            "IPs with a browser console you may open (SSH, SFTP, RDP, VNC, Proxmox novnc, BMC, RustDesk). Never "
+            "IPs with a browser console you may open (SSH, SFTP, RDP, VNC, Proxmox novnc, BMC, RustDesk, Sunshine). Never "
             "returns credentials. Optional protocol filter."),
         "parameters": {"type": "object", "properties": {
             "protocol": {"type": "string", "enum": list(_CONSOLE_KINDS)},
@@ -4915,29 +5722,26 @@ TOOLS: dict[str, dict[str, Any]] = {
     "get_ip_detail": {
         "fn": get_ip_detail,
         "description": (
-            "Full record for one IP: every field of the IP form and detail page (state, hostname and source, MAC "
-            "and vendor, owner, device, customer, switch port, device type, OS, last seen per source, flags such "
-            "as exclude_from_ping / ptr_ignore / liveness_from_device, DHCP and gateway tags, console toggles, "
-            "OCS, RustDesk) and other records in overlapping subnets."),
+            "One IP: every field of the IP form and detail page (incl. last seen per source, flags such as ptr_ignore, "
+            "DHCP/gateway tags, OCS, RustDesk, Kubernetes), vms_with_this_mac, vms_reporting_this_ip, arp_macs (for IP conflicts), maintenance, "
+            "overlapping records. No record: unregistered."),
         "parameters": {"type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"]},
     },
     "get_subnet_detail": {
         "fn": get_subnet_detail,
         "description": (
-            "Full subnet info: every field of the subnet form (gateway, DNS, VLAN, VRF, section, customer, "
-            "location, parent, pool/full, usage threshold, scan settings, anomaly / AI review, console exit), "
-            "usage and its address ranges (DHCP pool / reserved / other). In a DHCP range, used counts records "
+            "Full subnet info: every field of the subnet form, usage and its address ranges (DHCP pool / reserved / other). In a DHCP range, used counts records "
             "in use (lease, reservation, or not offline); stale = offline records with no lease, not counted; "
-            "first_free = next address with no record. Provide subnet_id or subnet_cidr."),
+            "first_free = next address with no record."),
         "parameters": {"type": "object", "properties": {
             "subnet_id": {"type": "string"}, "subnet_cidr": {"type": "string"}}},
     },
     "list_subnet_ips": {
         "fn": list_subnet_ips,
         "description": (
-            "IPs registered in a subnet with the IP-list columns (hostname, state, liveness, MAC and vendor, "
-            "owner, device, switch port, device type, OS, last seen). Provide subnet_id or subnet_cidr; page with"
-            " offset=next_offset."),
+            "Registered IPs of a subnet with the IP-list columns (hostname, state, liveness, MAC/vendor, owner, "
+            "device, switch port, type, OS, last seen); offset 0 adds unmanaged (in use, no record). Give "
+            "subnet_id or subnet_cidr; next page: offset=next_offset."),
         "parameters": {"type": "object", "properties": {
             "subnet_id": {"type": "string"}, "subnet_cidr": {"type": "string"},
             "state": {"type": "string", "description": "optional filter e.g. active"},
@@ -4947,9 +5751,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_firewalls": {
         "fn": list_firewalls,
         "description": (
-            "All firewalls of the six vendors (OPNsense, pfSense, FortiGate, Palo Alto, Check Point, MikroTik) "
+            "All firewalls (OPNsense, pfSense, FortiGate, Palo Alto, Sophos, Check Point, MikroTik, VyOS, OpenWrt, DrayTek) "
             "with their settings (no secrets): URL, enabled, TLS check, sync interval and items, subnet scope, "
-            "last sync and error, vendor extras (VDOMs, vsys, domains, RouterOS version)."),
+            "last sync and error, vendor extras (VDOMs, vsys, domains, versions)."),
         "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "list_dhcp_ranges": {
@@ -5046,8 +5850,8 @@ TOOLS: dict[str, dict[str, Any]] = {
     "get_topology": {
         "fn": get_topology,
         "description": (
-            "Network topology: nodes (devices, subnets, VPN sites) and edges (cable, wireless, vpn, l3, l2, "
-            "l2_uplink, vm_host) with evidence and ports. Size-limited: if truncated, call again with "
+            "Network topology: nodes (devices, subnets, VPN sites, Cloudflare tunnels) and edges (cable, wireless, vpn, l3, "
+            "l2, l2_uplink, cf_*) with evidence and ports. Size-limited: if truncated, call again with "
             "subnet_cidr."),
         "parameters": {"type": "object", "properties": {
             "subnet_cidr": {"type": "string"},
@@ -5058,7 +5862,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_dns_servers": {
         "fn": list_dns_servers,
         "description": (
-            "DNS servers (PowerDNS, BIND9, UCS, Unbound, Windows DNS, Technitium) with settings (no secrets), "
+            "DNS servers (PowerDNS, BIND9, UCS, Unbound, Windows DNS, Technitium, Cloudflare) with settings (no secrets), "
             "compare group, zones, last sync and error."),
         "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
@@ -5096,9 +5900,8 @@ TOOLS: dict[str, dict[str, Any]] = {
     "investigate_ip": {
         "fn": investigate_ip,
         "description": (
-            "Everything known about one IP in one place: the record, other records in overlapping subnets, "
-            "hostname and OS per source, device type, monitoring and endpoint agents, VM, DHCP, switch ports, "
-            "firewall evidence, last seen per source, ARP history, recent changes and contradictions. Facts only."),
+            "Everything known about one IP in one place: the record, overlapping records, hostname / OS / last seen "
+            "per source, agents, VM, DHCP, switch ports, firewall evidence, ARP, changes and contradictions. Facts only."),
         "parameters": {
             "type": "object",
             "properties": {"ip": {"type": "string", "description": "IPv4 or IPv6"}},
@@ -5117,9 +5920,9 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "kind": {"type": "string", "description":
                          "ip_conflicts | arp_flux | l2_subnet_bleed | mac_drifts | ghost_ips | unauthorized_ips | "
-                         "rogue_dhcp | external_exposure | dangling_dns | dns_compare_mismatch | duplicate_ip_records | suspicious_changes | "
+                         "rogue_dhcp | external_exposure | dangling_dns | public_dns | dns_compare_mismatch | duplicate_ip_records | suspicious_changes | "
                          "fw_rule_rot | arp_only_liveness | stale_device_links | mac_flapping | "
-                         "identity_changes (device type or OS family changed)"},
+                         "identity_changes (device type or OS family changed) | k8s_conflicts (Kubernetes addresses that clash with IPAM)"},
                 "limit": {"type": "integer", "description": "max items per kind (default 20)"},
             },
         },
@@ -5179,13 +5982,14 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_attack_surface": {
         "fn": list_attack_surface,
         "description": (
-            "Externally reachable services (IP:port) with their IPAM identity and the DNS names resolving to "
-            "them. Ask by fqdn= or ip=. registered=false means IPAM does not know the host: report it as a "
-            "finding. external_dns (when set up) gives each FQDN's public answer, who owns that IP and a status "
-            "(consistent, not_public, foreign, mismatch, no_path, query_failed)."),
+            "Externally reachable services (IP:port) with IPAM identity, internal DNS names and public_names "
+            "(Cloudflare; proxied = behind its proxy; login = Access sign-in, null = unknown). via=tunnel = "
+            "Cloudflare Tunnel, no firewall opening. Also tunnels, zones (TLS, certificates), dns_changes. "
+            "Ask by fqdn= or ip=. registered=false = unknown to IPAM: "
+            "report it. external_dns: each name's public answer, IP owner and status."),
         "parameters": {"type": "object", "properties": {
-            "fqdn": {"type": "string", "description": "Restrict to services reachable via this FQDN"},
-            "ip": {"type": "string", "description": "Restrict to this address"},
+            "fqdn": {"type": "string"},
+            "ip": {"type": "string"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "get_customer_summary": {
@@ -5198,10 +6002,19 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_vms": {
         "fn": list_vms,
         "description": (
-            "Virtual machines (Proxmox VE, VMware, Hyper-V, CubeCOS/OpenStack): VMID, cluster, platform, node, kind, status, "
-            "resources, guest OS, primary IP, description (OpenStack: project), "
-            "linked device, NICs (MAC, IP, bridge, VLAN)."),
+            "Virtual machines (Proxmox VE, VMware, Hyper-V, CubeCOS/OpenStack) with the VM-list columns, guest OS, "
+            "description (OpenStack: project), linked device and NICs (MAC, IP, bridge, VLAN)."),
         "parameters": {"type": "object", "properties": {"subnet_cidr": {"type": "string"}, "subnet_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
+    },
+    "list_k8s": {
+        "fn": list_k8s,
+        "description": (
+            "Kubernetes (read-only): nodes, LoadBalancer/externalIPs/Whereabouts pod addresses, pools, "
+            "Ingress/Gateway/Route names, cluster CIDRs."),
+        "parameters": {"type": "object", "properties": {
+            "cluster": {"type": "string"}, "ip": {"type": "string"},
+            "host": {"type": "string", "description": "domain name part"},
+            "subnet_cidr": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "list_wireless_links": {
         "fn": list_wireless_links,
@@ -5216,8 +6029,8 @@ TOOLS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {
             "ip": {"type": "string"},
             "subnet_cidr": {"type": "string",
-                            "description": "subnet the IP is in, when the same IP exists in several"},
-            "ip_id": {"type": "string", "description": "exact IP record id (from an overlap error or search)"},
+                            "description": "when the IP is in several subnets"},
+            "ip_id": {"type": "string", "description": "IP record id"},
             "hostname": {"type": "string"},
             "state": {"type": "string", "enum": sorted(_IP_STATE_ENUM)},
             "owner": {"type": "string"}, "description": {"type": "string"}, "mac": {"type": "string"},
@@ -5227,11 +6040,11 @@ TOOLS: dict[str, dict[str, Any]] = {
             "switch_port": {"type": "string"},
             "liveness_from_device": {
                 "type": "boolean",
-                "description": "online status follows the linked device (gateways that do not answer pings)"},
+                "description": "online status follows the linked device"},
             "exclude_from_ping": {"type": "boolean"},
             "excluded_probes": {"type": "array", "items": {"type": "string", "enum": sorted(_PROBE_ENUM)},
-                                "description": "probes to skip for this IP (icmp = do not ping)"},
-            "ptr_ignore": {"type": "boolean", "description": "ignore this IP in PTR / reverse DNS checks"},
+                                "description": "probes to skip"},
+            "ptr_ignore": {"type": "boolean", "description": "skip PTR checks"},
             "is_dhcp_server": {"type": "boolean"}},
             "required": ["ip"]},
     },
@@ -5353,19 +6166,19 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "calc_aggregate": {
         "fn": calc_aggregate,
-        "description": "Collapse/aggregate multiple CIDRs (comma- or space-separated) into the minimal set.",
+        "description": "Aggregate CIDRs (comma- or space-separated) into the minimal set.",
         "parameters": {"type": "object", "properties": {
             "cidrs": {"type": "string", "description": "e.g. '192.168.0.0/24, 198.51.100.0/24'"}},
             "required": ["cidrs"]},
     },
     "calc_netmask": {
         "fn": calc_netmask,
-        "description": "Convert between prefix length (24 or /24) and dotted netmask (255.255.255.0); returns wildcard/hostmask.",
+        "description": "Convert between prefix length and dotted netmask; returns wildcard/hostmask.",
         "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
     },
     "calc_mac_format": {
         "fn": calc_mac_format,
-        "description": "Normalise a MAC into colon/dash/cisco-dot/bare forms; returns OUI, locally-administered & multicast bits.",
+        "description": "Normalise a MAC into every notation; returns OUI, locally-administered & multicast bits.",
         "parameters": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
     },
     "calc_fqdn": {
@@ -5392,7 +6205,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "geoip_locate": {
         "fn": geoip_locate,
-        "description": "Geolocate an IP (MaxMind GeoLite2 web service). Requires GeoIP credentials configured in system settings.",
+        "description": "Geolocate a public IP (MaxMind database; an admin downloads it in system settings).",
         "parameters": {"type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"]},
     },
     "power_calc": {
@@ -5412,10 +6225,26 @@ TOOLS: dict[str, dict[str, Any]] = {
     "list_circuits": {
         "fn": list_circuits,
         "description": (
-            "Circuits / WAN links with every field of the circuit form: provider, type, status, bandwidth, "
-            "monthly fee, install_date (開通日), contract_end_date (合約到期) and contract_days_left, fixed IP, gateway,"
-            " DNS, device, tenant. Use for contract expiry questions."),
+            "Circuits / WAN links: provider, type, status, bandwidth, fee, install_date, contract_end_date with "
+            "contract_days_left, wan_addresses linked in IPAM (role wan / gateway / peer), contacts and leased_devices."
+            " Use for contract expiry and WAN questions."),
         "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
+    },
+    "list_domains": {
+        "fn": list_domains,
+        "description": (
+            "Registered domains: registrar, DNS hosting (entered or inferred from nameservers), expiry with "
+            "days_left, auto_renew, bound services. No passwords are stored. Use for domain expiry and DNS hosting."),
+        "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
+    },
+    "list_maintenance": {
+        "fn": list_maintenance,
+        "description": (
+            "Maintenance windows (維護排程): alerts for objects in scope are muted or only marked. Use for what is "
+            "under maintenance, why no alert was sent, and when maintenance ends."),
+        "parameters": {"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["active", "upcoming", "past", "all"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "list_providers": {
         "fn": list_providers,
@@ -5444,7 +6273,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "list_cables": {
         "fn": list_cables,
-        "description": "List cables (佈線：線標、類型、顏色、長度、狀態、說明) with both ends resolved to device name and port name. For the full path through patch panels use cable_trace.",
+        "description": "List cables (佈線：線標、類型、顏色、長度、狀態、說明、來源) with both ends resolved to device name and port name. For the full path through patch panels use cable_trace.",
         "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "cable_trace": {
@@ -5456,8 +6285,8 @@ TOOLS: dict[str, dict[str, Any]] = {
         "fn": list_power,
         "description": (
             "Power: panels, feeds, outlets with the device power supplies plugged in, and device power ports. "
-            "rack_id for one rack."),
-        "parameters": {"type": "object", "properties": {"rack_id": {"type": "string", "description": "Restrict to one rack"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
+            "rack_id for one rack. fail_feeds (ids or names) simulates those feeds losing power."),
+        "parameters": {"type": "object", "properties": {"rack_id": {"type": "string"}, "fail_feeds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}},
     },
     "list_ocs_computers": {
         "fn": list_ocs_computers,
@@ -5532,23 +6361,40 @@ UTILITY_TOOLS: frozenset[str] = frozenset({
 
 
 GLOBAL_READ_TOOLS: frozenset[str] = frozenset({
-    "list_vlans", "list_vrfs", "list_nat", "list_firewalls", "list_firewall_rules",
-    "list_firewall_aliases", "list_dns_servers", "list_dns_zones", "list_dns_records",
-    "check_dns_consistency", "dns_lookup",
-    "list_vms", "list_wireless_links", "list_vpn_tunnels",
-    "list_arp", "list_fdb", "list_circuits", "list_providers", "list_asns",
+    "list_vlans", "list_vrfs",
+    "list_dns_servers",
+    "list_wireless_links",
+    # Kubernetes 的節點、佔用位址、集區、名稱（REST /k8s 的唯讀檢視是 require_global_read）
+    "list_k8s",
+    "list_arp", "list_fdb", "list_circuits", "list_domains", "list_providers", "list_asns",
     "list_tenants", "list_contacts", "list_ssids", "list_cables", "cable_trace",
     "list_power",
     # get_topology 不在這裡（2026-10-09）：與 REST /topology 相同，只被授權部分物件的帳號也看得到
     # 自己範圍內的那一塊（build_topology 的 scope_limited）
     "list_attack_surface",
-    "list_dhcp_ranges", "list_fortigate_policies", "list_fortigate_addresses",
-    "list_paloalto_policies", "list_paloalto_addresses",
-    "list_checkpoint_rules", "list_checkpoint_objects",
-    "list_mikrotik_rules", "list_mikrotik_address_lists",
-    # NAT 與防火牆規則是全域基礎設施資料 —— 與 list_nat / list_firewall_rules 同一層，
-    # 不能因為它是「以 IP 為單位查」就鬆一級（改端點權限時要同步收 MCP，這裡踩過）。
+    "list_dhcp_ranges",
+    # 一個 IP 在每一台防火牆上的暴露：跨全部防火牆，所以是全域資料，逐台授權的帳號不能用
+    # （不能因為它是「以 IP 為單位查」就鬆一級，改端點權限時要同步收 MCP，這裡踩過）。
     "check_ip_exposure",
+})
+
+
+# 防火牆與路由器可以逐台授權：至少看得到一台才能呼叫，工具內再依防火牆過濾（與 REST 的 firewall_scope 相同）
+FIREWALL_SCOPED_TOOLS: frozenset[str] = frozenset({
+    "list_nat", "list_firewalls", "list_firewall_rules", "list_firewall_aliases", "list_vpn_tunnels",
+    "list_fortigate_policies", "list_fortigate_addresses", "list_paloalto_policies", "list_paloalto_addresses",
+    "list_checkpoint_rules", "list_checkpoint_objects", "list_mikrotik_rules", "list_mikrotik_address_lists",
+})
+
+
+# 虛擬化平台可以逐個叢集授權（與 REST /virt 的 virt_scope 相同）
+VIRT_SCOPED_TOOLS: frozenset[str] = frozenset({"list_vms"})
+
+
+# DNS 可以逐網域授權：至少看得到一個網域才能呼叫，工具內再依網域過濾（與 REST /dns 的 dns_scope 相同）。
+# DNS 伺服器清單帶連線設定，仍是全域資料
+DNS_SCOPED_TOOLS: frozenset[str] = frozenset({
+    "list_dns_zones", "list_dns_records", "check_dns_consistency", "dns_lookup",
 })
 
 
@@ -5572,21 +6418,8 @@ async def has_no_visibility(session: AsyncSession, user: User) -> bool:
     """非管理員且對所有物件類型都無可見範圍 → AI 對話不該回任何 IPAM 資料。"""
     if getattr(user, "is_admin", False):
         return False
-    for ot in ("subnet", "device", "customer", "section", "rack", "location"):
-        v = await visible_ids(session, user=user, object_type=ot)
-        if v is None or v:   # None=全部可見、或非空集合 → 有可見範圍
-            return False
-    return True
-
-
-async def has_global_read(session: AsyncSession, user: User) -> bool:
-    """admin 或任一物件類型有「萬用」授權（visible_ids 回 None）→ 可讀全域基礎設施。"""
-    if getattr(user, "is_admin", False):
-        return True
-    for ot in ("subnet", "device", "customer", "section", "rack", "location"):
-        if await visible_ids(session, user=user, object_type=ot) is None:
-            return True
-    return False
+    from app.services.permission import visible_types
+    return not await visible_types(session, user)
 
 
 async def authorize_tool(session: AsyncSession, user: User, name: str) -> str | None:
@@ -5595,7 +6428,8 @@ async def authorize_tool(session: AsyncSession, user: User, name: str) -> str | 
     - 純計算工具：永遠放行
     - 異動工具：需 admin
     - 管理資料唯讀工具（巡檢／異常）：需 admin
-    - 全域基礎設施工具：需 admin 或萬用讀取
+    - 全域基礎設施工具：需 admin 或「全域資料」授權
+    - DNS 工具：需至少看得到一個網域；防火牆與虛擬化工具：需至少看得到一台或一個叢集
     - 其餘（逐物件資料）：需至少有可見範圍；工具內部再依 visible_ids 過濾
     """
     if name in UTILITY_TOOLS:
@@ -5613,6 +6447,14 @@ async def authorize_tool(session: AsyncSession, user: User, name: str) -> str | 
         return "permission_denied: 你目前沒有可檢視的資源權限，請聯絡管理員指派。"
     if name in GLOBAL_READ_TOOLS and not await has_global_read(session, user):
         return "permission_denied: 此為全域基礎設施資料，僅限管理員或具全域讀取權限者檢視。"
+    if name in DNS_SCOPED_TOOLS and await dns_zone_scope(session, user) == set():
+        return "permission_denied: 你沒有任何 DNS 網域的檢視權限，請聯絡管理員指派。"
+    if name in FIREWALL_SCOPED_TOOLS or name in VIRT_SCOPED_TOOLS:
+        from app.services.permission import firewall_scope, virt_scope
+        if name in FIREWALL_SCOPED_TOOLS and await firewall_scope(session, user) == set():
+            return "permission_denied: 你沒有任何防火牆的檢視權限，請聯絡管理員指派。"
+        if name in VIRT_SCOPED_TOOLS and await virt_scope(session, user) == set():
+            return "permission_denied: 你沒有任何虛擬化平台的檢視權限，請聯絡管理員指派。"
     return None
 
 

@@ -13,7 +13,7 @@ import {
 } from "naive-ui";
 import {
   VirtualizationIcon, RefreshIcon, SyncIcon, PlusIcon, TestIcon, DeleteIcon, FirewallIcon,
-  EditIcon, CloneIcon, AdvancedIcon, DevicesIcon,
+  EditIcon, CloneIcon, AdvancedIcon, DevicesIcon, CancelIcon, GoToIcon, SaveIcon,
 } from "@/icons";
 import { Virt, type ProxmoxInstance } from "@/api/phase3";
 import { listSubnets } from "@/api/subnets";
@@ -244,7 +244,8 @@ async function refresh() {
   loading.value = true;
   try {
     [allClusters.value, allVms.value, proxmox.value]
-      = await Promise.all([Virt.clusters(), Virt.vms(), Virt.proxmox()]);
+      // 連線設定只有管理員讀得到：一起要的話，非管理員會因為這一支 403 而整頁空白
+      = await Promise.all([Virt.clusters(), Virt.vms(), _authBtn.me?.is_admin ? Virt.proxmox() : Promise.resolve([])]);
   } catch (e) { msg.error(apiErrMsg(e)); }
   finally { loading.value = false; }
 }
@@ -420,7 +421,8 @@ const clusterCols = computed<DataTableColumns<any>>(() => autoSort([
   { title: t("sections.description"), key: "description" },
   {
     title: t("common.actions"), key: "actions", width: 100, className: "col-actions",
-    render: (r) => h(NSpace, { size: 2, wrapItem: false, wrap: false }, () => [
+    // 異動叢集要管理員：其他帳號不擺按下去才被拒絕的按鈕
+    render: (r) => !_authBtn.me?.is_admin ? "—" : h(NSpace, { size: 2, wrapItem: false, wrap: false }, () => [
       iconAction(EditIcon, t("common.edit"), () => openClusterEdit(r)),
       h(NPopconfirm, { onPositiveClick: () => delCluster(r.id) }, {
         trigger: () => h(NTooltip, null, {
@@ -461,6 +463,7 @@ const vmCols = computed<DataTableColumns<any>>(() => autoSort([
   { title: "VMID", key: "legacy_vmid", width: 90, render: (r) => r.legacy_vmid ?? "—" },
   {
     title: t("virt.cluster"), key: "cluster_id",
+    sortValue: (r) => clusters.value.find((c) => c.id === r.cluster_id)?.name,
     render: (r) => clusters.value.find((c) => c.id === r.cluster_id)?.name ?? "—",
   },
   { title: t("virt.node"), key: "node", render: (r) => r.node ?? "—" },
@@ -626,7 +629,7 @@ onMounted(() => {
       {{ t("virt.other_platform_hint", { n: otherPlatformCount,
             name: otherPlatform ? t(PLATFORMS[otherPlatform.key].nav) : "" }) }}
       <n-button text type="primary" size="small" style="margin-left:6px"
-                @click="goOtherPlatform">{{ t("virt.other_platform_go") }}</n-button>
+                @click="goOtherPlatform"><template #icon><n-icon><GoToIcon /></n-icon></template>{{ t("virt.other_platform_go") }}</n-button>
     </n-alert>
     <n-tabs v-model:value="tab" type="line">
       <n-tab-pane v-if="!adminMode" name="clusters">
@@ -638,7 +641,7 @@ onMounted(() => {
           <n-button @click="refresh" :loading="loading">
             <template #icon><n-icon><RefreshIcon /></n-icon></template>{{ t("common.refresh") }}
           </n-button>
-          <n-button type="primary" :disabled="_authBtn.me?.can_edit === false" @click="openClusterCreate">
+          <n-button type="primary" :disabled="!_authBtn.me?.is_admin" @click="openClusterCreate">
             <template #icon><n-icon><PlusIcon /></n-icon></template>
             {{ t("virt.add_cluster") }}
           </n-button>
@@ -746,8 +749,8 @@ onMounted(() => {
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="showCluster = false">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" @click="submitCluster">{{ t("common.save") }}</n-button>
+          <n-button @click="showCluster = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" @click="submitCluster"><template #icon><n-icon><SaveIcon /></n-icon></template>{{ t("common.save") }}</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -828,8 +831,8 @@ onMounted(() => {
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button @click="showPx = false">{{ t("common.cancel") }}</n-button>
-          <n-button type="primary" @click="submitPx">{{ t("common.save") }}</n-button>
+          <n-button @click="showPx = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+          <n-button type="primary" @click="submitPx"><template #icon><n-icon><SaveIcon /></n-icon></template>{{ t("common.save") }}</n-button>
         </n-space>
       </template>
     </n-modal>

@@ -123,6 +123,8 @@ _DELETE_HANDLERS = {
     "adguard.py": "delete_instance",
     "librenms.py": "delete_instance",
     "zabbix.py": "delete_instance",
+    "checkmk.py": "delete_instance",
+    "k8s.py": "delete_cluster",
     "wazuh.py": "delete_instance",
     "ocs.py": "delete_server",
     "rustdesk.py": "delete_server",
@@ -131,6 +133,7 @@ _DELETE_HANDLERS = {
     "virt.py": "delete_proxmox",
     "hyperv.py": "delete_instance",            # Hyper-V（直連主機或 SCVMM）
     "openstack.py": "delete_instance",         # Bigstack CubeCOS／OpenStack
+    "draytek.py": "delete_router",             # DrayTek Vigor（SSH）
     "scan_agents.py": "delete_agent",
 }
 # 同一個檔案裡有好幾個整合的（字典一個檔案只能對一個函式）
@@ -161,8 +164,9 @@ def test_every_hostname_source_is_covered_by_a_delete_handler() -> None:
     src = inspect.getsource(integration_cleanup)
     assert "forget_origin" in src
     covered = {"opnsense", "pfsense", "fortigate", "paloalto", "mikrotik", "windows_dhcp", "dns",
-               "adguard", "librenms", "zabbix", "wazuh", "ocs", "proxmox", "scanner", "netbios", "mdns",
-               "kea_dhcp", "isc_dhcp", "isoinsight", "technitium", "rustdesk", "checkpoint", "hyperv", "openstack"}
+               "adguard", "librenms", "zabbix", "checkmk", "k8s", "wazuh", "ocs", "proxmox", "scanner", "netbios", "mdns",
+               "kea_dhcp", "isc_dhcp", "isoinsight", "technitium", "rustdesk", "checkpoint", "hyperv", "openstack", "vyos", "openwrt",
+               "draytek"}
     missing = set(HOSTNAME_SOURCES) - covered - {"manual"}
     assert not missing, f"這些主機名稱來源沒有刪除時的收回：{sorted(missing)}"
 

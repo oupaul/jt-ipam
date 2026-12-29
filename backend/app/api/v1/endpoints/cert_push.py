@@ -29,8 +29,9 @@ router = APIRouter(prefix="/cert-push-targets", tags=["certificates"], dependenc
 _OPTION_KEYS: dict[str, set[str]] = {
     "fortigate": {"bind", "vdom", "verify"},
     "opnsense": {"cert_uuid", "restart_webgui", "verify"},
-    "paloalto": {"profile", "commit", "verify"},
+    "paloalto": {"profile", "commit", "commit_admin", "verify"},
     "pfsense": {"bind_webgui", "verify"},
+    "netscaler": {"certkey", "save_config", "verify"},
 }
 
 
@@ -72,6 +73,11 @@ def _check(kind: str, api_url: str, options: dict[str, Any]) -> None:
     extra = set(options) - _OPTION_KEYS[kind]
     if extra:
         raise HTTPException(422, detail=ui_detail("certpush_bad_option", "unknown option", option=sorted(extra)[0]))
+    if kind == "paloalto" and options.get("commit_admin"):
+        # partial commit 的管理員帳號：放進 XML 指令（會 escape），仍只收帳號該有的字元
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9._@-]{1,63}", str(options["commit_admin"])):
+            raise HTTPException(422, detail=ui_detail("certpush_bad_option", "unknown option", option="commit_admin"))
     if kind == "fortigate":
         bind = options.get("bind") or []
         if not isinstance(bind, list) or set(bind) - {"admin", "sslvpn"}:
@@ -176,13 +182,39 @@ async def push_now(target_id: uuid.UUID, user: CurrentUser, request: Request,
     t = await _get(session, target_id)
     actor, rid = user.id, getattr(request.state, "request_id", None)
 
-    async def _runner(sess: AsyncSession, _task: Any) -> dict[str, Any]:
+    async def _runner(sess: AsyncSession, task: Any) -> dict[str, Any]:
+        import asyncio
+
+        from app.services.background_tasks import update_task_progress
         target = await sess.get(CertPushTarget, target_id)
         if target is None:
             return {"status": "error", "error": "certpush_not_found"}
-        r = await engine.push_target(sess, target, actor_user_id=actor, request_id=rid, trigger="manual")
+        # 推的過程即時寫進作業紀錄，「背景作業」面板邊推邊顯示做到哪一步（使用者 2026-11-07）。
+        # 引擎的回報是同步的：只記下最新的一份，另一個工作負責寫進資料庫（寫入慢也不拖慢推送）
+        name = target.name
+        latest: dict[str, Any] = {}
+        changed = asyncio.Event()
+
+        def on_progress(items: list[dict[str, Any]], stage: str | None) -> None:
+            latest.update(steps=[dict(i) for i in items], stage=stage)
+            changed.set()
+
+        async def flusher() -> None:
+            while True:
+                await changed.wait()
+                changed.clear()
+                await update_task_progress(task.id, {"target": name, **latest})
+                await asyncio.sleep(0.3)
+
+        writer = asyncio.create_task(flusher())
+        try:
+            r = await engine.push_target(sess, target, actor_user_id=actor, request_id=rid, trigger="manual",
+                                         progress=on_progress)
+        finally:
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
         await sess.commit()
-        return {"target": target.name, "status": r["status"], "error": r["error"]}
+        return {"target": name, "status": r["status"], "error": r["error"], "steps": r.get("steps") or []}
 
     task = await spawn_task(session=session, kind="cert.push", target_type="cert_push_target",
                             target_id=t.id, target_label=t.name, actor_user_id=user.id, runner=_runner)
@@ -202,8 +234,13 @@ def _pf() -> Any:
     return PfSenseDriver
 
 
-#: 能讀設備上憑證清單的設備（OPNsense：選要替換哪一張；pfSense：唯讀看哪張在用、何時到期）
-_LISTABLE = {"opnsense": _opn, "pfsense": _pf}
+def _ns() -> Any:
+    from app.services.cert_push.drivers import NetScalerDriver
+    return NetScalerDriver
+
+
+#: 能讀設備上憑證清單的設備（OPNsense、NetScaler：選要替換哪一張；pfSense：唯讀看哪張在用、何時到期）
+_LISTABLE = {"opnsense": _opn, "pfsense": _pf, "netscaler": _ns}
 
 
 class DeviceCertsPreviewIn(StrictModel):
@@ -221,7 +258,7 @@ async def device_certs_preview(body: DeviceCertsPreviewIn,
     """還沒存檔就讀設備上的憑證（使用者 10-22：「替換設備上的哪一張不能選，正常嗎？」——這欄必填，
     以前卻要先存檔才讀得到）。用表單上的帳密連一次、只讀不寫，不保存任何東西，所以不留稽核。"""
     if body.kind not in _LISTABLE:
-        raise HTTPException(400, detail=ui_detail("certpush_list_unsupported", "listing is only for OPNsense and pfSense"))
+        raise HTTPException(400, detail=ui_detail("certpush_list_unsupported", "listing is only for OPNsense, pfSense and NetScaler"))
     _check(body.kind, body.api_url.strip(), {})
     secret = body.secret.model_dump() if body.secret and body.secret.api_key else None
     if secret is None and body.target_id is not None:
@@ -243,7 +280,7 @@ async def device_certs(target_id: uuid.UUID, session: Annotated[AsyncSession, De
     """OPNsense：列出設備上的憑證，讓管理員選要替換哪一張（唯讀）。"""
     t = await _get(session, target_id)
     if t.kind not in _LISTABLE:
-        raise HTTPException(400, detail=ui_detail("certpush_list_unsupported", "listing is only for OPNsense and pfSense"))
+        raise HTTPException(400, detail=ui_detail("certpush_list_unsupported", "listing is only for OPNsense, pfSense and NetScaler"))
     try:
         rows = await _LISTABLE[t.kind]()(engine.make_http(t, await engine.load_secret(session, t.id)), {}).list_device_certs()
     except PushError as exc:

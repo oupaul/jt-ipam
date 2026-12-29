@@ -81,12 +81,19 @@ export interface SwitchPortLocation {
   vlan: number | null;
   macs_on_port: number;
   last_seen_at: string | null;
+  /** 這個交換器埠的 VLAN 設定（0256）；沒有回報是 null */
+  port_vlan?: { mode: "access" | "trunk" | null; pvid: number | null; untagged: number[] | null;
+                tagged: number[] | null } | null;
 }
 export interface SwitchPortInfo {
   ip: string;
   mac: string | null;
   locations: SwitchPortLocation[];
   likely_access_port?: SwitchPortLocation | null;
+  /** 子網路登記的 VLAN 編號 */
+  subnet_vlan?: number | null;
+  /** 主機接的埠設定裡沒有子網路的 VLAN */
+  vlan_mismatch?: boolean;
 }
 export async function getAddressSwitchPort(addressId: string): Promise<SwitchPortInfo> {
   const { data } = await apiClient.get<SwitchPortInfo>(`/api/v1/addresses/${addressId}/switch-port`);
@@ -103,8 +110,8 @@ export const IP_CHANGE_EVENT_TYPES = [
 // 「上線／失聯」翻轉的來源是讓它上線的那個整合；失聯是 system（系統判定證據過期，#49）
 export const IP_CHANGE_SOURCES = [
   "manual", "user", "system", "scanner", "librenms", "dns",
-  "proxmox", "esxi", "hyperv", "openstack", "opnsense", "pfsense", "fortigate", "paloalto", "checkpoint", "mikrotik",
-  "wazuh", "zabbix", "ocs", "adguard", "kea_dhcp", "isc_dhcp", "isoinsight", "technitium", "windows_dhcp", "rustdesk",
+  "proxmox", "esxi", "hyperv", "openstack", "opnsense", "pfsense", "fortigate", "paloalto", "sophos", "vyos", "openwrt", "draytek", "checkpoint", "mikrotik",
+  "wazuh", "zabbix", "checkmk", "k8s", "ocs", "adguard", "kea_dhcp", "isc_dhcp", "isoinsight", "technitium", "windows_dhcp", "rustdesk",
   // SNMP 收集（0217）：ARP 補 MAC 時寫的異動記錄
   "snmp",
 ] as const;

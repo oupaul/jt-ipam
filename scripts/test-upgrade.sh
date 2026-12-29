@@ -64,7 +64,7 @@ else
 fi
 
 say "Starting a clean $IMAGE with systemd"
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker rm -f -v "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
     "${MOUNT_ARGS[@]}" \
@@ -99,8 +99,10 @@ say "Cloning the repository at $FROM_REF (what an existing site has)"
 # 掛進來的來源是唯讀、且擁有者與容器內的 root 對不上 → git 會擋「dubious ownership」。
 # 非 bare 的 repo git 檢查的是 `<path>/.git`，光加 `<path>` 不夠（加了還是會被擋，
 # 而且錯誤訊息只出現在 clone 那一步，看起來像連不到 remote）。兩個都加。
-dex git config --global --add safe.directory /srv/jt-ipam-origin 2>/dev/null || true
-dex git config --global --add safe.directory /srv/jt-ipam-origin/.git 2>/dev/null || true
+# 用 --system：升級是以服務帳號（jtipam）跑 git pull，只設 root 的 --global 時 pull 會失敗，
+# 腳本接著退回 clone 當下的 origin/main —— 關卡照樣全 PASS，測的卻是舊的提交。
+dex git config --system --add safe.directory /srv/jt-ipam-origin 2>/dev/null || true
+dex git config --system --add safe.directory /srv/jt-ipam-origin/.git 2>/dev/null || true
 dex git clone -q "$CLONE_URL" /opt/jt-ipam
 dex git -C /opt/jt-ipam checkout -q -B main "$FROM_REF"
 dex git -C /opt/jt-ipam branch -q --set-upstream-to=origin/main main
@@ -127,6 +129,18 @@ dex bash -c 'set -a; . /etc/jt-ipam/backend.env; set +a;
        VALUES (gen_random_uuid(), '\''upgrade-probe'\'', '\''written before the upgrade'\'', now(), now());"' \
   >/dev/null 2>&1 && pass "probe row written" || fail "could not write the probe row"
 
+# 交接包 physical-v1.2 UPGRADE.md 的固定案例：2 配電盤、3 迴路、9 插座、8 纜線、跨機房、雙電源、
+# 正背面同一 U、空線標、已除役線。升級要逐筆比對這些資料，所以先在「上一版」建好。
+# fixture 在新版的 repo 裡（掛進來的 /srv/jt-ipam-origin）；沒有掛載（從遠端 clone）就略過。
+FIXTURE=/srv/jt-ipam-origin/scripts/upgrade-fixture.sql
+if dex test -r "$FIXTURE"; then
+  say "Loading the physical fixture into the old version"
+  dex bash -c 'set -a; . /etc/jt-ipam/backend.env; set +a;
+    PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -h "${POSTGRES_HOST:-127.0.0.1}" -U "$POSTGRES_USER" \
+      -d "$POSTGRES_DB" -q -f '"$FIXTURE" >/tmp/$NAME.fixture.log 2>&1 \
+    && pass "physical fixture loaded" || { fail "could not load the fixture"; tail -20 /tmp/$NAME.fixture.log; }
+fi
+
 say "Running scripts/jt-ipam.sh upgrade (the part an existing site does)"
 if dex env DEBIAN_FRONTEND=noninteractive bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade \
         >/tmp/$NAME.upgrade.log 2>&1; then
@@ -136,6 +150,28 @@ else
 fi
 
 say "Checking the result the way the site's admin would"
+# 升到的必須是來源目前的 main：沒拉到新程式時，後面的檢查全部會通過，但什麼都沒測到。
+want="$(dex git ls-remote "$CLONE_URL" refs/heads/main 2>/dev/null | cut -f1)"
+got="$(dex git -c safe.directory=/opt/jt-ipam -C /opt/jt-ipam rev-parse HEAD 2>/dev/null || true)"
+if [[ -n "$want" && "$want" == "$got" ]]; then
+    pass "upgraded to the tip of origin/main (${got:0:8})"
+else
+    fail "upgraded to ${got:0:8}, but origin/main is ${want:0:8} -- the new code was not tested"
+fi
+db_rev="$(dex su postgres -c "psql -d jt_ipam -Atc 'select version_num from alembic_version'" 2>/dev/null || true)"
+echo "  database revision: ${db_rev:-unknown}"
+
+
+# 逐筆核對（UPGRADE.md P0）：升級腳本要跑過、要通過，報告只給授權的人看（0600）
+if grep -q "Upgrade data check passed" "/tmp/$NAME.upgrade.log"; then
+  pass "upgrade data check passed (every record compared by id and field)"
+  grep -E "^\s+\[(OK |ERR|pre)\]" "/tmp/$NAME.upgrade.log" | sed 's/^/        /'
+else
+  fail "upgrade data check did not pass -- see the upgrade log"
+  grep -E "upgrade data check|\[ERR\]|RESULT" "/tmp/$NAME.upgrade.log" | tail -20
+fi
+rep_mode="$(dex sh -c 'stat -c %a /var/lib/jt-ipam/upgrade-checks/*/report.json 2>/dev/null | tail -1')"
+[[ "$rep_mode" == "600" ]] && pass "check report is private (0600)" || fail "check report mode is '${rep_mode:-missing}', expected 600"
 
 after_ver="$(dex sh -c "grep -m1 '\"version\"' /opt/jt-ipam/frontend/package.json" | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
 if [[ "$after_ver" == "$TO_VER" ]]; then
@@ -190,8 +226,28 @@ probe="$(dex bash -c 'set -a; . /etc/jt-ipam/backend.env; set +a;
 [[ "$probe" == 1 ]] && pass "the row written before the upgrade is still there" \
                     || fail "the pre-upgrade row is gone (found $probe)"
 
+# Sunshine gateway (optional, off until an administrator turns it on): a host that can reach GitHub
+# must end up with it running, answering to the backend, and reachable on loopback only -- it holds
+# the pairing keys of the PCs.
+if dex bash -c 'u=$(stat -c %U /opt/jt-ipam); sudo -u "$u" bash -c "cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.sunshine_gateway check"' \
+        >"/tmp/$NAME.sunshine.log" 2>&1; then
+    pass "Sunshine gateway $(dex cat /opt/jt-ipam-sunshine-gateway/VERSION 2>/dev/null) is running on 127.0.0.1:18111"
+else
+    fail "Sunshine gateway is not usable: $(tail -1 "/tmp/$NAME.sunshine.log")"
+    grep -A2 'Sunshine gateway' "/tmp/$NAME.upgrade.log" | head -6 || true
+    dex journalctl -u jt-ipam-sunshine-gateway -n 25 --no-pager || true
+fi
+ext=$(dex sh -c "hostname -I | awk '{print \$1}'" 2>/dev/null || true)
+if [[ -n "$ext" ]] && dex bash -c "exec 3<>/dev/tcp/$ext/18111" 2>/dev/null; then
+    fail "the Sunshine gateway answers on $ext:18111 -- it must listen on 127.0.0.1 only"
+else
+    pass "Sunshine gateway does not answer on the container address ($ext)"
+fi
+sperm=$(dex stat -c '%U:%G %a' /etc/jt-ipam/sunshine-gateway.secret 2>/dev/null || echo missing)
+[[ "$sperm" == "root:jtipam 640" ]] && pass "Sunshine gateway secret is private ($sperm)" || fail "Sunshine gateway secret is $sperm"
+
 # 參考資料排程（GeoIP／OUI／Recog）：舊版站台從來沒有這三個 timer —— upgrade 要補上，而且每支都要真的跑成功
-for unit in jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh; do
+for unit in jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh jt-ipam-device-library-refresh; do
     if ! dex systemctl is-enabled --quiet "$unit.timer" 2>/dev/null; then
         fail "$unit.timer is not enabled"
         continue
@@ -223,6 +279,18 @@ if grep -q 'Recog fingerprint database was not installed' "/tmp/$NAME.upgrade.lo
 else
     pass "upgrade installed Recog without warnings"
 fi
+# The device model library ships with jt-ipam: every host must have it, online or not
+if dex bash -c 'u=$(stat -c %U /opt/jt-ipam); sudo -u "$u" bash -c "cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library status"' \
+        >"/tmp/$NAME.devlib.log" 2>&1; then
+    pass "Device model library: $(tr '\t' ' ' <"/tmp/$NAME.devlib.log" | head -1)"
+else
+    fail "Device model library is not installed: $(head -3 "/tmp/$NAME.devlib.log")"
+fi
+if grep -q 'Device model library was not imported' "/tmp/$NAME.upgrade.log" 2>/dev/null; then
+    fail "upgrade failed to import the device model library by itself"
+else
+    pass "upgrade imported the device model library without warnings"
+fi
 
 if dex bash /opt/jt-ipam/scripts/jt-ipam.sh doctor >/tmp/$NAME.doctor.log 2>&1; then
     pass "doctor reports a healthy install"
@@ -237,5 +305,5 @@ else
     printf '\033[1;31m%d check(s) failed.\033[0m\n' "$FAILED"
 fi
 echo "Container kept as '$NAME' for inspection: docker exec -it $NAME bash"
-echo "Remove it with: docker rm -f $NAME"
+echo "Remove it with: docker rm -f -v $NAME"
 exit $((FAILED > 0))

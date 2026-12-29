@@ -24,7 +24,7 @@ ARP 快取一直留著那筆記錄（v0.5.206/0.5.207 修）。當時的問題�
 |---|---|---|
 | `asserted` | 人宣告的意圖，不是觀測 | manual |
 | `probed` | 我們主動去探、當場得到回應 | scanner |
-| `monitored` | 第三方系統維護、且**由對方負責過期**的狀態證據 | librenms、zabbix、wazuh、防火牆的 ARP 表／VPN 連線 |
+| `monitored` | 第三方系統維護、且**由對方負責過期**的狀態證據 | librenms、zabbix、checkmk、wazuh、防火牆的 ARP 表／VPN 連線 |
 | `learned` | 被動學到的對應關係，**不代表現在還成立** | arp、fdb、dns、dhcp、虛擬化平台的設定 |
 
 `learned` 一律 `aging=False`：它們回答的是「這個對應曾經被學到」，不是「現在活著」。
@@ -73,6 +73,8 @@ SOURCES: dict[str, Source] = {s.name: s for s in (
     # 第三方監控：裝置狀態由對方輪詢維護，會過期
     _s("librenms", TIER_MONITORED, aging=True),
     _s("zabbix", TIER_MONITORED, aging=True),
+    _s("checkmk", TIER_MONITORED, aging=True),
+    _s("k8s", TIER_MONITORED, aging=True),
     _s("wazuh", TIER_MONITORED, aging=True),
 
     # 被動學到的對應：不代表現在還活著
@@ -90,6 +92,10 @@ SOURCES: dict[str, Source] = {s.name: s for s in (
     _s("pfsense", TIER_LEARNED, aging=False),
     _s("fortigate", TIER_LEARNED, aging=False),
     _s("paloalto", TIER_LEARNED, aging=False),
+    _s("sophos", TIER_LEARNED, aging=False),
+    _s("vyos", TIER_LEARNED, aging=False),
+    _s("openwrt", TIER_LEARNED, aging=False),
+    _s("draytek", TIER_LEARNED, aging=False),
     _s("checkpoint", TIER_LEARNED, aging=False),
     _s("mikrotik", TIER_LEARNED, aging=False),
     # OCS Inventory：agent 自報的資產盤點（hostname／OS 觀測）。學到的事實，不過期。
@@ -119,6 +125,17 @@ SOURCES: dict[str, Source] = {s.name: s for s in (
     _s("arp:pfsense", TIER_MONITORED, aging=True),
     _s("arp:fortigate", TIER_MONITORED, aging=True),
     _s("arp:paloalto", TIER_MONITORED, aging=True),
+    # Sophos（SFOS 是 Linux）：鄰居表只收 REACHABLE 才記這個來源（定義就是「在可達性逾時內確認過」，
+    # 跟 arp:mikrotik 同一個道理）；STALE 等其他狀態只補 MAC、不記證據（services/sophos.py sync_arp）。
+    # ⚠️ 若哪天改成 stale 也算，這一列必須改回 aging=False。
+    _s("arp:sophos", TIER_MONITORED, aging=True),
+    # VyOS／OpenWrt（都是 Linux 的鄰居表）：同樣只有 REACHABLE 才記這個來源，其他狀態只補 MAC
+    # （services/vyos.py、openwrt.py 的 sync_arp）。⚠️ 改成 stale 也算的話這兩列要改回 aging=False。
+    _s("arp:vyos", TIER_MONITORED, aging=True),
+    _s("arp:openwrt", TIER_MONITORED, aging=True),
+    # DrayTek Vigor（2026-12-02，Beta）：ARP 表沒有狀態欄，但路由器會定期重新詢問、回不了就移除
+    # （手冊 `ip arp setCacheLife`），列在表上就是最近確認過 → 跟 arp:opnsense 一樣會過期
+    _s("arp:draytek", TIER_MONITORED, aging=True),
     # Check Point（第二階段，選用的 run-script）：閘道上 `ip -s neigh show` 的 `used a/b/c`，
     # 第二個數字是「幾秒前確認過」→ 推回真正被確認的時間（跟 FortiOS 的 age 同一個道理）；
     # 沒有計時資訊時只收 REACHABLE（跟 MikroTik 同一個判斷），PERMANENT／NOARP 不記（services/checkpoint_gaia.py）。
@@ -149,6 +166,9 @@ SOURCES: dict[str, Source] = {s.name: s for s in (
     _s("lease:paloalto", TIER_LEARNED, aging=False),
     _s("lease:checkpoint", TIER_LEARNED, aging=False),
     _s("lease:mikrotik", TIER_LEARNED, aging=False),
+    _s("lease:vyos", TIER_LEARNED, aging=False),
+    _s("lease:openwrt", TIER_LEARNED, aging=False),
+    _s("lease:draytek", TIER_LEARNED, aging=False),
     _s("windows_dhcp", TIER_LEARNED, aging=False),
     _s("kea_dhcp", TIER_LEARNED, aging=False),
     _s("isc_dhcp", TIER_LEARNED, aging=False),
@@ -188,16 +208,17 @@ SOURCES: dict[str, Source] = {s.name: s for s in (
 #: 實際會餵進上線判定的來源（在 ip_addresses 上有對應的 last_seen_* 欄位）。
 #: 這是「有登記」與「真的有資料進來」的交集 —— 不要把只登記、沒接線的來源列進設定頁。
 LIVENESS_SOURCES: tuple[str, ...] = (
-    "scanner", "librenms", "wazuh", "zabbix",
+    "scanner", "librenms", "wazuh", "zabbix", "checkmk", "k8s",
     # 舊的籠統 "arp" 保留在清單裡：既有站台存下來的設定不會因為升級被丟掉。
     # 它對應的是 LibreNMS 寫的 `last_seen_arp`，語意等同 `arp:librenms`。
     "arp",
     # `arp:librenms` 有登記（見上），但**不列進設定頁** —— 它就是上面那個 "arp"，
     # 兩個都列只會讓人以為是兩種不同的證據。
     "arp:opnsense", "arp:pfsense", "arp:fortigate", "arp:paloalto", "arp:mikrotik", "arp:checkpoint",
+    "arp:sophos", "arp:vyos", "arp:openwrt", "arp:draytek",
     "vpn:opnsense", "vpn:pfsense", "vpn:fortigate", "vpn:mikrotik",
     "lease:opnsense", "lease:pfsense", "lease:fortigate", "lease:paloalto",
-    "lease:mikrotik", "lease:checkpoint",
+    "lease:mikrotik", "lease:checkpoint", "lease:vyos", "lease:openwrt", "lease:draytek",
     "iface:opnsense", "iface:pfsense", "iface:fortigate", "iface:mikrotik", "iface:librenms", "device",
     # SNMP 收集（0217）：arp:snmp 不會過期（預設不採信，跟 "arp" 一樣可以自己勾）
     "arp:snmp", "arp:snmp_live", "iface:snmp",
@@ -209,6 +230,16 @@ SOURCES_ADDED_LATER: tuple[str, ...] = (
     "iface:opnsense", "iface:pfsense", "iface:fortigate", "iface:mikrotik", "iface:librenms", "device",
     # 2026-10-15 SNMP 收集（0217）：會過期的兩個升級後自動採信；arp:snmp 不會過期，本來就不在預設裡
     "arp:snmp_live", "iface:snmp",
+    # 2026-11-14 Checkmk：跟 Zabbix 一樣是會過期的監控證據
+    "checkmk",
+    # 2026-11-18 Kubernetes：節點 Ready（kubelet 心跳）
+    "k8s",
+    # 2026-11-28 Sophos Firewall：鄰居表 REACHABLE 項目
+    "arp:sophos",
+    # 2026-11-29 VyOS／OpenWrt：同上
+    "arp:vyos", "arp:openwrt",
+    # 2026-12-02 DrayTek Vigor：ARP 表（會老化，見上）
+    "arp:draytek",
 )
 
 #: 存在 `ip_addresses.arp_seen` JSONB 裡的那些（其餘各有自己的 last_seen_* 欄位）。

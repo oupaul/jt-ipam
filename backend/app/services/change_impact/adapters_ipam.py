@@ -13,13 +13,14 @@ from typing import Any
 
 from sqlalchemy import select, text
 
+from app.core.sqlin import in_values
 from app.services.change_impact.context import Ctx
 from app.services.change_impact.matching import norm_ip, text_mentions
 from app.services.change_impact.model import Evidence, Finding, TargetAddr
 
 ACTIVITY_WINDOW = timedelta(days=7)
 _SEEN_FIELDS = ("last_seen_scanner", "last_seen_librenms", "last_seen_arp", "last_seen_wazuh",
-                "last_seen_zabbix", "last_seen_ocs")
+                "last_seen_zabbix", "last_seen_checkmk", "last_seen_k8s", "last_seen_ocs")
 
 
 async def compute_overlap(ctx: Ctx) -> None:
@@ -123,6 +124,46 @@ async def new_ip(ctx: Ctx) -> None:
                              visibility=("subnet", sc.target_subnet_id)))
         if not gw:
             ctx.gap("ipam", "gateway_unknown", subnet=sc.target_subnet_cidr or "", affected="cross_subnet")
+        await _port_vlan(ctx, root)
+
+
+async def _port_vlan(ctx: Ctx, root: Any) -> None:
+    """跨子網路改址：主機接的交換器埠（MAC 表找到的埠，優先 access 埠）設定裡沒有新子網路的 VLAN → 要改埠。
+    埠沒有 VLAN 資料（0256，SNMP / MikroTik 才有完整成員）或新子網路沒登記 VLAN 就不判斷。"""
+    sc = ctx.scenario
+    new_vlan = (await ctx.session.execute(text("""
+        SELECT v.number FROM subnets s JOIN vlans v ON v.id = s.vlan_id WHERE s.id = :sid
+    """), {"sid": sc.target_subnet_id})).scalar()
+    if not new_vlan:
+        return
+    p = (await ctx.session.execute(text("""
+        SELECT dp.id, dp.device_id, d.name AS dev, dp.name AS port, dp.vlan_mode, dp.untagged_vlans, dp.tagged_vlans,
+               f.last_seen_at
+          FROM ip_addresses a
+          JOIN fdb_entries f ON f.mac = a.mac::macaddr
+          LEFT JOIN librenms_devices ld ON ld.id = f.device_id
+          JOIN device_ports dp ON dp.device_id = coalesce(f.switch_device_id, ld.jt_ipam_device_id)
+                              AND dp.name = f.port_name
+          JOIN devices d ON d.id = dp.device_id
+         WHERE a.id = :ip AND a.mac IS NOT NULL AND dp.vlan_mode IN ('access', 'trunk')
+         ORDER BY (dp.vlan_mode = 'access') DESC, f.last_seen_at DESC
+         LIMIT 1
+    """), {"ip": root.ip_id})).first()
+    if p is None or not ctx.can_see("device", p.device_id):
+        return
+    if new_vlan in (p.untagged_vlans or []) + (p.tagged_vlans or []):
+        return
+    have = ", ".join(str(v) for v in (p.untagged_vlans or []) + (p.tagged_vlans or [])) or "—"
+    label = f"{p.dev} / {p.port}"
+    key = ctx.add(Evidence(key=f"device_port:{p.id}", source_type="ipam", object_type="device_port",
+                           object_id=p.id, label=label,
+                           payload={"device": p.dev, "port": p.port, "mode": p.vlan_mode,
+                                    "untagged": p.untagged_vlans, "tagged": p.tagged_vlans},
+                           observed_at=p.last_seen_at, freshness="current", visibility=("device", p.device_id)))
+    ctx.find(Finding("network.port_vlan", "device_port", label, [key], subject_id=p.id, match_kind="exact",
+                     params={"address": root.ip_text, "port": label, "mode": p.vlan_mode or "", "vlans": have,
+                             "vlan": str(new_vlan), "to": sc.target_subnet_cidr or ""},
+                     visibility=("device", p.device_id)))
 
 
 async def new_ip_activity(ctx: Ctx) -> None:
@@ -222,6 +263,11 @@ _INTEGRATION_URLS: tuple[tuple[str, str, str, str], ...] = (
     ("app.models.pfsense", "PfSenseFirewall", "api_url", "pfsense"),
     ("app.models.fortigate", "FortiGateFirewall", "api_url", "fortigate"),
     ("app.models.paloalto", "PaloAltoFirewall", "api_url", "paloalto"),
+    ("app.models.sophos", "SophosFirewall", "api_url", "sophos"),
+    ("app.models.vyos", "VyOSRouter", "api_url", "vyos"),
+    ("app.models.openwrt", "OpenWrtRouter", "api_url", "openwrt"),
+    ("app.models.draytek", "DrayTekRouter", "host", "draytek"),
+    ("app.models.draytek", "DrayTekACS", "base_url", "draytek_acs"),
     ("app.models.mikrotik", "MikroTikRouter", "api_url", "mikrotik"),
     ("app.models.virt", "ProxmoxInstance", "api_url", "proxmox"),
     ("app.models.esxi", "ESXiInstance", "api_url", "esxi"),
@@ -230,6 +276,8 @@ _INTEGRATION_URLS: tuple[tuple[str, str, str, str], ...] = (
     ("app.models.openstack", "OpenStackInstance", "auth_url", "openstack"),
     ("app.models.openstack", "OpenStackInstance", "cubecos_url", "openstack"),
     ("app.models.zabbix", "ZabbixInstance", "api_url", "zabbix"),
+    ("app.models.checkmk", "CheckmkInstance", "api_url", "checkmk"),
+    ("app.models.k8s", "K8sCluster", "api_url", "k8s"),
     ("app.models.wazuh", "WazuhInstance", "api_url", "wazuh"),
     ("app.models.dns", "DNSServer", "api_url", "dns_server"),
     ("app.models.dns", "DNSServer", "server_address", "dns_server"),
@@ -242,6 +290,7 @@ _INTEGRATION_URLS: tuple[tuple[str, str, str, str], ...] = (
     ("app.models.checkpoint_gaia", "CheckPointGaiaTarget", "gaia_url", "checkpoint"),
     ("app.models.windows_dhcp", "WindowsDhcpServer", "host", "windows_dhcp"),
     ("app.models.ocs", "OcsServer", "base_url", "ocs"),
+    ("app.models.ocs", "OcsServer", "web_url", "ocs"),
     ("app.models.ocs", "OcsServer", "db_host", "ocs"),
     ("app.models.adguard", "AdGuardInstance", "api_url", "adguard"),
     ("app.models.isoinsight", "IsoInsightSource", "base_url", "isoinsight"),
@@ -258,6 +307,8 @@ _INTEGRATION_URLS: tuple[tuple[str, str, str, str], ...] = (
     ("app.models.rustdesk", "RustDeskServer", "client_address", "rustdesk"),
     # 舊 pull 模式的掃描代理：伺服器主動連 agent_url
     ("app.models.scan_agent", "ScanAgent", "agent_url", "scan_agent"),
+    # 轉送節點：瀏覽器與 jt-ipam 連它的網址
+    ("app.models.relay_node", "RelayNode", "public_url", "relay_node"),
     # SNMP 收集目標的管理位址覆寫（0217）：掃描代理連這個位址讀設備。沒填覆寫時用裝置主要 IP，那是 IP 記錄本身
     ("app.models.snmp", "SnmpTarget", "ip_override", "snmp"),
     ("app.models.notification", "WebhookSubscription", "target_url", "webhook"),
@@ -337,6 +388,33 @@ async def config_refs(ctx: Ctx) -> None:
 
     # 線路（ISP）的 IP、閘道、DNS：進階資源是全域資料，同 VPN
     if ctx.global_read:
+        linked: set[tuple[Any, Any]] = set()   # 已經用 IPAM 關聯找到的電路，舊文字欄就不重複列
+        for root in ctx.roots:
+            for c in (await ctx.session.execute(text("""
+                SELECT ca.id AS link_id, ca.role, ca.subnet_id, ca.address_id, c.id, c.cid, c.status,
+                       p.name AS provider, s.cidr
+                  FROM circuit_addresses ca
+                  JOIN circuits c ON c.id = ca.circuit_id
+                  LEFT JOIN providers p ON p.id = c.provider_id
+                  LEFT JOIN subnets s ON s.id = ca.subnet_id
+                 WHERE ca.address_id = :ip OR ca.subnet_id = :sub
+            """), {"ip": root.ip_id, "sub": root.subnet_id})).all():
+                linked.add((c.id, root.ip_id))
+                key = ctx.add(Evidence(key=f"circuit_link:{c.link_id}", source_type="config", object_type="circuit",
+                                       object_id=c.id, label=c.cid,
+                                       payload={"role": c.role, "provider": c.provider, "status": c.status,
+                                                "cidr": str(c.cidr) if c.cidr else None},
+                                       freshness="current"))
+                if c.address_id is not None:
+                    ctx.find(Finding("config.circuit_wan_address", "circuit", c.cid, [key], subject_id=c.id,
+                                     subject_key=f"addr:{c.link_id}", match_kind="exact",
+                                     params={"address": root.ip_text, "circuit": c.cid, "circuit_role": c.role,
+                                             "provider": c.provider or ""}))
+                else:
+                    ctx.find(Finding("config.circuit_wan_block", "circuit", c.cid, [key], subject_id=c.id,
+                                     subject_key=f"block:{c.link_id}", match_kind="range_contains",
+                                     params={"address": root.ip_text, "circuit": c.cid, "cidr": str(c.cidr),
+                                             "provider": c.provider or ""}))
         for root in ctx.roots:
             like = f"%{root.ip_text}%"
             for c in (await ctx.session.execute(text("""
@@ -344,6 +422,8 @@ async def config_refs(ctx: Ctx) -> None:
                  WHERE ip_address ILIKE :l OR gateway ILIKE :l OR dns_servers ILIKE :l
             """), {"l": like})).all():
                 for fld in ("ip_address", "gateway", "dns_servers"):
+                    if fld != "dns_servers" and (c.id, root.ip_id) in linked:
+                        continue
                     if root.aip not in text_mentions(getattr(c, fld) or "", [root.aip]):
                         continue
                     key = ctx.add(Evidence(key=f"circuit_cfg:{c.id}", source_type="config", object_type="circuit",
@@ -370,6 +450,16 @@ async def config_refs(ctx: Ctx) -> None:
                                    freshness="current", visibility=("admin", None)))
             ctx.find(Finding("config.jump_host", "jump_host", j.name, [key], subject_id=j.id, match_kind="exact",
                              params={"address": str(a)}, visibility=("admin", None)))
+    from app.models.sunshine import SunshineHost
+    for h in (await ctx.session.execute(select(SunshineHost).where(
+            in_values(SunshineHost.address_id, [r.ip_id for r in ctx.roots if r.ip_id])))).scalars().all():
+        root = next(r for r in ctx.roots if r.ip_id == h.address_id)
+        name = h.host_name or root.ip_text
+        key = ctx.add(Evidence(key=f"sunshine_host:{h.id}", source_type="config", object_type="sunshine_host",
+                               object_id=h.id, label=name, payload={"address": h.paired_address, "state": h.pair_state},
+                               freshness="current", visibility=("admin", None)))
+        ctx.find(Finding("config.sunshine_host", "sunshine_host", name, [key], subject_id=h.id, match_kind="exact",
+                         params={"address": root.ip_text}, visibility=("admin", None)))
     from app.models.virt import VirtCluster
     from app.services.change_impact.labels import integration_label
     # Proxmox 連線沒有名稱欄位：用它所屬的叢集名稱
@@ -452,6 +542,16 @@ async def text_hints(ctx: Ctx) -> None:
                 continue
             for a in text_mentions(" ".join(x for x in (r.description, r.cf) if x), targets):
                 _hint(ctx, "device", r.id, r.name, str(a), ("device", r.id))
+        for r in (await ctx.session.execute(text(
+                "SELECT id, name, mgmt_address FROM devices WHERE mgmt_address ILIKE :l LIMIT 200"), {"l": like})).all():
+            if not ctx.can_see("device", r.id) or root.aip not in _hosts_in(r.mgmt_address):
+                continue
+            vis = ("device", r.id)
+            key = ctx.add(Evidence(key=f"device_mgmt:{r.id}", source_type="config", object_type="device", object_id=r.id,
+                                   label=r.name, payload={"mgmt_address": r.mgmt_address}, freshness="current",
+                                   visibility=vis))
+            ctx.find(Finding("config.device_mgmt_address", "device", r.name, [key], subject_id=r.id,
+                             match_kind="exact", params={"address": root.ip_text}, visibility=vis))
 
 
 def _hint(ctx: Ctx, otype: str, oid: Any, label: str, addr: str, vis: tuple[str, Any]) -> None:
@@ -513,6 +613,32 @@ async def device_relations(ctx: Ctx) -> None:
         key = ctx.add(Evidence(key=f"circuit:{c.id}", source_type="physical", object_type="circuit", object_id=c.id,
                                label=c.cid, payload={"status": c.status}, freshness="current"))
         ctx.find(Finding("device.circuit", "circuit", c.cid, [key], subject_id=c.id, params={"status": c.status}))
+    # 向供應商租用的設備：除役後要歸還（客戶許願清單 2026-10-28）
+    lease = (await ctx.session.execute(text("""
+        SELECT l.id, l.return_required, l.return_due, p.name AS provider, c.cid
+          FROM device_leases l LEFT JOIN providers p ON p.id = l.provider_id
+          LEFT JOIN circuits c ON c.id = l.circuit_id WHERE l.device_id = :d
+    """), {"d": dev_id})).first()
+    for h in (await ctx.session.execute(text("""
+        SELECT h.id, h.kind, h.address_id, host(a.ip) AS ip FROM ip_path_hops h
+          JOIN ip_addresses a ON a.id = h.address_id WHERE h.device_id = :d ORDER BY a.ip LIMIT 200
+    """), {"d": dev_id})).all():
+        key = ctx.add(Evidence(key=f"path_hop:{h.id}", source_type="config", object_type="ip_address",
+                               object_id=h.address_id, label=h.ip, payload={"kind": h.kind},
+                               freshness="current", visibility=("ip", h.address_id)))
+        ctx.find(Finding("device.path_hop", "ip_address", h.ip, [key], subject_id=h.address_id,
+                         subject_key=f"path_hop:{h.id}", params={"address": h.ip, "hop_kind": h.kind},
+                         visibility=("ip", h.address_id)))
+    if lease is not None and lease.return_required:
+        key = ctx.add(Evidence(key=f"device_lease:{lease.id}", source_type="physical", object_type="device",
+                               object_id=dev_id, label=sc.device_name or "",
+                               payload={"provider": lease.provider, "circuit": lease.cid,
+                                        "return_due": lease.return_due.isoformat() if lease.return_due else None},
+                               freshness="current"))
+        ctx.find(Finding("device.lease_return", "device", sc.device_name or "", [key], subject_id=dev_id,
+                         subject_key="lease",
+                         params={"provider": lease.provider or "", "circuit": lease.cid or "",
+                                 "due": lease.return_due.isoformat() if lease.return_due else ""}))
     for t in (await ctx.session.execute(text("""
         SELECT id, name, status, a_device_id, b_device_id FROM vpn_tunnels WHERE a_device_id = :d OR b_device_id = :d
     """), {"d": dev_id})).all():

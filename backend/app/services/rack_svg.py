@@ -70,7 +70,25 @@ _OTHER_PATTERN = ('<pattern id="rd-other" width="14" height="14" patternUnits="u
 #: 角鋼：post＝立柱正面、edge＝另一片翼（側面看過去的那條邊）、beam＝鋼橫桿、hole＝葫蘆孔
 #: KALLAX：frame＝外框與隔板、cell＝格子裡面（沒有背板，看到的是更深一點的內側）
 #: LACK：wood＝桌面與桌腳
+#: 機櫃：shell＝櫃體外殼、edge＝外殼與設備區的框線、inner＝設備區、side＝走線空間、tick＝理線槽刻線、
+#:       post＝安裝孔立柱、panel＝頂板與底座、line＝頂板與底座的框線
 FINISH_COLORS: dict[str, dict[str, dict[str, str]]] = {
+    "rack": {
+        "gray": {"shell": "#f7f8f9", "edge": "#888", "inner": "#f5f5f5", "side": "#eceef0",
+                 "tick": "#c4c9cf", "post": "#c3c8ce", "panel": "#cdd2d8", "line": "#888"},
+        "white": {"shell": "#fdfdfd", "edge": "#8a9098", "inner": "#fafafa", "side": "#f6f7f8",
+                  "tick": "#d5d9dd", "post": "#f4f5f6", "panel": "#f3f4f6", "line": "#8a9098"},
+        "black": {"shell": "#3a3d42", "edge": "#1a1c1f", "inner": "#e6e7e9", "side": "#2e3136",
+                  "tick": "#55595f", "post": "#3c4046", "panel": "#26282c", "line": "#0f1113"},
+    },
+    "industrial": {
+        "gray": {"shell": "#f7f8f9", "edge": "#888", "inner": "#eceef1", "side": "#eceef0",
+                 "tick": "#c4c9cf", "post": "#c3c8ce", "panel": "#8a9098", "line": "#5a5f69"},
+        "white": {"shell": "#fdfdfd", "edge": "#8a9098", "inner": "#fafafa", "side": "#f6f7f8",
+                  "tick": "#d5d9dd", "post": "#f4f5f6", "panel": "#f3f4f6", "line": "#8a9098"},
+        "black": {"shell": "#3a3d42", "edge": "#1a1c1f", "inner": "#e6e7e9", "side": "#2e3136",
+                  "tick": "#55595f", "post": "#3c4046", "panel": "#26282c", "line": "#0f1113"},
+    },
     "angle_shelf": {
         "black": {"post": "#303338", "edge": "#1c1e21", "beam": "#35383d",
                   "hole": "rgba(255,255,255,0.32)"},
@@ -237,7 +255,7 @@ def _brace(left: float, u: int, levels: int,
 
 def _frame(kind: str, left: float, u: int, COL_W: float,
            bounds: list[float], brace_levels: int = 0,
-           board_px: float = 0.0, open_top: bool = False) -> list[str]:
+           board_px: float = 0.0, open_top: bool = False, finish: str | None = None) -> list[str]:
     """依型態畫外框：標準／工業是箱體，層架類不封邊，鍍鉻層架另外畫兩根圓管立柱。
 
     `bounds` 是每一層的邊界 y（共 u+1 個，由上往下）—— 層架的層高可以一層一層不同，
@@ -252,9 +270,10 @@ def _frame(kind: str, left: float, u: int, COL_W: float,
     # 東西就放在那裡。所以開放頂端時立柱從 boards[0] 起算，不是從畫面最上緣。
     p_top = boards[0]
     p_h = bounds[u] - p_top
+    c = _palette("industrial" if kind == "industrial" else "rack", finish)
     if kind == "industrial":
         return [f'<rect x="{left}" y="{top}" width="{COL_W}" height="{h}" '
-                f'fill="#eceef1" stroke="#5a5f69" stroke-width="4"/>']
+                f'fill="{c["inner"]}" stroke="{c["line"]}" stroke-width="4"/>']
     if kind == "wire_shelf":
         post = 11.0
 
@@ -310,14 +329,14 @@ def _frame(kind: str, left: float, u: int, COL_W: float,
         return [f'<rect x="{left}" y="{b - bd}" width="{COL_W}" height="{bd}" '
                 f'fill="#8b9096"/>' for b in boards]
     return [f'<rect x="{left}" y="{top}" width="{COL_W}" height="{h}" '
-            f'fill="#f5f5f5" stroke="#888" stroke-width="1.5"/>']
+            f'fill="{c["inner"]}" stroke="{c["edge"]}" stroke-width="1.5"/>']
 
 
 #: 機櫃的導軌（立柱）寬，與前端匯出的 sideWidth() 相同
 _RAIL_W = 8.0
 
 
-def _channels(left: float, top: float, h: float, COL_W: float, side: float) -> list[str]:
+def _channels(left: float, top: float, h: float, COL_W: float, side: float, c: dict[str, str]) -> list[str]:
     """櫃體外殼＋兩側走線空間（刻線＝理線槽）＋導軌。
 
     與前端 `buildRacksSvg` 同一套畫法與配色 —— 這是同一張圖的第三份實作，
@@ -326,18 +345,18 @@ def _channels(left: float, top: float, h: float, COL_W: float, side: float) -> l
     sw = _RAIL_W
     x0 = left - sw - side
     out = [f'<rect x="{x0:.2f}" y="{top}" width="{COL_W + 2 * sw + 2 * side:.2f}" height="{h}" '
-           f'fill="#f7f8f9" stroke="#888" stroke-width="1.5"/>']
+           f'fill="{c["shell"]}" stroke="{c["edge"]}" stroke-width="1.5"/>']
     for cx in (x0, left + COL_W + sw):
         out.append(f'<rect class="rack-channel" x="{cx:.2f}" y="{top}" width="{side:.2f}" '
-                   f'height="{h}" fill="#eceef0"/>')
+                   f'height="{h}" fill="{c["side"]}"/>')
         ty = top + 7
         while ty < top + h:
             out.append(f'<line x1="{cx + 2:.2f}" y1="{ty}" x2="{cx + side - 2:.2f}" y2="{ty}" '
-                       f'stroke="#c4c9cf" stroke-width="1.5"/>')
+                       f'stroke="{c["tick"]}" stroke-width="1.5"/>')
             ty += 14
     for px in (left - sw, left + COL_W):
         out.append(f'<rect x="{px:.2f}" y="{top}" width="{sw}" height="{h}" '
-                   f'fill="#c3c8ce" stroke="#8a8f95" stroke-width="0.5"/>')
+                   f'fill="{c["post"]}" stroke="#8a8f95" stroke-width="0.5"/>')
     return out
 
 
@@ -441,10 +460,10 @@ def _lack(left: float, COL_W: float, side: float, bounds: list[float], boards: l
     return out
 
 
-def _cabinet_panels(kind: str, left: float, COL_W: float, edge: float, top: float,
+def _cabinet_panels(c: dict[str, str], left: float, COL_W: float, edge: float, top: float,
                     roof: float, bottom: float, base: float) -> list[str]:
     """機櫃的頂板與底座：整個櫃寬（含走線空間與導軌）的實心板，與畫面同色。"""
-    fill, line = ("#8a9098", "#5a5f69") if kind == "industrial" else ("#cdd2d8", "#888")
+    fill, line = c["panel"], c["line"]
     x0, w = left - edge, COL_W + 2 * edge
     return [
         f'<rect class="rack-roof" x="{x0:.2f}" y="{top - roof:.2f}" width="{w:.2f}" '
@@ -500,10 +519,10 @@ def _build(name: str, u_height: int, devices: list[dict[str, Any]],
     elif kind == "lackrack":
         body = _lack(rack_left, COL_W, side, bounds, bl, rows_drawn, floor_px, finish)
     else:
-        body = [*(_channels(rack_left, top, bounds[rows_drawn] - top, COL_W, side) if channels else []),
-                *_frame(kind, rack_left, rows_drawn, COL_W, bounds, brace_levels, board_px, open_top)]
+        body = [*(_channels(rack_left, top, bounds[rows_drawn] - top, COL_W, side, _palette(kind, finish)) if channels else []),
+                *_frame(kind, rack_left, rows_drawn, COL_W, bounds, brace_levels, board_px, open_top, finish)]
         if kind in ("rack", "industrial") and (top_px or bl[-1]):
-            body += _cabinet_panels(kind, rack_left, COL_W, edge, top, top_px, bounds[rows_drawn],
+            body += _cabinet_panels(_palette(kind, finish), rack_left, COL_W, edge, top, top_px, bounds[rows_drawn],
                                     bl[-1])
 
     p: list[str] = [
@@ -532,7 +551,8 @@ def _build(name: str, u_height: int, devices: list[dict[str, Any]],
             f'stroke="#dddddd" stroke-width="0.5"/>'
         )
 
-    for dev in devices:
+    geoms: dict[int, tuple[float, float]] = {}
+    for idx, dev in enumerate(devices):
         pos, size = dev.get("u_position"), dev.get("u_size")
         if not pos or not size:
             continue                      # 沒有位置的裝置不畫（畫了也不知道畫在哪）
@@ -550,6 +570,7 @@ def _build(name: str, u_height: int, devices: list[dict[str, Any]],
             y_bot = y_top + hgt
             hgt = vspan * cell
             y_top = y_bot - (v0 + vspan) * cell
+        geoms[idx] = (y_top + 1, hgt - 2)
         x, w, cx = _part_geom(dev, rack_left, COL_W)
         color = _COLORS.get(str(dev.get("type") or ""), "url(#rd-other)")
         p.append(
@@ -576,5 +597,74 @@ def _build(name: str, u_height: int, devices: list[dict[str, Any]],
                 f'font-weight="bold" fill="#ffffff">R</text>'
             )
     p.extend(over)
+    marks = _group_marks(devices, geoms)
+    if marks:
+        # 有群組才加寬（沒有群組的嵌入圖逐位元組不變）：右側多一條括線軌道＋標籤
+        lanes = max(m["lane"] for m in marks) + 1
+        extra = lanes * _GROUP_LANE_PX + _GROUP_LABEL_PX
+        new_w = round(width + extra, 2)
+        p[0] = p[0].replace(f'width="{width}"', f'width="{new_w}"', 1).replace(
+            f'viewBox="0 0 {width} {height}"', f'viewBox="0 0 {new_w} {height}"', 1)
+        bg = f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff"/>'
+        p = [f'<rect x="0" y="0" width="{new_w}" height="{height}" fill="#ffffff"/>' if x == bg else x for x in p]
+        rail_x = rack_left + COL_W + edge + 6
+        for m in marks:
+            bx = rail_x + m["lane"] * _GROUP_LANE_PX
+            y0, h = m["y"], m["h"]
+            ticks = "".join(f'<line x1="{bx}" y1="{y0 + t}" x2="{bx + 6}" y2="{y0 + t}" stroke="{m["color"]}" '
+                            f'stroke-width="2"/>' for t in m["ticks"])
+            lx = rail_x + lanes * _GROUP_LANE_PX + 4
+            lw = min(_GROUP_LABEL_PX - 8, len(m["label"]) * 6.4 + 12)
+            ly = y0 + h / 2
+            p.append(f'<g class="rack-group"><path d="M{bx} {y0} H{bx + 6} V{y0 + h} H{bx}" fill="none" '
+                     f'stroke="{m["color"]}" stroke-width="2"/>{ticks}'
+                     f'<rect x="{lx}" y="{ly - 9}" width="{lw}" height="18" rx="4" fill="{m["color"]}" '
+                     f'fill-opacity="0.15" stroke="{m["color"]}"/>'
+                     f'<text x="{lx + 6}" y="{ly + 4}" font-size="11" font-weight="bold" fill="#1f2937">'
+                     f'{_esc(m["label"])}</text></g>')
     p.append("</svg>")
     return "\n".join(p)
+
+
+# ── 裝置群組的括線（與前端 utils/rackGroups.ts、rackGraphicsExport.ts 同一套規則）─────────
+_GROUP_LANE_PX = 10
+_GROUP_LABEL_PX = 130
+_GROUP_PALETTE = ("#0f9d8a", "#d9822b", "#c2185b", "#7b5cd6", "#2e7d32", "#b8860b", "#00838f", "#ad1457")
+
+
+def _group_color(gid: str) -> str:
+    h = 0
+    for ch in gid:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return _GROUP_PALETTE[h % len(_GROUP_PALETTE)]
+
+
+def _group_marks(devices: list[dict[str, Any]], geoms: dict[int, tuple[float, float]]) -> list[dict[str, Any]]:
+    """devices 的 group = {id, name, total}；geoms 是裝置（依 devices 的索引）畫出來的 (y_top, 高度)。"""
+    by: dict[str, dict[str, Any]] = {}
+    for i, dev in enumerate(devices):
+        g = dev.get("group")
+        if not g or i not in geoms:
+            continue
+        e = by.setdefault(str(g["id"]), {"g": g, "boxes": []})
+        e["boxes"].append(geoms[i])
+    marks: list[dict[str, Any]] = []
+    for gid, e in by.items():
+        y = min(b[0] for b in e["boxes"])
+        bottom = max(b[0] + b[1] for b in e["boxes"])
+        name = str(e["g"].get("name") or "")
+        name = f"{name[:15]}…" if len(name) > 16 else name
+        total = int(e["g"].get("total") or len(e["boxes"]))
+        marks.append({"id": gid, "color": _group_color(gid), "label": f"{name} {len(e['boxes'])}/{total}",
+                      "y": y, "h": max(10.0, bottom - y), "lane": 0,
+                      "ticks": [b[0] + b[1] / 2 - y for b in e["boxes"]]})
+    # 軌道：由上往下排，跟已經放的任何一條重疊就往外挪一條
+    marks.sort(key=lambda m: (m["y"], m["label"]))
+    placed: list[dict[str, Any]] = []
+    for m in marks:
+        lane = 0
+        while any(q["lane"] == lane and q["y"] <= m["y"] + m["h"] and m["y"] <= q["y"] + q["h"] for q in placed):
+            lane += 1
+        m["lane"] = lane
+        placed.append(m)
+    return marks

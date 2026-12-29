@@ -145,6 +145,10 @@ export function formatSummary(kind: string, summary: any, t: T): string {
     if (summary.status === "up_to_date") return t("tasks.summary.recog_up_to_date", { v: summary.release || "—" });
     return "—";
   }
+  if (kind === "device_library.refresh") {
+    if (summary.status === "updated") return t("tasks.summary.devlib_updated", { n: num(summary.changed), r: num(summary.removed), m: num(summary.models) });
+    return summary.models ? t("tasks.summary.devlib_up_to_date", { m: num(summary.models) }) : "—";
+  }
   if (kind === "geoip.refresh") {
     if (summary.error === "not_configured") return t("tasks.summary.geoip_not_configured");
     const res = (summary.results || {}) as Record<string, { ok?: boolean; error?: string }>;
@@ -178,6 +182,7 @@ export function formatSummary(kind: string, summary: any, t: T): string {
     const p: string[] = [];
     if (num(summary.pulled_zones)) p.push(`zones ${num(summary.pulled_zones)}`);
     if (num(summary.pulled_records)) p.push(`records ${num(summary.pulled_records)}`);
+    if (num(summary.removed_zones)) p.push(`zones ${t("tasks.summary.removed_n", { n: num(summary.removed_zones) })}`);
     if (num(summary.hostname_obs)) p.push(`hostname ${num(summary.hostname_obs)}`);
     if (num(summary.mismatches)) p.push(`mismatch ${num(summary.mismatches)}`);
     if (num(summary.dns_only)) p.push(`DNS-only ${num(summary.dns_only)}`);
@@ -261,7 +266,7 @@ export function formatSummary(kind: string, summary: any, t: T): string {
 }
 
 export const TEXT_SUMMARY_KINDS = new Set(["ip.identify", "rustdesk.sync", "isc_dhcp.sync", "isoinsight.sync", "checkpoint.sync", "checkpoint_gaia.sync",
-                                    "oui.refresh", "recog.refresh", "geoip.refresh"]);
+                                    "oui.refresh", "recog.refresh", "geoip.refresh", "device_library.refresh"]);
 
 /** 一筆作業的結論：失敗講錯誤（沒有錯誤訊息也要講清楚是失敗），成功講摘要 */
 export function taskResultText(task: Pick<BackgroundTask, "kind" | "status" | "summary" | "error">, t: T): string {
@@ -314,6 +319,9 @@ export function summaryChips(kind: string, summary: any, t: T): SummaryChip[] | 
       }
       if (summary.status === "up_to_date") return [{ label: t("tasks.chip.up_to_date", { v: summary.release || "—" }), type: "default" }];
       return [];
+    case "device_library.refresh":
+      return summary.status === "updated"
+        ? [c("updated", num(summary.changed), "warning"), c("models", num(summary.models))] : summary.models ? [c("models", num(summary.models))] : [];
     case "geoip.refresh": {
       if (summary.error === "not_configured") return [{ label: t("tasks.chip.not_configured"), type: "warning" }];
       const res = (summary.results || {}) as Record<string, { ok?: boolean }>;
@@ -336,6 +344,9 @@ export function summaryChips(kind: string, summary: any, t: T): SummaryChip[] | 
               c("change_required", num(summary.change_required), num(summary.change_required) ? "warning" : "default"),
               c("blockers", num(summary.blockers), num(summary.blockers) ? "error" : "default"),
               c("gaps", num(summary.gaps))];
+    case "domain.rdap":
+      return [c("checked", num(summary.checked), "info"),
+              c("failed", num(summary.failed), num(summary.failed) ? "error" : "default")];
     case "external_dns.run":
       return [c("names", num(summary.names), "info"),
               c("changed", num(summary.changed), num(summary.changed) ? "warning" : "default"),
@@ -346,4 +357,4 @@ export function summaryChips(kind: string, summary: any, t: T): SummaryChip[] | 
 }
 
 /** 結果不是「新增／更新幾筆」、但以前沒列進 TEXT_SUMMARY_KINDS 的：四個數字全是 0（10-23 作業頁看到） */
-const CHIP_ONLY_KINDS = new Set(["openstack.sync", "impact.run", "impact.ai", "external_dns.run"]);
+const CHIP_ONLY_KINDS = new Set(["openstack.sync", "impact.run", "impact.ai", "external_dns.run", "domain.rdap"]);

@@ -23,6 +23,7 @@ import type { Subnet } from "@/types";
 import { SettingsIcon, RefreshIcon, ToolsIcon, KeyIcon, CopyIcon, EyeIcon, EyeOffIcon, AnomalyIcon, PlusIcon, DeleteIcon, TestIcon } from "@/icons";
 import { apiErrMsg } from "@/api/client";
 import { fmtDate, fmtDateTime } from "@/utils/datetime";
+import LlmRoleServer from "@/components/LlmRoleServer.vue";
 
 const { t, te } = useI18n();
 const msg = useMessage();
@@ -47,31 +48,76 @@ const modelOptions = computed(() => {
 
 // 嵌入模型名稱慣例含 "embed"（qwen3-embedding / nomic-embed-text / mxbai-embed…）
 const isEmbedModel = (name: string) => /embed/i.test(name);
+// 嵌入模型可以接另一台（嵌入模型位址）：有填就向那一台要清單，沒填就用對話那台的（使用者 2026-11-07：
+// 以前一律列對話那台的模型，挑不到另一台上的嵌入模型）
+const embedModels = ref<OllamaModel[] | null>(null);
+const embedModelsError = ref<string | null>(null);
+let embedTimer: ReturnType<typeof setTimeout> | null = null;
+async function loadEmbedModels() {
+  if (!llm.value?.enabled || !llm.value?.embedding_base_url) { embedModels.value = null; embedModelsError.value = null; return; }
+  try {
+    const res = await listOllamaModels("embedding");
+    embedModels.value = res.models;
+    embedModelsError.value = res.error_detail || res.error ? srvText(res.error_detail, res.error ?? "") : null;
+  } catch (e) { embedModels.value = []; embedModelsError.value = apiErrMsg(e); }
+}
+watch(() => llm.value?.embedding_base_url, () => {
+  if (embedTimer) clearTimeout(embedTimer);
+  embedTimer = setTimeout(() => { void loadEmbedModels(); }, 600);   // 位址是邊打邊存的，停一下再問
+});
 // 嵌入模型下拉：只有嵌入模型可選，其餘反灰（目前已選的仍保留可見）
-const embeddingModelOptions = computed(() =>
-  modelOptions.value.map((o) => ({
-    ...o,
-    disabled: !isEmbedModel(o.value) && o.value !== llm.value?.embedding_model,
-  })));
+const embeddingModelOptions = computed(() => {
+  const src = embedModels.value
+    ? embedModels.value.map((m) => ({ label: m.parameter_size ? `${m.name} (${m.parameter_size})` : m.name, value: m.name }))
+    : modelOptions.value;
+  const cur = llm.value?.embedding_model;
+  const opts = cur && !src.some((o) => o.value === cur)
+    ? [...src, { label: t("llm_settings.model_not_found", { model: cur }), value: cur }] : src;
+  return opts.map((o) => ({ ...o, disabled: !isEmbedModel(o.value) && o.value !== cur }));
+});
 // 對話模型下拉：反過來把嵌入模型反灰
 const chatModelOptions = computed(() =>
   modelOptions.value.map((o) => ({
     ...o,
     disabled: isEmbedModel(o.value) && o.value !== llm.value?.chat_model,
   })));
-// 巡檢模型下拉：同樣排除嵌入模型；清空＝沿用對話模型（不是「沒有模型」）
-const auditModelOptions = computed(() =>
-  modelOptions.value.map((o) => ({
-    ...o,
-    disabled: isEmbedModel(o.value) && o.value !== llm.value?.ai_audit_model,
-  })));
+// 判讀／巡檢可以接自己的 LLM Server（2026-11-05）：有自己的位址時，模型清單要問那一台
+type Role = "interpret" | "audit";
+const roleModels = ref<Record<Role, OllamaModel[]>>({ interpret: [], audit: [] });
+const roleModelsLoading = ref<Record<Role, boolean>>({ interpret: false, audit: false });
+const roleModelsError = ref<Record<Role, string | null>>({ interpret: null, audit: null });
+const hasOwnServer = (role: Role) => !!llm.value?.[`ai_${role}_url`];
 
-// 判讀模型下拉：同上；清空＝沿用對話模型
-const interpretModelOptions = computed(() =>
-  modelOptions.value.map((o) => ({
-    ...o,
-    disabled: isEmbedModel(o.value) && o.value !== llm.value?.ai_interpret_model,
-  })));
+async function loadRoleModels(role: Role) {
+  if (!hasOwnServer(role)) { roleModels.value[role] = []; roleModelsError.value[role] = null; return; }
+  roleModelsLoading.value[role] = true;
+  roleModelsError.value[role] = null;
+  try {
+    const res = await listOllamaModels(role);
+    roleModels.value[role] = res.models;
+    if (res.error_detail || res.error) roleModelsError.value[role] = srvText(res.error_detail, res.error ?? "");
+  } catch (e: any) {
+    roleModelsError.value[role] = apiErrMsg(e);
+  } finally {
+    roleModelsLoading.value[role] = false;
+  }
+}
+
+// 判讀／巡檢的模型下拉：排除嵌入模型；清空＝沿用（對話模型或那台的預設，見提示）
+function roleModelOptions(role: Role) {
+  const current = llm.value?.[`ai_${role}_model`] ?? null;
+  const base = hasOwnServer(role)
+    ? roleModels.value[role].map((m) => ({
+      label: m.parameter_size ? `${m.name} (${m.parameter_size})` : m.name, value: m.name }))
+    : modelOptions.value;
+  const opts = base.map((o) => ({ ...o, disabled: isEmbedModel(o.value) && o.value !== current }));
+  if (current && !opts.find((o) => o.value === current)) {
+    opts.push({ label: t("llm_settings.model_not_found", { model: current }), value: current, disabled: false });
+  }
+  return opts;
+}
+const auditModelOptions = computed(() => roleModelOptions("audit"));
+const interpretModelOptions = computed(() => roleModelOptions("interpret"));
 
 // 巡檢範圍。存的是每個子網路的 ai_audit_enabled 欄位（跟子網路編輯頁同一個），
 // 不是另外存一份清單 —— 存兩份遲早會出現「這裡看是開的、那裡看是關的」。
@@ -152,7 +198,7 @@ async function loadModels() {
       modelsError.value = srvText(res.error_detail, res.error ?? "");
     }
   } catch (e: any) {
-    modelsError.value = e?.response?.data?.detail ?? String(e);
+    modelsError.value = apiErrMsg(e);
   } finally {
     modelsLoading.value = false;
   }
@@ -210,9 +256,13 @@ async function doCheckThinking() {
   catch (e) { msg.error(apiErrMsg(e)); }
   finally { thinkBusy.value = false; }
 }
+/** 檢查失敗的原因：有代碼的（供應商選錯）翻成要改哪個設定，其他的照伺服器的原文 */
+function checkError(r: { error: string | null; error_code?: string | null }, max: number): string {
+  return r.error_code ? t(`errors.${r.error_code}`) : String(r.error ?? "").slice(0, max);
+}
 function thinkLine(r: ThinkingCheck): string {
   const who = `${t(`llm_settings.think_role_${r.role}`)} ${r.model}`;
-  if (!r.ok) return t("llm_settings.think_failed", { who, err: String(r.error ?? "").slice(0, 160) });
+  if (!r.ok) return t("llm_settings.think_failed", { who, err: checkError(r, 160) });
   if (!r.thinking) return t("llm_settings.think_off", { who, sec: r.seconds });
   const why = r.reasoning_chars ? t("llm_settings.think_why_chars", { n: r.reasoning_chars })
     : r.think_tag ? t("llm_settings.think_why_tag") : t("llm_settings.think_why_empty");
@@ -230,7 +280,10 @@ async function load() {
   try { llm.value = await getLLMConfig(); }
   catch (e) { msg.error(apiErrMsg(e)); }
   // 未啟用連接時不要自動去抓清單（否則會冒出「無法連上 LLM 伺服器」錯誤）
-  if (llm.value?.enabled) { void loadModels(); void doCheckEmbedding(); void loadIndexStatus(); }
+  if (llm.value?.enabled) {
+    void loadModels(); void doCheckEmbedding(); void loadIndexStatus(); void loadEmbedModels();
+    void loadRoleModels("interpret"); void loadRoleModels("audit");
+  }
 }
 
 // URL 改了也重新拉 model 清單 (換 LLM 伺服器時可能不同)；僅在已啟用時
@@ -253,6 +306,10 @@ function patch(p: LLMConfigPatch) {
       llm.value = await patchLLMConfig(p);
       // 換了嵌入模型：既有向量是舊模型的，索引狀態要跟著變成「建議重建」
       if ("embedding_model" in p) void loadIndexStatus();
+      // 判讀／巡檢換了 LLM Server：模型清單要重問那一台
+      for (const role of ["interpret", "audit"] as const) {
+        if ([`ai_${role}_url`, `ai_${role}_provider`, `ai_${role}_api_key`].some((x) => x in p)) void loadRoleModels(role);
+      }
       msg.success(t("common.saved"));
     } catch (e) {
       msg.error(apiErrMsg(e));
@@ -407,14 +464,12 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
             <template #icon><n-icon><RefreshIcon /></n-icon></template>
             {{ t("llm_settings.reload_list") }}
           </n-button>
-          <span v-if="modelsError" style="color: var(--err-color, #e88080); font-size: 11px;">
-            {{ t("llm_settings.ollama_unreachable", { err: modelsError.slice(0, 80) }) }}
-          </span>
           <n-button text size="tiny" :loading="thinkBusy" data-testid="think-check" @click="doCheckThinking">
             <template #icon><n-icon><RefreshIcon /></n-icon></template>
             {{ t("llm_settings.think_check") }}
           </n-button>
         </n-space>
+        <p v-if="modelsError" class="hint" style="color:#e88080; margin: 0 0 4px" data-testid="models-error">{{ modelsError }}</p>
         <n-select
           :value="llm.chat_model"
           :options="chatModelOptions"
@@ -435,6 +490,20 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
         </div>
       </div>
       <div>
+        <!-- 嵌入與對話模型常常是分開部署的（GitHub issue #33），位址自然不同。
+             留空＝沿用上面那個位址，既有安裝升上來行為不變。先選位址再選模型（使用者 2026-11-07），
+             模型清單也是向這個位址要的。 -->
+        <div style="margin-bottom: 12px">
+          <label>{{ t("llm_settings.embedding_url") }}</label>
+          <n-input
+            :value="llm.embedding_base_url ?? ''"
+            :placeholder="llm.url"
+            data-testid="embedding-url"
+            @update:value="(v: string) => patch({ embedding_base_url: v })"
+          />
+          <p class="hint">{{ t("llm_settings.embedding_url_hint") }}</p>
+          <p v-if="embedModelsError" class="hint" style="color:#e88080">{{ embedModelsError }}</p>
+        </div>
         <n-space align="center" style="margin-bottom: 4px">
           <label style="margin: 0">{{ t("llm_settings.embedding_model") }}</label>
           <n-button text size="tiny" :loading="embedBusy" @click="doCheckEmbedding">
@@ -445,30 +514,20 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
         <n-select
           :value="llm.embedding_model"
           :options="embeddingModelOptions"
+          data-testid="embedding-model"
           :loading="modelsLoading"
           :placeholder="t('llm_settings.pick_model')"
           filterable
           @update:value="(v: string) => patch({ embedding_model: v })"
         />
-        <!-- 嵌入與對話模型常常是分開部署的（GitHub issue #33），位址自然不同。
-             留空＝沿用上面那個位址，既有安裝升上來行為不變。 -->
-        <div style="margin-top: 8px">
-          <label>{{ t("llm_settings.embedding_url") }}</label>
-          <n-input
-            :value="llm.embedding_base_url ?? ''"
-            :placeholder="llm.url"
-            @update:value="(v: string) => patch({ embedding_base_url: v })"
-          />
-          <p class="hint">{{ t("llm_settings.embedding_url_hint") }}</p>
-        </div>
         <!-- 選錯嵌入模型時唯一的症狀是「語意搜尋永遠沒有結果」，畫面上沒有任何線索
              指向維度不合 —— 所以要能當場問一次、把實際維度講出來。 -->
         <p v-if="embedResult" class="hint" :style="embedResult.ok ? 'color:#18a058' : 'color:#e88080'">
           {{ embedResult.ok
-            ? t("llm_settings.embed_ok", { dim: embedResult.dim })
+            ? t(embedResult.shortened ? "llm_settings.embed_ok_shortened" : "llm_settings.embed_ok", { dim: embedResult.dim })
             : embedResult.dim
               ? t("llm_settings.embed_dim_mismatch", { dim: embedResult.dim, expected: embedResult.expected })
-              : t("llm_settings.embed_failed", { err: String(embedResult.error).slice(0, 120) }) }}
+              : t("llm_settings.embed_failed", { err: checkError(embedResult, 120) }) }}
         </p>
         <p class="hint">{{ t("llm_settings.embed_hint", { expected: embedResult?.expected ?? 768 }) }}</p>
         <!-- 換過模型之後，既有物件的向量還是空的 —— 沒有這顆按鈕，使用者無從讓
@@ -535,12 +594,21 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
     </template>
     <p class="hint" style="margin: 0 0 14px">{{ t("llm_settings.interpret_scope") }}</p>
     <n-space vertical :size="14">
+      <LlmRoleServer role="interpret" :llm="llm" @patch="patch" />
       <div>
-        <label>{{ t("llm_settings.interpret_model") }}</label>
+        <n-space align="center" style="margin-bottom: 4px">
+          <label style="margin: 0">{{ t("llm_settings.interpret_model") }}</label>
+          <n-button v-if="hasOwnServer('interpret')" text size="tiny" :loading="roleModelsLoading.interpret"
+                    @click="loadRoleModels('interpret')">
+            <template #icon><n-icon><RefreshIcon /></n-icon></template>
+            {{ t("llm_settings.reload_list") }}
+          </n-button>
+        </n-space>
+        <p v-if="roleModelsError.interpret" class="hint" style="color:#e88080; margin: 0 0 4px" data-testid="interpret-models-error">{{ roleModelsError.interpret }}</p>
         <n-select
           :value="llm.ai_interpret_model"
           :options="interpretModelOptions"
-          :loading="modelsLoading"
+          :loading="hasOwnServer('interpret') ? roleModelsLoading.interpret : modelsLoading"
           :placeholder="t('llm_settings.audit_model_inherit', { model: llm.chat_model })"
           clearable
           filterable
@@ -548,6 +616,10 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
           data-testid="interpret-model"
           @update:value="(v: string | null) => patch({ ai_interpret_model: v ?? '' })"
         />
+        <p v-if="hasOwnServer('interpret') && !llm.ai_interpret_model" class="hint" style="color: #f0a020"
+           data-testid="interpret-model-needed">
+          {{ t("llm_settings.role_server_model_needed", { model: llm.chat_model }) }}
+        </p>
         <p class="hint">{{ t("llm_settings.interpret_model_hint") }}</p>
       </div>
       <div>
@@ -579,12 +651,21 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
         <span style="margin-left:10px">{{ t("llm_settings.audit_enabled") }}</span>
         <p class="hint">{{ t("llm_settings.audit_enabled_hint") }}</p>
       </div>
+      <LlmRoleServer role="audit" :llm="llm" :disabled="!llm.ai_audit_enabled" @patch="patch" />
       <div>
-        <label>{{ t("llm_settings.audit_model") }}</label>
+        <n-space align="center" style="margin-bottom: 4px">
+          <label style="margin: 0">{{ t("llm_settings.audit_model") }}</label>
+          <n-button v-if="hasOwnServer('audit')" text size="tiny" :loading="roleModelsLoading.audit"
+                    @click="loadRoleModels('audit')">
+            <template #icon><n-icon><RefreshIcon /></n-icon></template>
+            {{ t("llm_settings.reload_list") }}
+          </n-button>
+        </n-space>
+        <p v-if="roleModelsError.audit" class="hint" style="color:#e88080; margin: 0 0 4px" data-testid="audit-models-error">{{ roleModelsError.audit }}</p>
         <n-select
           :value="llm.ai_audit_model"
           :options="auditModelOptions"
-          :loading="modelsLoading"
+          :loading="hasOwnServer('audit') ? roleModelsLoading.audit : modelsLoading"
           :disabled="!llm.ai_audit_enabled"
           :placeholder="t('llm_settings.audit_model_inherit', { model: llm.chat_model })"
           clearable
@@ -592,6 +673,10 @@ onMounted(() => { void load(); void loadTools(); void loadSubnets(); });
           style="width: 100%"
           @update:value="(v: string | null) => patch({ ai_audit_model: v ?? '' })"
         />
+        <p v-if="hasOwnServer('audit') && !llm.ai_audit_model" class="hint" style="color: #f0a020"
+           data-testid="audit-model-needed">
+          {{ t("llm_settings.role_server_model_needed", { model: llm.chat_model }) }}
+        </p>
         <p class="hint">{{ t("llm_settings.audit_model_hint") }}</p>
       </div>
       <div>

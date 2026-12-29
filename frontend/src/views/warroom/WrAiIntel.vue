@@ -23,14 +23,17 @@ import { categoryLabel, eventText, hmOf, itemText } from "./intelText";
 const props = defineProps<{
   data?: PageData;
   /** 設定頁的預覽：固定的示範資料，不輪詢、不呼叫模型 */
-  preview?: { state: IntelState; events: IntelEvents; display: IntelDisplay };
+  preview?: { state: IntelState; events: IntelEvents; display: IntelDisplay; info?: boolean };
 }>();
 const { t, te } = useI18n();
 const injectedCfg = inject<Ref<IntelDisplay | undefined>>("wrIntel", ref(undefined));
 const paused = inject<Ref<boolean>>("wrPaused", ref(false));
 const reduceGlobal = inject<Ref<boolean>>("wrReduceMotion", ref(false));
+/** 資訊展示模式（11-03）：只有現況播報一塊 —— 持續關注、來源狀態、WARNING 都是問題，不畫；頁首也不寫失敗、過期這類狀態 */
+const infoGlobal = inject<Ref<boolean>>("wrInfoMode", ref(false));
+const info = computed(() => props.preview?.info ?? infoGlobal.value);
 /** 告訴戰情室：播完一輪（輪播時才換下一個主題）或沒有東西可播（改照停留秒數）；設定頁預覽沒有這個 */
-const signal = inject<(kind: "done" | "empty") => void>("wrIntelSignal", () => {});
+const signal = inject<(kind: "done" | "empty" | "refresh") => void>("wrIntelSignal", () => {});
 
 const DEFAULT: IntelDisplay = {
   interval_minutes: 5, dwell_seconds: 90, layout: "three_panel", playback: "rotate", item_limit: 8, domains: [],
@@ -56,11 +59,12 @@ const vars = computed(() => ({
 
 // ─────────────────────────── 資料：每 15 秒讀一次 ───────────────────────────
 const POLL_MS = 15000;
+const POLL_FAST_MS = 3000;                    // 產生中：新的一批（先系統摘要、再 AI）一出來就換上
 const st = ref<IntelState | null>(props.preview?.state ?? null);
 const batch = ref<IntelBatch | null>(props.preview?.state.batch ?? null);
 const pending = ref<IntelBatch | null>(null);
 const events = ref<IntelEvents | null>(props.preview?.events ?? null);
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function poll() {
   if (props.preview) return;
@@ -68,13 +72,15 @@ async function poll() {
     const s = await getIntel(batch.value?.id ?? null);
     st.value = s;
     if (s.batch?.items && s.batch.id !== batch.value?.id) {
-      if (!batch.value || !playing.value) adopt(s.batch);
+      // 手上這批已經過期（很久沒人看）：新的一到就換，不等這則播完（10-26：一打開先播了幾十秒的舊內容）
+      if (!batch.value || !playing.value || staleBatch.value) adopt(s.batch);
       else pending.value = s.batch;                         // 目前這則播完再換
     } else if (s.batch && batch.value && s.batch.id === batch.value.id) {
       batch.value = { ...batch.value, ...s.batch, items: batch.value.items };   // 同一批：更新重新檢查時間、來源
     }
   } catch { /* 暫時讀不到：照舊播手上這一批 */ }
   if (!batch.value?.items?.length) signal("empty");
+  if (paused.value) return;                                   // 暫停：事件清單先不更新，按繼續後下一輪再套用
   try { events.value = await getIntelEvents(); } catch { /* 同上 */ }
 }
 
@@ -101,8 +107,14 @@ function para(it: IntelItem): Para {
            time: hmOf(batch.value?.generated_at), text: itemText(it, t, te), state: it.state };
 }
 
+/** 手上這批是不是過期的（超過兩個更新間隔沒有重新檢查） */
+const staleBatch = computed(() => !!batch.value && Date.now() - Date.parse(batch.value.checked_at)
+  > 2 * (cfg.value.interval_minutes || 5) * 60000);
+
 function adopt(b: IntelBatch) {
+  const isNew = !!batch.value && batch.value.id !== b.id;
   batch.value = b;
+  if (isNew) signal("refresh");
   pending.value = null;
   idx.value = 0;
   replay.value = false;
@@ -145,18 +157,40 @@ function schedule() {
 
 /** 段落區放不下時，從最上面移除已播完的段落（不會讓上面空著，也不會有被切一半的段落） */
 const parasEl = ref<HTMLElement | null>(null);
+let sliding = false;
 function trim() {
   const el = parasEl.value;
-  if (el && done.value.length && el.scrollHeight > el.clientHeight + 1) done.value = done.value.slice(1);
+  if (!el || sliding || !done.value.length || el.scrollHeight <= el.clientHeight + 1) return;
+  const first = el.querySelector<HTMLElement>(".ai-p");
+  if (reduce.value || !first) { done.value = done.value.slice(1); return; }
+  // 整段往上滑出一則的高度（含間距），最上面那則同時淡出；滑完才真的移除，再把位移歸零（畫面不會跳）
+  sliding = true;
+  const h = first.offsetHeight + 12;
+  el.style.setProperty("--slide", `-${h}px`);
+  el.classList.add("sliding");
+  first.classList.add("leaving");
+  setTimeout(() => {
+    el.classList.remove("sliding");
+    el.style.removeProperty("--slide");
+    done.value = done.value.slice(1);
+    sliding = false;
+  }, 520);
 }
 // 移除一則後等畫面更新再量一次，直到放得下
 watch(done, () => { void nextTick(trim); });
+
+/** 這個事件本批播報已經寫到了（同一個 IP 出現在正文或參數裡）：不再插播（10-26：1.232 播了兩次） */
+function covered(e: IntelEvent): boolean {
+  const key = e.ip || e.label;
+  if (!key) return false;
+  return items.value.some((it) => (it.text ?? "").includes(key) || JSON.stringify(it.params ?? {}).includes(`"${key}"`));
+}
 
 /** 一則播完：有新的一批就換；有沒播報過的重大事件就插播（每分鐘最多一則）；否則下一則，播完重播 */
 function advance() {
   playing.value = false;
   if (pending.value) { adopt(pending.value); return; }
-  const ev = (events.value?.items ?? []).find((e) => e.state !== "resolved" && !announced.has(e.id));
+  const ev = (events.value?.items ?? []).find((e) => e.state !== "resolved" && !announced.has(e.id) && !covered(e));
   if (ev && Date.now() - lastInsert > 60000 && !cur.value?.event) {
     announced.add(ev.id);
     lastInsert = Date.now();
@@ -195,7 +229,8 @@ const WARN_ROTATE_MS = 12000;
 const warn = reactive({ i: 0, recoveredUntil: 0 });
 const openEvents = computed<IntelEvent[]>(() => (events.value?.items ?? []).filter((e) => e.state !== "resolved"));
 const shownEvent = computed(() => openEvents.value.length ? openEvents.value[warn.i % openEvents.value.length] : null);
-const warnActive = computed(() => cfg.value.warning_enabled && (openEvents.value.length > 0 || warn.recoveredUntil > now.value));
+const warnActive = computed(() => !info.value && cfg.value.warning_enabled
+  && (openEvents.value.length > 0 || warn.recoveredUntil > now.value));
 const breathing = computed(() => cfg.value.warning_breathe !== false && !reduce.value && openEvents.value.length > 0);
 /** 局部區塊內容換了（輪到下一項、數量或狀態變了）就重播一次掃描進場 */
 const warnKey = computed(() => shownEvent.value
@@ -237,8 +272,14 @@ let srcTimer: ReturnType<typeof setInterval> | null = null;
 const flag = computed<{ text: string; tone: "warn" | "muted" } | null>(() => {
   const s = st.value;
   if (paused.value) return { text: t("warroom.intel.text_paused"), tone: "warn" };
+  if (info.value) {               // 只寫中性的狀態（載入中、產生中、還沒有內容）
+    if (!s) return { text: t("warroom.intel.st_loading"), tone: "muted" };
+    if (s.generating && !batch.value) return { text: t("warroom.intel.st_generating"), tone: "muted" };
+    if (!batch.value) return { text: t("warroom.intel.st_none"), tone: "muted" };
+    return null;
+  }
   if (!s) return { text: t("warroom.intel.st_loading"), tone: "muted" };
-  if (s.generating && !batch.value) return { text: t("warroom.intel.st_generating"), tone: "muted" };
+  if (s.generating && (!batch.value || s.stale)) return { text: t("warroom.intel.st_generating"), tone: "muted" };
   if (s.last_error_code && batch.value) return { text: t("warroom.intel.st_failed", { at: hmOf(s.last_attempt_at) }), tone: "warn" };
   if (s.stale) return { text: t("warroom.intel.st_stale"), tone: "warn" };
   if (!batch.value) return { text: t("warroom.intel.st_none"), tone: "muted" };
@@ -263,32 +304,37 @@ const pinnedState = (p: { kind: string; state: string }) =>
 onMounted(() => {
   document.addEventListener("visibilitychange", onVisibility);
   clock = setInterval(() => { now.value = Date.now(); }, 1000);
-  warnTimer = setInterval(() => { if (openEvents.value.length > 1) warn.i += 1; }, WARN_ROTATE_MS);
-  srcTimer = setInterval(() => { if (srcPages.value > 1) srcPage.value += 1; }, 15000);
+  // 整個戰情室暫停時右邊兩塊也不換（使用者 10-26）
+  warnTimer = setInterval(() => { if (!paused.value && openEvents.value.length > 1) warn.i += 1; }, WARN_ROTATE_MS);
+  srcTimer = setInterval(() => { if (!paused.value && srcPages.value > 1) srcPage.value += 1; }, 15000);
   if (typeof ResizeObserver !== "undefined") {
     srcRo = new ResizeObserver(measureSrc);
     watch(srcList, (el) => { srcRo?.disconnect(); if (el) { srcRo?.observe(el); measureSrc(); } }, { immediate: true });
   }
   if (batch.value?.items) start();
   if (!props.preview) {
-    void poll().then(() => nextTick());
-    pollTimer = setInterval(() => { void poll(); }, POLL_MS);
+    const loop = async () => {
+      await poll();
+      pollTimer = setTimeout(loop, st.value?.generating ? POLL_FAST_MS : POLL_MS);
+    };
+    void loop();
   }
 });
 onBeforeUnmount(() => {
   stop();
   srcRo?.disconnect();
   document.removeEventListener("visibilitychange", onVisibility);
-  for (const h of [pollTimer, clock, warnTimer, srcTimer]) if (h) clearInterval(h);
+  if (pollTimer) clearTimeout(pollTimer);
+  for (const h of [clock, warnTimer, srcTimer]) if (h) clearInterval(h);
 });
 watch(() => props.preview?.state, (s) => { if (s?.batch) { st.value = s; adopt(s.batch); } });
 </script>
 
 <template>
-  <div class="ai" :class="[`ai--${cfg.layout}`, `fx-${cfg.effects}`, `sl-${cfg.scanlines}`, `nz-${cfg.noise}`,
+  <div class="ai" :class="[`ai--${info ? 'info' : cfg.layout}`, `fx-${cfg.effects}`, `sl-${cfg.scanlines}`, `nz-${cfg.noise}`,
                           { reduce, 'no-cursor': !cfg.cursor }]" :style="vars" data-testid="wr-intel">
     <!-- 專注模式：標題下預留一列給 WARNING（沒有事件時顯示低對比的摘要，不會讓段落跳動） -->
-    <div v-if="cfg.layout === 'focus'" class="ai-strip" :class="{ warn: warnActive, breathe: breathing }"
+    <div v-if="cfg.layout === 'focus' && !info" class="ai-strip" :class="{ warn: warnActive, breathe: breathing }"
          data-testid="wr-intel-strip">
       <div :key="warnKey" class="ai-swap">
         <i class="ai-scan" aria-hidden="true" />
@@ -314,8 +360,8 @@ watch(() => props.preview?.state, (s) => { if (s?.batch) { st.value = s; adopt(s
     <div class="ai-body">
       <!-- CH-01 現況播報：標題列右側是播報序號、摘要時間、下次更新，不正常時多一個狀態 -->
       <section class="ai-panel ai-main" data-testid="wr-intel-main">
-        <header v-if="cfg.layout === 'three_panel' || flag" class="ai-h">
-          <template v-if="cfg.layout === 'three_panel'">
+        <header v-if="(cfg.layout === 'three_panel' && !info) || flag" class="ai-h">
+          <template v-if="cfg.layout === 'three_panel' && !info">
             <span class="ai-ht">{{ t("warroom.intel.ch_main") }}</span>
           </template>
           <!-- 只有不正常時才寫狀態（產生失敗、過期、系統摘要、暫停）；摘要時間在每一則左邊、序號與下次更新對看板沒有用（使用者 10-26） -->
@@ -336,7 +382,7 @@ watch(() => props.preview?.state, (s) => { if (s?.batch) { st.value = s; adopt(s
         </div>
       </section>
 
-      <div v-if="cfg.layout === 'three_panel'" class="ai-side">
+      <div v-if="cfg.layout === 'three_panel' && !info" class="ai-side">
         <!-- CH-02 持續關注；有重大事件時這一塊變成局部 WARNING（大小不變），持續呼吸燈 -->
         <section class="ai-panel ai-watch" :class="{ warn: warnActive, breathe: breathing }" data-testid="wr-intel-watch">
           <div :key="warnKey" class="ai-swap ai-swap--col">
@@ -395,20 +441,23 @@ watch(() => props.preview?.state, (s) => { if (s?.batch) { st.value = s; adopt(s
   padding: 18px 22px; box-sizing: border-box; overflow: hidden; font-size: 30px; line-height: 1.55; }
 .ai-body { flex: 1; min-height: 0; display: grid; gap: 24px; position: relative; z-index: 1; }
 .ai--three_panel .ai-body { grid-template-columns: 68fr 32fr; }
-.ai--focus .ai-body { grid-template-columns: 1fr; }
+.ai--focus .ai-body, .ai--info .ai-body { grid-template-columns: 1fr; }
 .ai-panel { position: relative; border: 1px solid var(--ai-line); padding: 14px 20px; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; }
 /* 角標：細線、平面（不照抄設計稿的漸層或粗框） */
 .ai-panel::before, .ai-panel::after { content: ""; position: absolute; width: 14px; height: 14px; border: 2px solid var(--ai-accent); }
 .ai-panel::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
 .ai-panel::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
-.ai--focus .ai-panel { border: 0; padding: 0 40px; }
-.ai--focus .ai-panel::before, .ai--focus .ai-panel::after { display: none; }
+.ai--focus .ai-panel, .ai--info .ai-panel { border: 0; padding: 0 40px; }
+.ai--focus .ai-panel::before, .ai--focus .ai-panel::after,
+.ai--info .ai-panel::before, .ai--info .ai-panel::after { display: none; }
 .ai-h { display: flex; align-items: baseline; gap: 14px; padding-bottom: 10px; margin-bottom: 12px;
   border-bottom: 1px solid var(--ai-line); font-size: 24px; }
 .ai-ht { color: var(--ai-sec); font-weight: 700; }
 .ai-hr { margin-left: auto; color: var(--ai-sec); font-size: 20px; white-space: nowrap; }
 .ai-paras { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-start; gap: 12px; overflow: hidden; }
+.ai-paras.sliding > .ai-p { transform: translateY(var(--slide)); transition: transform .5s cubic-bezier(.3, .7, .2, 1); }
+.ai-paras .ai-p.leaving { opacity: 0 !important; transition: opacity .45s ease, transform .5s cubic-bezier(.3, .7, .2, 1); }
 .ai-empty { color: var(--ai-sec); font-size: 24px; margin: auto 0; }
 .ai-p { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 22px; padding: 10px 12px; }
 .ai-p.old { opacity: .55; }
@@ -427,9 +476,9 @@ watch(() => props.preview?.state, (s) => { if (s?.batch) { st.value = s; adopt(s
 .ai-tx { overflow-wrap: anywhere; }
 .ai-atom { white-space: nowrap; font-family: var(--wr-num); }
 
-.ai--focus .ai-tx { font-size: 40px; line-height: 1.5; }
-.ai--focus .ai-p { grid-template-columns: 220px minmax(0, 1fr); background: none; box-shadow: none; }
-.ai--focus .ai-p.now { box-shadow: inset 3px 0 0 var(--ai-accent); background: none; }
+.ai--focus .ai-tx, .ai--info .ai-tx { font-size: 40px; line-height: 1.5; }
+.ai--focus .ai-p, .ai--info .ai-p { grid-template-columns: 220px minmax(0, 1fr); background: none; box-shadow: none; }
+.ai--focus .ai-p.now, .ai--info .ai-p.now { box-shadow: inset 3px 0 0 var(--ai-accent); background: none; }
 /* 游標：打字時常亮，停下時 600ms 亮暗；只有目前插入點一個 */
 .ai-cur { display: inline-block; width: .55em; height: 1.05em; margin-left: 4px; vertical-align: -0.15em; background: var(--ai-accent);
   animation: ai-blink 1.2s steps(1) infinite; }

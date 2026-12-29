@@ -45,10 +45,9 @@ from app.core.console_guard import (
 )
 from app.core.db import SessionLocal, get_session
 from app.core.rate_limit import _redis_client
-from app.core.security import envelope_decrypt
 from app.core.sqlin import in_values
 from app.core.tickets import take_once
-from app.core.ui_error import detail_of, ui_detail
+from app.core.ui_error import UiError, detail_of, ui_detail
 from app.core.ws_timeouts import HANDSHAKE_TIMEOUT, WsTimeout, receive_text_within
 from app.models.address import IPAddress
 from app.models.device import Device
@@ -56,6 +55,7 @@ from app.models.ssh_credential import SSHCredential
 from app.models.user import User
 from app.schemas.address import IPAddressRead
 from app.services import console_route
+from app.services.console_credentials import load_saved
 from app.services.permission import (
     can_use_rdp,
 )
@@ -166,12 +166,16 @@ async def list_connection_targets(
     再依「對該子網路有 write」或「具 can_ssh 能力且至少 read」逐筆放行。每筆回 ssh/rdp 兩旗標。
     相容 RustDesk 的網頁連線（can_use_rustdesk 同一套權限）：IP 開了 rustdesk_enabled、對應到的 RustDesk
     裝置所在的伺服器開放網頁連線，才算一種可用的連線；只開了 RustDesk 卻不能網頁連線的 IP 不列出。
+    Sunshine：看可連線名單，名單裡的人只要讀得到 IP 就列出（其他連線方式照上面的權限）。
     """
     # 篩選與 AI 工具 list_connection_targets 共用（services/connection_targets）
     from app.services.connection_targets import usable_connection_targets
-    targets, rd_web, vis = await usable_connection_targets(session, user=user)
-    kept = [(ip, bool(ip.ssh_enabled), bool(ip.rdp_enabled), bool(ip.vnc_enabled), bool(ip.bmc_enabled))
-            for ip in targets]
+    targets = await usable_connection_targets(session, user=user)
+    vis = targets.visible
+    # 只在 Sunshine 名單裡的人，其他連線方式一律不可用
+    kept = [(ip, ok and bool(ip.ssh_enabled), ok and bool(ip.rdp_enabled), ok and bool(ip.vnc_enabled),
+             ok and bool(ip.bmc_enabled))
+            for ip in targets.rows for ok in (ip.id in targets.consoles,)]
 
     dev_ids = {ip.device_id for ip, *_ in kept if ip.device_id}
     dev_names: dict[uuid.UUID, str] = {}
@@ -216,8 +220,9 @@ async def list_connection_targets(
         r.rdp_available = rdp_ok
         r.vnc_available = vnc_ok
         r.bmc_available = bmc_ok
-        r.rustdesk_web_available = ip.id in rd_web
-        if ip.novnc_enabled:  # PVE 主控台：已啟用且對應到 PVE VM/CT（權限已在 kept 過濾）
+        r.rustdesk_web_available = ip.id in targets.rustdesk_web
+        r.sunshine_available = ip.id in targets.sunshine
+        if ip.novnc_enabled and ip.id in targets.consoles:  # PVE 主控台：已啟用且對應到 PVE VM/CT（權限已在 kept 過濾）
             from app.services.pve_console import resolve_pve_target
             tgt = await resolve_pve_target(session, ip)
             if tgt is not None:
@@ -276,6 +281,20 @@ def rdp_unavailable_detail(engine: str, missing: str) -> dict[str, Any]:
         engine=engine, missing=missing, python=py)
 
 
+def guacd_rdp_params(host: str, port: int, username: str, password: str, domain: str, *,
+                     paste: bool) -> dict[str, str]:
+    """交給 guacd 的 RDP 連線參數（這台與轉送節點共用）。"""
+    return {
+        "hostname": host, "port": str(port), "username": username, "password": password, "domain": domain,
+        # 憑證不驗：跟另外兩個引擎一致（內網主機多半是自簽憑證）
+        "security": "any", "ignore-cert": "true",
+        "resize-method": "display-update",
+        # 剪貼簿維持單向：被控端的內容不回傳；控制端貼上要管理者開啟
+        "disable-copy": "true", "disable-paste": "false" if paste else "true",
+        "disable-audio": "true", "client-name": "jt-ipam",
+    }
+
+
 @router.post("/{address_id}/rdp/ticket")
 async def issue_rdp_ticket(
     address_id: uuid.UUID,
@@ -303,9 +322,17 @@ async def issue_rdp_ticket(
         ).limit(1)
     )).first()
 
-    from app.services import console_engine
+    from app.services import console_engine, relay_consoles
     from app.services.system_config import get_rdp_clipboard_paste
     clip_enabled = await get_rdp_clipboard_paste(session)
+    try:
+        via_node = await relay_consoles.offer(session, kind="rdp", ip=ip, user=user, request=request)
+    except UiError as exc:
+        raise HTTPException(status_code=503, detail=detail_of(exc, "relay_no_node")) from exc
+    if via_node is not None:
+        return {**via_node, "ws_path": f"/api/v1/addresses/{ip.id}/rdp/ws", "engine": "guacd",
+                "default_size": {"width": 1280, "height": 800}, "has_saved_creds": saved is not None,
+                "clipboard_paste": clip_enabled}
     # 預設 guacd；這台的 guacd 處理不了 RDP 時退回可用的內建引擎（見 services/console_engine.py）
     engine = await console_engine.resolve(session, "rdp", fallbacks=[
         ("aardwolf", engine_available("aardwolf")[0]), ("freerdp", engine_available("freerdp")[0])])
@@ -496,34 +523,15 @@ async def rdp_ws(websocket: WebSocket, address_id: uuid.UUID, ticket: str = "") 
         # 4) 已存帳密（金庫）— 明文只在記憶體
         used_cred_id: uuid.UUID | None = None
         if credential_id:
-            from app.api.v1.endpoints.ssh_credentials import cred_aad
-            async with SessionLocal() as s:
-                try:
-                    cred = await s.get(SSHCredential, uuid.UUID(str(credential_id)))
-                except ValueError:
-                    cred = None
-                if (cred is None or cred.owner_user_id != user_id or cred.protocol != "rdp"
-                        or (cred.target_ip_id is not None and str(cred.target_ip_id) != str(address_id))):
-                    await send({"type": "error",
-                                **ui_detail("console_no_saved_credential", "找不到可用的已存帳密")})
-                    await websocket.close()
-                    return
-                used_cred_id = cred.id
-                username = cred.username
-                domain = cred.domain or ""
-                secrets_enc = dict(cred.secrets_enc or {})
             try:
-                password = envelope_decrypt(secrets_enc["password"], aad=cred_aad(user_id, "password"))
-            except Exception:
-                await send({"type": "error",
-                            **ui_detail("console_saved_credential_decrypt", "已存帳密解密失敗")})
+                async with SessionLocal() as s:
+                    saved = await load_saved(s, credential_id, user_id=user_id, protocol="rdp", address_id=address_id)
+                    await s.commit()
+            except UiError as exc:
+                await send({"type": "error", **ui_detail(exc.code or "", str(exc))})
                 await websocket.close()
                 return
-            async with SessionLocal() as s:
-                c2 = await s.get(SSHCredential, used_cred_id)
-                if c2 is not None:
-                    c2.last_used_at = datetime.now(UTC)
-                    await s.commit()
+            used_cred_id, username, domain, password = saved.id, saved.username, saved.domain, saved.password
         if not username:
             await send({"type": "error", **ui_detail("console_no_username", "帳號必填")})
             await websocket.close()
@@ -548,16 +556,7 @@ async def rdp_ws(websocket: WebSocket, address_id: uuid.UUID, ticket: str = "") 
         if engine == "guacd":
             from app.services import guacd as guac
             # 帳密只交給本機的 guacd，不經過瀏覽器；目標是通道的位址（走跳板時是本機轉發埠）
-            params = {
-                "hostname": tunnel.host, "port": str(tunnel.port),
-                "username": username, "password": password, "domain": domain,
-                # 憑證不驗：跟另外兩個引擎一致（內網主機多半是自簽憑證）
-                "security": "any", "ignore-cert": "true",
-                "resize-method": "display-update",
-                # 剪貼簿維持單向：被控端的內容不回傳；控制端貼上要管理者開啟
-                "disable-copy": "true", "disable-paste": "false" if clip_enabled else "true",
-                "disable-audio": "true", "client-name": "jt-ipam",
-            }
+            params = guacd_rdp_params(tunnel.host, tunnel.port, username, password, domain, paste=clip_enabled)
             del password
             try:
                 conn = await guac.GuacdConnection.open()

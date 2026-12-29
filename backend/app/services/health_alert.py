@@ -27,11 +27,11 @@ EVENT_INTEGRATION = "integration.sync_failed"
 # 這三個的路由名稱與類型代碼不一樣，湊出來的連結會 404 ——
 # 通知點了打不開，比沒有連結更糟（使用者會以為功能壞了）。
 _INTEGRATION_ROUTE = {
-    "librenms": "/librenms", "wazuh": "/wazuh", "zabbix": "/zabbix",
+    "librenms": "/librenms", "wazuh": "/wazuh", "zabbix": "/zabbix", "checkmk": "/checkmk", "k8s": "/k8s",
     "adguard": "/adguard", "proxmox": "/virt-admin", "esxi": "/esxi", "hyperv": "/hyperv", "openstack": "/openstack",
     "opnsense": "/firewall", "pfsense": "/pfsense", "fortigate": "/fortigate",
     "zyxel": "/zyxel",
-    "paloalto": "/paloalto", "checkpoint": "/checkpoint", "checkpoint_gaia": "/checkpoint",
+    "paloalto": "/paloalto", "sophos": "/sophos", "vyos": "/vyos", "openwrt": "/openwrt", "draytek": "/draytek", "draytek_acs": "/draytek", "checkpoint": "/checkpoint", "checkpoint_gaia": "/checkpoint",
     "mikrotik": "/mikrotik",
     "windows_dhcp": "/windows-dhcp", "kea_dhcp": "/kea-dhcp", "isc_dhcp": "/isc-dhcp",
     "technitium": "/technitium-dhcp",

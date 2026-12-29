@@ -9,6 +9,11 @@
 import { useI18n } from "vue-i18n";
 import { NButton, NButtonGroup, NDropdown, NIcon, NSlider, type DropdownOption } from "naive-ui";
 import { ExportIcon } from "@/icons";
+import PlateStylePicker from "@/components/PlateStylePicker.vue";
+import RackBezelToggle from "@/components/RackBezelToggle.vue";
+import RackGroupsToggle from "@/components/RackGroupsToggle.vue";
+import RackNameAlign from "@/components/RackNameAlign.vue";
+import RackNamesToggle from "@/components/RackNamesToggle.vue";
 
 defineProps<{
   face: "front" | "rear";
@@ -17,6 +22,10 @@ defineProps<{
   exportOptions: DropdownOption[];
   /** 匯出處理中：按鈕反灰＋轉圈 */
   exporting?: boolean;
+  /** 這一排有設備圖可以顯示 */
+  hasPhotos?: boolean;
+  /** 這一排有裝置群組 */
+  hasGroups?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "update:face", v: "front" | "rear"): void;
@@ -44,6 +53,11 @@ const { t } = useI18n();
                 @update:value="(v: number) => emit('update:zoom', v)" />
       <span class="zoom-ctl__val">{{ Math.round(zoom * 100) }}%</span>
     </span>
+    <plate-style-picker v-if="hasPhotos" size="tiny" />
+    <rack-bezel-toggle v-if="hasPhotos" size="tiny" />
+    <rack-names-toggle v-if="hasPhotos" size="tiny" />
+    <rack-name-align size="tiny" :has-photos="hasPhotos" />
+    <rack-groups-toggle v-if="hasGroups" size="tiny" />
     <n-dropdown trigger="click" :options="exportOptions" :disabled="exporting" @select="(k: string) => emit('export', k)">
       <n-button size="tiny" :loading="exporting" :disabled="exporting">
         <template #icon><n-icon><ExportIcon /></n-icon></template>

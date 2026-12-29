@@ -4,6 +4,1032 @@
 [Keep a Changelog](https://keepachangelog.com/)；版本對應
 `frontend/package.json` / `backend/app/version.py`。
 
+## [Unreleased]
+
+### 修正
+- **型號的插槽名稱**：很長又重複的名稱不再拖慢處理。
+
+## [1.0.36] - 2026-12-28
+
+### 新增
+- **機房平面圖重新設計**（遷移 0280）：沒有底圖也能用，填上房間的寬與深，機櫃就照真實大小與朝向畫出來。
+  - **真實比例**：60 公分地板格線、公尺尺標，拖拉時顯示跟旁邊相距幾公分。底圖改成選用，可以調淡；原本有底圖的平面圖，機櫃位置不變，補上房間尺寸後才改成真實大小。
+  - **一眼看出狀況**：機櫃可以依 U 使用率、電力負載、有沒有問題、類型上色並附圖例；有裝置離線或異常的機櫃一律標出數量。
+  - **找裝置在哪裡**：輸入機櫃或裝置名稱，符合的機櫃亮起來。滑過看重點，點一下看摘要，再按「打開機櫃」。
+  - **編輯更順手**：滾輪與兩指縮放、多選一起移動、對齊、平均分布、排成一列、輸入角度、方向鍵微調、復原與重做。重疊的機櫃會標紅框。
+  - **自動排列**：設定每排幾台與走道寬度，正面對正面一次排好，可以標示冷熱通道，放不下時自動加大房間。
+  - **房間物件**：門、牆、柱子、冷氣、配電盤、UPS、冷熱通道與文字。
+  - **匯出與列印**：PNG、SVG 或直接列印，附標題與圖例。
+  - **手機**：可以縮放、點選看摘要，也能放置、拖拉與旋轉機櫃。
+- **裝置可以記錄擴充卡**（遷移 0277）：裝置詳細資料多了「擴充槽」，看得到每一槽裝了哪張卡、有哪些連接埠、線接到哪裡。安裝、拆下、更換與換槽目前只限管理員。
+  - **選卡**：常用（站台用過的與內建的網路卡、BOSS、SAS、顯示卡）、型號庫，或快速自訂（幾個埠、哪種接頭）。
+  - **套用前先看影響**：會新增、改名、刪除哪些連接埠，有哪些線受影響，看過才套用。
+  - **對應現有的連接埠**：系統已經有的埠可以對應到卡上，保留原本的名稱；同名的自動對應，MAC 連號的列為建議。
+  - **線不會無聲消失**：拆下時接著線的埠與線預設留下，選「連線一起刪除」才刪。換槽與更換時線跟著同一孔走。
+  - **整合同步不會刪掉卡上的埠**：LibreNMS、Hyper-V 與佈線推斷清除舊埠時都會跳過。
+- **設備圖畫出擴充卡**：Dell PowerEdge R640、R740、R750、HPE DL380 Gen10 與 Cisco Catalyst 9300、9200 的插槽依實機重新定位，裝了什麼卡就畫什麼卡，機櫃圖也一樣；滑過插孔會顯示連接埠名稱與對端。
+- **型號可以編輯擴充槽**：自訂型號時一行寫一個插槽，之後就能在裝置上裝卡。
+- **再畫約 3,860 個型號的設備圖**：機架式型號仍依規格自動排版的，從約 2,700 個降到 13 個。桌上型、迷你主機、導軌式設備、排插、不斷電系統、NAS、直立式伺服器、刀鋒模組與主機板也都畫了，只剩約 45 個找不到可用圖片的型號。攝影機、無線基地台、電話與印表機維持外形圖。
+  - **桌上型設備**：TP-Link、Ubiquiti、MikroTik、AVM FRITZ!Box、DrayTek、D-Link、Cisco、Palo Alto、Netgear、Zyxel、Protectli、Peplink、Sophos 等廠牌的路由器、交換器與防火牆，外殼顏色與比例照實機畫。
+  - **Arista、Extreme、Juniper**：依實機正反面重畫，背面看得出風扇模組的顏色（紅、藍、橘標示風向）。
+  - **Cisco**：Catalyst 4500、6500、9400、9600 與 Nexus 7000、7700、9500 機箱，ISR、ASR、Firepower、ASA、ME 系列、工業級 IE 系列、8000 系列與 Meraki MS130。
+  - **伺服器與儲存**：ASUS、AIC、Dell 刀鋒機箱，Infortrend、IBM Storwize、TrueNAS、ASUSTOR、Hitachi VSP、Huawei Dorado、Dell Data Domain、HPE 3PAR。
+  - **網路與資安**：HPE 與 Aruba、Juniper MX 與 PTX、H3C、Edgecore、UfiSpace、Palo Alto、Check Point、SonicWall、Opengear、Lantronix、MikroTik、TRENDnet、Ciena、Nokia、Eltex、FS、Brocade MLXe、Nexcom。
+  - **工業與機箱**：Rockwell、安勤（Avalue）、Chenbro、SilverStone、SEL、Phoenix Contact，以及研華工業電腦。
+  - **電力與遠端管理**：APC、CyberPower、Vertiv、Raritan、Eaton 的排插、切換器與不斷電系統，WTI 與 Avocent 主控台伺服器。
+  - **導軌式與迷你主機**：Moxa、Siemens、Phoenix Contact、PLANET、EtherWAN、Allied Telesis、Rockwell ControlLogix、Shelly、LEX、安勤、浩鑫（Shuttle）。
+  - **直立排插**：Raritan、APC、Server Technology、Panduit、Eaton 等，每個插座都在實際的位置。
+  - **模組與主機板**：刀鋒伺服器，NetApp、HPE、Dell 的儲存控制器，Supermicro 節點與主機板，Raspberry Pi。
+- **電源可抽換的型號也會建立電源埠**：Dell R740、R750，Cisco C9300，HPE DL380 Gen10 等約 1,980 個型號，規格只列電源插槽、沒列電源，以前套用後沒有電源埠可以接線。
+  - **一個插槽一個電源埠**：選型號時可以把數量改成實際裝的顆數。
+  - **已經建立的裝置**：編輯裝置、重新選一次型號再儲存，就會補上電源埠；已經有電源埠的不會多加。
+- **型號庫收錄擴充卡與電源模組**（遷移 0276）：約 2,160 種網路卡、交換器上行模組與電源，跟著型號庫每週更新，給之後的擴充卡功能使用。
+  - **插槽資料更完整**：每個插槽記下種類、位置、全高或半高。改過規格的型號只補插槽，其他規格不動。
+  - **離線更新**：舊版匯出的型號庫檔案仍可匯入；新版匯出的檔案，要先把離線主機升級才能匯入。
+- **型號庫有兩個更新來源**：NetBox 社群的型號庫，加上 GitHub 上的 jt-ipam 專案。
+  - **不必等升級**：jt-ipam 新補的型號與更正，每週檢查時就會收到。
+  - **各自更新**：一個來源連不到，不影響另一個。型號頁列出兩個來源與各自的資料日期。
+- **點設備圖可以放大**：型號頁與型號庫都可以，放大後看得到正面、背面，有前蓋板的也看得到蓋上的樣子。
+- **機櫃名稱對齊機櫃本體**：整排機櫃與儀表板上的名稱置中在機櫃上方，不受左側 U 編號與右側群組標籤影響；裝置頁右上的機櫃縮圖一律縮到整張看得到。
+- **每台裝置的頁面都看得到設備圖**：有連到型號的裝置都顯示正面與背面，有擴充槽的在圖下方列出每一槽。
+- **裝置頁直接開啟遠端管理介面**（遷移 0279）：iDRAC、iLO、XCC、IPMI、Intel vPro 等，點了就在新分頁開啟它的網頁。
+  - **自己填**：編輯裝置的「遠端管理位址」，可以填 IP、主機名稱或網址。獨立的管理網段、jt-ipam 連不到或沒有登錄的位址都可以填。
+  - **自動帶出**：IP 記錄裡看得出是這台的管理介面時一起列出，例如名稱是 `esx01-idrac`、`idrac-服務編號`，或 MAC 與這台的 iDRAC 埠相同。
+  - **其他地方**：裝置清單可以加上這一欄，匯入與匯出也有；IP 變更評估會提醒填了舊位址的裝置。
+- **伺服器可以選硬碟配置**：同一型號有好幾種機箱時（例如 24 × 2.5 吋或 12 × 3.5 吋），在裝置頁的圖上方或編輯視窗選，機櫃圖跟著換。
+- **型號頁的裝置數可以點**：直接列出使用這個型號的裝置。
+- **瀏覽型號庫多了縮圖檢視**：可以在清單與縮圖之間切換，瀏覽器會記住選擇。
+- **指定位置的設備圖寫法**：每個零件可以照實機量到的位置擺放，圓形與大圓角的外殼也畫得出來。
+- **型號庫的每週更新會自動審核**：不需要人工確認，看起來不合理的更新不收，保留原本的資料。
+  - **檢查什麼**：高度、連接埠數、電源、插座、插槽、重量與功率，以及會不會改掉 jt-ipam 查證過的規格。
+  - **看得到原因**：沒通過的列在「裝置 → 型號」上方。型號庫之後改好了，會自動收進來。
+  - **授權**：jt-ipam 自己補的型號與更正以 CC0 釋出。
+- **型號庫再加 26 個儲存設備型號**：NetApp ASA 與 StorageGRID、IBM Storwize 與磁帶機、Hitachi VSP G 與 F 系列、Huawei OceanStor。
+- **型號庫再加約 660 個型號**：Synology 與 QNAP 的機架式與桌上型 NAS、TrueNAS M、R、F、H 系列與擴充櫃、CASwell 與 Deciso 防火牆平台，以及 ATEN、KINAN、Rextron 的 KVM 切換器與機櫃螢幕抽屜。
+- **收錄 2026 年第四季推出的 121 個新型號**，都附設備圖：
+  - **網路與資安**：Zyxel GS1915 v2 系列與 CX3800、MikroTik RB6011 與 CRS306、Ubiquiti 工業級交換器與基地台、Sophos XGS 2380 到 5580、WatchGuard T175、Peplink、Teltonika、DrayTek。
+  - **伺服器與儲存**：HPE DL525 與 DL585a Gen13、Lenovo SR755 與 SC755 V5、DE6500 與 DE6800，Synology PAS3600、QNAP、TerraMaster、Buffalo TeraStation。
+  - **工業電腦**：研華、Cincoze。
+- **補齊 485 個缺漏的型號**，都附設備圖：
+  - **交換器**：D-Link DGS-1510（含 -28X）、1210、3130、3630 與 DXS 系列，Netgear M4250、M4300、M4350，TP-Link Omada，PLANET，Zyxel、MikroTik、Ubiquiti、EnGenius、Edimax 與 HPE Aruba。
+  - **迷你電腦**：Minisforum、GEEKOM、Beelink、GMKtec、ASUS NUC、Intel NUC。
+- **機櫃圖工具列多了兩個設定**，選擇記在自己的瀏覽器，匯出的圖也跟著：
+  - **隱藏群組**：收起機櫃右邊的裝置群組括線與標籤。
+  - **名稱靠左、置中、靠右**：沒選過就照系統設定的全站預設。
+- **滑過擴充槽就知道能裝什麼**：空插槽旁彈出可以裝的卡共幾種、各類型幾種；已經裝卡的，列出那張卡、連接埠與線的對端。
+- **設備圖依實機照片與原廠圖面逐一重畫**：每個零件照量到的位置擺放，正面、背面、顏色與插孔排列都對過。
+  - **網路與資安**：Cisco、Arista、Extreme、Juniper、HPE Aruba、Fortinet、CASwell、Deciso、ShareTech。
+  - **伺服器與儲存**：Dell PowerEdge 與儲存設備、HPE ProLiant、Supermicro、Lenovo ThinkSystem、TrueNAS、Synology、QNAP。
+  - **電力、KVM 與工業電腦**：APC、CyberPower、Eaton、ATEN、KINAN、Shuttle、LEX、研華、安勤。
+  - **路由器與無線**：DrayTek、Ubiquiti、MikroTik、TP-Link、Zyxel、D-Link、LANCOM、TRENDnet、Netgear、Cambium，各型攝影機的外形也逐型核對。
+- **型號帶出規劃用電**：型號頁多了「規劃用電」欄，選型號後自動帶入，不用自己查。
+  - **來源寫清楚**：有原廠標示的最大耗電就用它；沒有的用電源額定推估，畫面會註明。
+  - **自己填的優先**：你改過的數字不會被型號庫更新蓋掉。
+  - **套用到裝置**：原廠數字與自己填的會帶進裝置的規劃用電；推估值不帶，免得當成實際負載。
+- **蓋板看得到這一台真正的硬碟**：Dell 六角框等鏤空的前蓋板，後面顯示的硬碟跟著硬碟配置走，不再是固定的直條。
+- **放大設備圖可以切換硬碟配置**：同一型號有好幾種機箱時，在視窗上方選，正面、背面與蓋板一起換。
+- **每個擴充槽都能在圖上點**：再把約 340 個型號的插槽對到圖上的位置；還標不出位置的插槽，在圖下方列成一排，一樣可以點。
+- **高的設備正面與背面左右並排**：無線基地台、NAS、直立主機、帶天線的路由器放大後不再上下疊出一大片空白，畫面窄時才上下排。
+
+### 修正
+- **滑過機櫃裡的裝置看不到外框**：外框以前被設備圖蓋住，現在畫在最上面，框住整台。
+- **儀表板的機櫃滑過時少了上緣的框線**；窄機櫃的名稱被切掉一個字、底下多出捲軸也一併改好。
+- **網路孔的接點與外框比例**：小尺寸設備圖上的 RJ45 接點不再擠出孔外；DGX Spark 正背面依實機照片重畫。
+- **遠端管理位址填錯時的訊息**：改成說明可以填什麼，不再顯示程式的英文訊息。
+- **Sunshine 連線結束後，Linux PC 一直沒有聲音**：連線開始時螢幕關著，或 Sunshine 中途被重新啟動，它不會把聲音切回來。
+  - **自動切回**：沒有人連線時，PC 上的看守服務把聲音切回原本的裝置；連線中不會更動。
+  - **套用方式**：在 PC 上再執行一次「Sunshine 設定」裡的 Linux 自動設定指令。
+- **型號庫每週更新改成只問型號那個資料夾的清單**：整個上游儲存庫的檔案清單快到 GitHub 一次 7 MB 的上限，超過後每週更新會失敗。以後型號資料夾的清單也太長時，會改成只問有變動的廠牌。
+- **光纖面板**：被動光纖面板與波長濾波器的光纖埠畫成有顏色的耦合器，並對到埠的名稱。
+- **只看過一面的設備圖**：另一面照規格補上還沒畫到的連接埠與電源，也不會重複畫。
+- **插座與電源**：圖上標了名稱的插座依名稱對應；導軌式設備的兩路電源接在同一個端子台時，兩路都對到那個端子台。
+- **有 USB 充電孔的設備**，電源插座能對到圖上的位置。
+- **R640、R750 補上插槽**：型號庫少了 R640 的 NDC 與兩個電源插槽、R750 的 BOSS 插槽，已補上。
+- **型號庫規格更正**：下列型號的上游資料有誤，已對照原廠文件改正。
+  - **高度**：Cisco Catalyst 4503 為 7U、ASA 5585-X 為 2U、IE-4010 為 1U；HPE 外接 LTO 磁帶機是桌上型；Check Point QLS250 與 Certa C400R 為 2U、Adtran Total Access 5000（23 吋）為 9U，APC Back-UPS 450（BN450M）是桌上型；Citrix SDX-14000 為 2U、SEL-2242 機箱為 5U、SEL-451-5 為 3U、MikroTik RB1200 與 Raritan PX2-5205R 為 1U；3Com 3C16792C、Orient SWP-5504POE、Sprinter TX 48 是桌上型，FS IES3110-8TF-R 與 Ericsson GRU0401 是導軌式，Inelt SPI-UPS-33-010 是落地機櫃。
+  - **連接埠**：Cisco ME 3750-24TE、N9348Y2C6D、Meraki MS130-12X，HPE 1920S-48G、S5100-24P-EI，Huawei CE5855-48T4S2Q，Juniper QFX3500，Dell PowerEdge T110，Allied Telesis GS970M/10，D-Link DES-1005C、DES-1008D，Eaton EATS16，APC AP7811B；Buffalo TeraStation TS5420 的 10GbE 是 LAN 3；Alcatel-Lucent OS2260-P24，Allied Telesis 8000GS/48，FS FHU-FPP48FLCSMF，ALLNET ALL95100，Palo Alto PA-410R、PA-455R-5G，TP-Link Archer MR550、TL-WR740N v4，Tenda i29，MikroTik hAP lite、RB750r2、PowerBox Pro，FRITZ!Box 7490、6890 LTE、5530，Cisco IR1101，Allied Telesis IE300-12GT 與 IE340（SFP 排在前面），NetApp FAS2650，HPE Virtual Connect Flex-10/10D 與 FlexFabric-20/40 F8，Supermicro X12SCA-5F、SYS-2028TP-HC1R、SYS-6028TP-HTR，D-Link DIS-M100G-SW，QNAP TS-1685，Dell PowerEdge T310。主控台埠：Infoblox TE-805、TE-1410、TE-1420 是 DB9，Patton SN4170、SN4658 與 Zastava-150 是 RJ-45，UniFi Switch Industrial DIN 8 是 USB-C；APC SMX3000HVNC 補上網路卡。
+  - **電源插座**：Cisco C891F、CSF220，Ericsson R6672，Chatsworth 12816-701，APC Smart-UPS X 1000VA 230V，Aten PE6108、PE8108，SonicWall TZ250，Nexthop AI NH-4010-F、NH-5010-F，Palo Alto PA-540，Qotom Q330G4，TRENDnet TEG-S50g，Wellink WPE-108，Cisco FPR1010，DrayTek Vigor2860，MikroTik RB750r3、RB951G，SNR ERD-2S，Lanner NCA-4025，MSI CX271-S4056-HE。
+  - **插座**：APC BN450M、Bachmann 333.402 都是六個，APC SMT1000 是八個；Raritan PX2-5205R、PX3-5497V、PX3-5516、PX3-5724V，Server Technology PRO3X-C3WG36RL，Panduit P36G18M，Eaton EBAB05 的 C13 與 C19 排列改成實際的順序。
+  - **2026 年 12 月再更正約 300 個型號**：Cisco、Arista、HPE、Dell、Juniper、Fortinet、Ubiquiti、Zyxel、D-Link 等的連接埠數量與種類、主控台接頭與電源插座。
+- **型號的電源欄是「-」**：約 310 個型號的規格沒列電源（例如 CASwell CAR-6011、Dell PowerVault MD3200），已依原廠圖補上電源插座，套用型號後就有電源埠可以接線。
+- **瀏覽型號庫清掉廠牌文字後，清單仍停在那一家**：清掉或改掉左邊的文字，右邊會回到全部廠牌。
+- **正面與背面的設備圖大小不一**：帶天線的路由器等兩面高度不同的型號，現在用同一個比例顯示。
+- **矮的桌上型設備插孔被壓扁**：Ubiquiti ER-X、Netgear GS108、MikroTik hEX 等約 230 張圖，改成實際的比例。
+- **48 埠機種的插孔畫得太小**：Extreme 5320-48P-8XE 與 5320-48T-8XE、Meraki MS390-48P 與 MS390-48UX2、UniFi Switch 48 Gen1 與 48 PoE Gen1 改成正常大小。
+
+## [1.0.35] - 2026-12-27
+
+### 新增
+- **機櫃圖畫出可拆的前蓋板**（遷移 0275）：
+  - **有蓋板的機種**：Dell PowerEdge 與 Unity、Everpure FlashArray 與 FlashBlade、NetApp AFF 與 FAS、HPE ProLiant、Lenovo ThinkSystem、NVIDIA DGX 等，照各家蓋板的樣式畫。
+  - **裝置設定**：裝置編輯多了「前蓋板」，可以設有裝或沒裝；沒設定時照型號預設，隨機附的當作有裝，選購的（例如 Dell）當作沒裝。
+  - **機櫃圖切換**：工具列可以一次打開或蓋上全部蓋板，滑到單一台設備上可以只切換那一台。
+- **更多設備圖改照實機畫**：
+  - **逐一畫的**：再加約 800 個型號，看過原廠照片或手冊才畫，例如 Everpure、DrayTek、NVIDIA DGX、Sophos XGS、WatchGuard、Palo Alto、UniFi。
+  - **系列畫法**：約 1,400 個以前依規格自動排版的型號（Cisco Catalyst 與 Nexus、Meraki、Aruba、Extreme、Juniper、Arista、MikroTik、LANCOM、Zyxel、D-Link、QNAP、APC、Eaton 等）改照同系列實機的顏色與排列畫；另外約 1,100 個套用該廠牌的機箱顏色。
+  - **背面**：整台同色的網路設備，背面也畫成那個顏色；規格沒寫電源的機架式設備補上電源插座。
+- **型號庫再加約 730 個型號**：
+  - **NVIDIA**：DGX、Quantum 與 Spectrum 交換器、Jetson，以及各廠的 GB10 桌上型機種。
+  - **台灣廠牌**：居易（DrayTek）、眾至（ShareTech）、艾訊（Axiomtek）、瑞祺（CASwell）、浩鑫（Shuttle）、安圖斯（Altos）、凌華（ADLINK）、安勤（Avalue）、友通（DFI）、廣積（IBASE）、新漢（Nexcom）、LEX、廣達 QCT、緯穎、英業達、泰安。
+  - **防火牆與網路**：Deciso、Netgate、UniFi、SMC Networks、WatchGuard、Check Point。
+  - **機箱與外接盒**：GeneSys 機箱，OWC、ORICO、銀欣、伽利略、STARDOM 等外接磁碟盒。
+- **型號庫加入工業電腦與機架式電腦機箱**（166 個型號，規格來自各廠公開的規格頁）：
+  - **廠牌**：Advantech、iEi、Siemens、Chenbro、Inter-Tech、Sliger、Rosewill。
+  - **設備圖**：正面畫出 5.25 吋與 3.5 吋外接槽、薄型光碟機與抽取槽，背面是直立的擴充槽與電源。
+- **型號庫再加 218 個型號**：SilverStone、AIC 機箱，ASRock Rack、Tyan、MSI、AIC 伺服器，Thecus NAS，Edimax、TRENDnet、Repotec 交換器，眾至（ShareTech）、Nexcom、Lanner、CASwell 網路設備，以及 PowerCom 不斷電系統。
+- **型號庫再加 110 個儲存設備型號**：NetApp ASA、AFF A1K、FAS70 與 90、StorageGRID，Dell SC 與 PowerVault MD3 系列，IBM FlashSystem 5045 到 9600，Hitachi VSP G 與 One Block，Promise VTrak 與 Vess，以及 HPE 3PAR 9450、Lenovo DE、DM、DG 系列。
+- **設備圖記下每個硬碟槽的位置與編號**：編號照各廠牌的習慣（Dell 從 0 由上往下，Synology 從 1 由左往右，Supermicro 由下往上），正面編完接著編背面，給之後的磁碟定位使用。
+
+### 修正
+- **同一家廠牌只留一種寫法**：型號庫來源有同廠牌兩三種拼法的情形（例如 GL-iNet 與 GL.iNet），匯入時合併成一種，廠牌清單不再分成兩家；已匯入的型號庫在升級時一起整理。
+- **瀏覽型號庫視窗的廠牌區只留底色**，拿掉只有右側一條的框線。
+- **設備圖的硬碟槽數量照規格畫**：
+  - 2U 的 25 槽機種（例如 Dell PowerStore）以前畫成 24 槽。
+  - 4U 48 槽機種（例如 NetApp AFF A800）以前只畫散熱孔，現在畫出兩排硬碟。
+  - QNAP 3.5 吋與 2.5 吋混合的機種，正面只畫 3.5 吋槽。
+- **全部設備圖與規格逐一核對**（19,338 個型號，由程式比對連接埠、電源、插座、硬碟槽、風扇與高度）：
+  - **伺服器與 NAS**：網路孔、管理埠、序列埠、PCIe 槽的數量照規格畫；網路孔做在選購卡上的機種，那個位置畫成空槽。
+  - **交換器**：Catalyst 9200、9300、3850 的上行模組畫成空槽；Aruba、Juniper、Huawei、Extreme、Mellanox 等多個系列補上或拿掉管理埠、USB 主控台孔與堆疊埠。
+  - **電源**：直流供電的機種畫端子台或 DC 插孔，不再畫成交流插座；大機箱的電源數量照規格。
+  - **連接埠**：同一個孔可以跑兩種速率的（Juniper `ge-` 與 `xe-`）只畫一個；刀鋒背板埠沒有實體的孔，不畫。
+  - **插座照種類畫**：PDU 與 UPS 的 C13、C19、美規、歐規與鎖定式插座各有自己的外形，C20 輸入畫大孔，切換器（ATS）不再畫出電源模組與風扇。
+  - **多節點與雙控制器機種**：Dell C6400、HPE Apollo、Supermicro BigTwin 等的節點畫在背面，正面是硬碟；HPE MSA 與 P2000 照名稱的 LFF 或 SFF 畫出硬碟。
+  - **1U 網路設備的擴充模組槽**：畫在連接埠右邊，例如 Catalyst 3850、Check Point 9700、Juniper SSG 140。
+  - **磁帶櫃**：正面是磁帶匣與螢幕，磁帶機在背面，不再畫成硬碟。
+  - **塔式與 3U 以上的伺服器**：擴充槽是直立的。
+  - **Extreme VSP、A10 Thunder 與 Supermicro 交換器**：網路孔移回正面。
+  - **工控設備**（Rockwell、Moxa、Siemens 等）：不畫風扇，電源畫成直流端子。
+  - **121 個沒有 U 數的型號改用正確外形**：攝影機、刀鋒伺服器與主機板被畫成別的設備（例如 IndigoVision BX400 畫成 UPS）、導軌式交換器畫成桌上型，還有 PoE 供電器、迷你主機、數據機與牆面基地台。既有安裝在升級時一併更正。
+- **2,295 種自動排版也逐一看過**，修正如下：
+  - **光纖孔被寫成收發器槽的型號**：65 個型號原本看不到光纖孔（Extreme FabricEngine、UfiSpace、Nokia 7250 IXR、Dell Z9332F 等），現在會畫出來，每個孔也能依名稱定位。
+  - **新的接頭**：同軸孔畫成圓孔，銅纜配線架背面畫成打線端子。配線架正面與背面用同一個埠名時，是兩個不同的位置。
+  - **從型號名稱判斷磁碟槽數**：ASUS RS 與 ESC 伺服器、UGREEN NAS。
+  - **連接埠移到背面**：錄影主機、Cisco 資安設備、HP 工作站、Mac Studio、Dell EqualLogic。
+  - **使用外接變壓器的小型設備**：兩位數的 FortiGate、MikroTik、Opengear 等畫成直流圓孔，不再畫電源模組與風扇。
+  - **路由器的模組槽**：Cisco PIM、NIM、SM、WIC、SPA，Juniper RE、CB 等都會畫出來。
+- **寫成 1U 以上的桌上型與導軌設備，改畫成實際的窄外形**（約 560 個型號），放在它佔的 U 數裡，沒有機櫃耳：
+  - **桌上型小機器**：約 430 個很輕、孔不多的型號，例如 FortiGate 70G、EdgeRouter X、Meraki MX67、小型 D-Link 交換器。
+  - **導軌設備**：Rockwell CompactLogix 與 Stratix、Cisco IE-2000、3000、4000、Moxa EDS。電源畫成端子台。
+  - **桌上型 NAS 與迷你主機**：UGREEN、Mac mini、Mac Studio、EliteDesk Mini、ThinkCentre Tiny、Minisforum。
+- **連接埠畫在實機所在的那一面**，依原廠文件核對：
+  - **桌上型防火牆與分點路由器**：多數 FortiGate、SonicWall TZ、WatchGuard Firebox T、Sophos XGS、Check Point SG、Meraki MX 與 Cisco 800、1100 的連接埠與電源在背面，正面只有型號與燈號。
+  - **Cisco ISR 1800 到 4000 系列**：連接埠與模組槽在背面；2811 到 3945、4331 到 4461 的電源插座在正面。HPE MSR1000、MSR3012 到 3024 的連接埠與電源在正面，模組槽在背面。
+  - **大型機箱**：Juniper MX 與 EX9200、Cisco ASR 1000、Nexus 7009 與 7010、Arista 7500、HPE 5400 的電源在背面；Cisco Catalyst 9400、Nexus 7700 與 9500、NCS 5500 的電源在正面。Aruba 6400、SwitchBlade x8100、MLXe 的電源模組在正面，電源線插在背面。
+  - **主控台伺服器與 KVM**：Avocent 與 Vertiv ACS、Raritan Dominion、Lantronix SLC、Perle IOLAN、Opengear IM7200、CM7100、ACM7000、ATEN KN 系列、Digi CM、Tripp Lite B064 與 B072 的連接埠在背面；Tripp Lite B096 與 B097 的序列埠在正面。
+  - **其他設備**：Riverbed SteelHead、Thales Luna HSM、Meinberg LANTIME M300、Avaya IP Office 500、Netgate 8200 與 8300、Cisco 1720、1721、1751 與 AS2511-RJ、Meraki MX67、MX68、MX75、Lantronix EMG、Aruba EdgeConnect EC-XS 與 EC-US。
+  - **電源在背面左右兩端**：Arista 7020、7050、7060、7160、7170 與 7280、Nokia 7220 IXR-D、Extreme SLX 9240 與 VSP 7200，風扇在中間。
+  - **名稱寫明在哪一面的孔與插座**：`Rear Outlet 3`、`Front USB1`、`PSU front` 照名稱畫在那一面；19 款 Eaton、CyberPower 與 Vertiv PDU 的插座因此移到背面，IBM x3550 與 x3650 的 USB 移到正面。
+  - **1U 交換器的風扇模組**：1 到 6 個，照規格的數量畫（原本最多 4 個）。
+  - **Juniper 交換器與路由器**：風扇模組數量依原廠硬體指南；EX4650 與 QFX5130-48C 的管理埠與主控台埠在背面，EX2300-24MP 與 48MP 則在正面。
+  - **Extreme Networks 4120 到 7830**：風扇模組數量依原廠安裝指南，4120 的管理埠與主控台埠在背面。
+  - **NVIDIA 與 Palo Alto Networks**：SN2201、SN3420、SN3700、SN5600、QM9700 與 PA-1400 的風扇模組數量依原廠手冊，PA-415、PA-445 與 PA-455 的電源插座在正面，PA-5400 的電源在背面左右兩端。
+  - **Allied Telesis x330、x510、x530 與 x950**：背面的電源插座、通風孔與模組依原廠安裝指南的位置畫。
+  - **Fortinet FortiGate**：69 款依原廠快速安裝指南重畫，例如電源插座在兩端（120G、200F、200G、700G）、電源模組在左邊（1200D、1500D、3000D）、備援電源接頭（100D 到 600D）、2U 機種連接埠上方的散熱孔，以及 50G、70F、70G、80E、80F 在背面的連接埠。
+  - **Fortinet FortiSwitch、FortiWeb、FortiADC 與 FortiAnalyzer 810G**：背面的連接埠、插座、風扇與電源依原廠快速安裝指南的位置畫；FortiWeb 與 FortiAnalyzer 810G 畫出硬碟槽。
+  - **NetApp 與 Lenovo DE、DM、DG 儲存設備**：背面照實際的控制器畫，例如上下兩台控制器（A250、A30、A400）、左右各四個直立擴充槽（A70、A90、A1K），或兩側是風扇模組（60 槽的擴充櫃）。
+  - **HPE ProLiant、Apollo、Primera、Alletra、Nimble、3PAR、D2000/D3000 與 StoreOnce**：背面的連接埠、擴充槽與電源逐台依原廠零件指南的位置畫，例如 DL380p Gen8 的 2 顆電源上下排列、DL180 G6 的電源在左側。
+  - **Dell PowerEdge（第 9 至 17 代）、Lenovo ThinkSystem 與 System x、Cisco UCS C 系列與 Fujitsu PRIMERGY RX**：背面的連接埠、擴充槽與電源依原廠手冊的位置畫，例如電源在左右兩端（R650、R770、SR650 V4）、並排在右側（R550、R750xs）或在左側（RX2530、C220 M3）。
+  - **Dell PowerVault MD 與 ME、SC、PowerStore、Unity 與 PowerScale，IBM FlashSystem、Storwize 與 SAN Volume Controller，Promise VTrak E5000**：背面的控制器、風扇與電源依原廠指南的位置畫。
+  - **補上正面硬碟槽**：QCT D43KQ 與 D53XQ、MSI CX270、Supermicro 5019S-M 與 120C-TR、Thomas-Krenn RA1112 與 RI1208、QNAP TVS-EC1580MU、Lenovo SR675 V3 與 SR680a V3。
+  - **一個電源做在機身裡、另一個是模組**：31 個型號（Extreme 5420F、Alcatel-Lucent OS6450 等）在模組槽旁邊畫一個電源插座。
+  - **上游型號庫裡註明的位置**：Alcatel-Lucent OS6900-X20 與 X40 正面、背面各一個模組槽，Opengear CM7196 正面、背面各 48 個序列埠，FortiSwitch 424E 與 448E 的主控台埠在背面。
+  - **備援電源插座**：接外部備援電源的交換器（Meraki MS210、ProCurve 2800 與 2910al、FortiGate 100D 等）畫成一個專用插座加一個電源輸入，不再畫成兩個電源模組。
+  - **照各自的手冊重畫**：Opengear OM2200（序列埠、網路孔與主控台埠在正面，8 個 USB 與電源在背面）、Dell PowerConnect 6200 與 N3200、NETGEAR M5300 與 M4350、HPE ProCurve 2600 與 2910al、ICX 6650。
+  - **照資料表補上硬碟槽**：FortiAnalyzer 3100G、HPE DL120 Gen7 與 DL320 Gen6、QCT D43K、D44N、D54X 與 D54Q、兩款 Supermicro 24 槽儲存伺服器，原本只畫散熱孔。
+  - **Juniper SRX100、110、210、300 與 320**：改成桌上型的實際大小；SRX300 與 SRX320 是外接變壓器供電。
+  - **1U 交換器的管理、主控台與堆疊埠**：Juniper EX 與 QFX、Cisco Catalyst 2960、3560、3650、3750、9300 與 C9350、Nexus 3000、Meraki MS、Arista 7050、7060 與 7280、Extreme 5520、5720 與 Summit，照安裝手冊畫在背面。
+  - **1U 交換器的模組槽**：48 埠的機種也畫出來，在連接埠旁邊或背面（Aruba 2920、2930M 與 3810M，H3C 與 HPE 5500，x930，Summit X460）。
+  - **連接埠在正面的設備**：Stormshield、CASwell、Dell VEP4600、Infoblox TE-800 與 Supermicro 前置 I/O 機種。
+  - **只有插槽的機框**（光纖箱、keystone 空板、轉換器機框）：畫出每個插槽，不再是一片空白面板。
+- **磁碟槽與電源，再對照型號名稱與規格裡的插槽**：
+  - **磁碟槽**：Supermicro 847BE1C4、6049P-E1CR36、640P-E1CR36 畫出 36 槽（正面 24、背面 12），DS2015xs 是 8 槽。
+  - **備援電源**：Synology RS822RP+、RS820RP+、RS1221RP+，HPE DL20，Huawei S5731、S5735，PA-850 畫兩個電源。
+  - **PowerVault ME4084 與 ME5084**：背面是五個風扇、兩個控制器、兩個電源。
+- **九款無線設備不再佔 1U**：Extreme AP4020、LANCOM LN 與 OAP、MikroTik wAP、GL-AR150 原本被寫成 1U 機架式。
+- **補上電源插座**：D-Link DGS-1520 與 DXS-1210 共七款。
+- **更正型號庫的五筆規格**：Synology RX1217 是 2U（原本寫 1U），RS4021xs+ 是 3U、16 槽（原本寫 1U），RS822+ 是四個 RJ-45（原本寫 SFP），Cisco Catalyst 3850-24S 是 24 個 SFP（原本寫 RJ-45），Yamaha SWX2110-16G 是 16 埠（原本寫 8 埠）。上游日後自己改了，就用上游的。
+
+## [1.0.34] - 2026-12-26
+
+### 新增
+- **儀表板的上線狀態數字可以點進去**（客戶：儀表板顯示「未知 1」，在 IP 位址清單找不到是哪一個）：點上線、近期出現、離線或未知，IP 位址清單就只列出那幾筆。清單上也多了燈號篩選，API 可以帶 `live`。
+
+### 修正
+- **儀表板與 IP 位址清單改用同一套規則**：有開啟掃描、但從來沒看到過的 IP，以前儀表板算未知、清單卻亮紅燈。現在兩邊都是離線，IP 詳細資料會寫「離線（從未上線）」。
+  - **未知**：沒有在偵測，也沒有其他來源最近看到。
+  - **近期出現**（黃燈）有自己的數字，不再併在離線裡。戰情室的統計頁也是同樣四個數字。
+  - 已歸檔的子網路不算進這些數字，跟清單一致。
+
+## [1.0.33] - 2026-12-26
+
+### 新增
+- **轉送節點**（使用者：連線多時要能分擔到別台主機；選用，遷移 0271）：在另一台 Linux 主機裝一個節點，RDP、VNC 與 Sunshine 遠端桌面就由那台轉送，瀏覽器直接連到它。**沒有設定節點時跟以前完全一樣**，全部由 jt-ipam 主機處理。
+  - **在網頁上管理**：「管理 → 轉送節點」新增節點、取得安裝指令、看連線與主機負載、中斷某一條連線。
+  - **檢查全部通過才能啟用**：版本、元件、憑證，以及從你的瀏覽器實際連到節點一次。
+  - **可以指定範圍**：只負責某些區段或子網路，也可以設優先順序與連線上限；條件相同時選負擔最輕的。
+  - **節點不能用時**：預設改回 jt-ipam 主機處理，也可以設定成拒絕並說明原因。
+  - **安全**：帳號、權限與稽核都還在 jt-ipam，節點只拿得到這一次連線要的內容，不保存密碼。停用帳號、登出或收回權限後，幾秒內就會中斷節點上的連線。
+  - **憑證與更新自動處理**：憑證可以用 jt-ipam 保管的，續約後自動換上；節點程式會跟著 jt-ipam 更新，而且只裝有簽章的版本。
+- **裝置型號庫**（使用者：要可以自動更新；遷移 0269）：在「裝置 → 型號」，內建一萬八千多個型號，來自 NetBox 社群的公開資料。
+  - **新增或編輯裝置時選型號**：自動填廠牌、型號與 U 數，管理員可以一併加好連接埠與電源。
+  - **替既有裝置找型號**：列出找得到的，完全相同的先勾好，相近的由你確認；只補空著的 U 數，不改已經填的。
+  - **不必先搜尋就能瀏覽**：左邊選廠牌、右邊看型號，可以一次加入多個。編輯裝置、找空位與預留時也有「瀏覽」按鈕。
+  - **機櫃圖與型號頁有設備圖**：依規格繪製，可以選擬真、單色線稿或不顯示。型號的編輯畫面與型號庫可以看正面與背面。也可以上傳自己的照片。
+    - **涵蓋機型**：主流的伺服器、網路與儲存設備約 800 個型號畫出磁碟槽與插孔的排列，包括 Dell、HPE、Lenovo、Cisco、Supermicro、Huawei、Aruba、Juniper、Arista、Extreme、Fortinet、Palo Alto、MikroTik、Ubiquiti、NetApp、Synology、QNAP 與 IBM。其他型號照規格裡的連接埠、電源與插槽繪製，配色照廠牌。
+    - **不是機架式的設備也有自己的樣子**：攝影機（槍型、半球、球型、魚眼等）、無線基地台、桌上型交換器、NAS、直立式 PDU、導軌式設備與印表機等，依型號判斷外形。判斷不出來的攝影機畫成通用的樣子。
+    - **機架耳**（遷移 0274）：設備正面兩側的機架耳會蓋在機櫃孔位上，寬度照實際比例。沒裝的設備可以在裝置編輯取消，就只畫機箱。
+    - **機櫃背面**：機身與機櫃同深的設備，切到背面會看到它的背板，裝置群組的括線也會一起顯示。
+    - **自行繪製**：都是示意圖，不是原廠圖片，也不含廠商商標。
+  - **補上社群資料沒有的常見型號**：700 多個，規格來自各廠公開的規格頁，沒有公開的項目就留空。
+    - **台灣品牌**：Synology、QNAP、ASUSTOR、QSAN、Infortrend、ASUS、Gigabyte、QCT、Advantech、Axiomtek、Zyxel、D-Link、DrayTek、PLANET、EnGenius、Edgecore、Moxa、ORing、ATEN、CyberPower、Delta 等。
+    - **儲存設備**：Everpure（原 Pure Storage）、NetApp、Dell（PowerStore、Unity XT、PowerVault、PowerScale、PowerProtect）、HPE（Alletra、Primera、Nimble、MSA、3PAR）、IBM FlashSystem 與 Storwize、Lenovo ThinkSystem DE 與 DM、Hitachi VSP、Infortrend、TrueNAS 等。
+  - **自動偵測型號**：編輯裝置時按「自動偵測」，依 OCS、LibreNMS、SNMP 對這台設備回報的硬體資料，從型號庫找出型號。各來源說法不同時列出來選；對不到時說明看到了什麼。
+  - **隱藏名稱**：機櫃圖的「隱藏名稱」把蓋在設備圖上的名稱標籤收起來，沒有設備圖的裝置仍會顯示名稱。
+  - **每週自動更新**，只下載有變動的型號。改過規格的型號不會被蓋掉，既有裝置也不會被改動。離線主機可以匯入檔案。
+- **機櫃可以選顏色**：標準機櫃與工業機櫃可以選灰色、白色或黑色，在新增或編輯機櫃時設定。畫面、匯出的圖檔與對外嵌入的機櫃圖都會跟著變。預設是灰色，既有機櫃的樣子不變。
+- **資產生命週期**（遷移 0273）：裝置多了資產狀態、資產編號、採購日、保固到期日與停止支援日。
+  - **狀態**：規劃中、使用中、庫存、已除役。不是「使用中」的會在清單的名稱旁標出來。
+  - **到期通知**：保固與停止支援的 90、30、7 天前與當天通知管理員。同一批設備合成一則通知，已除役的不通知。
+  - **清單可以篩選** 90 天內到期、已過期與沒有填日期的裝置，也能用資產編號搜尋。
+  - **批次設定與匯入**：勾選多台一次設定，或用 CSV、Excel 匯入。
+  - AI 對話與 MCP 也能查。
+- **機櫃找空位與預留**（遷移 0269）：在「機櫃」頁按「找空位與預留」。
+  - **找空位**：輸入需要幾 U、多少瓦，或直接選型號，列出放得下的機櫃與連續空位。電力資料不完整時會寫「無法確定」，不會說成夠用。
+  - **預留**：預留的 U 位在機櫃圖上用斜線標出，別的裝置放不進去。可以設期限，到期自動釋放。
+  - **設備到了**：點預留的位置選裝置，就放進去並結束預留。
+  - AI 對話與 MCP 的機櫃工具也能找空位、看預留。
+- **DNS 可以逐台、逐網域授權**（使用者：有了 Cloudflare 整合，要能設定哪些人只能看哪些；遷移 0267）。在「管理 → 權限指派」的進階授權多了三種類型，都只有讀取：
+  - **DNS 伺服器**：看得到那一台的全部網域。一個 Cloudflare 帳號就是一台，連同它的 Tunnel。
+  - **DNS 網域**：只看得到那一個網域的紀錄、加密與憑證、DNS 異動。看不到 Tunnel，因為 Tunnel 屬於整個帳號。
+  - **全域資料**：防火牆、NAT、VPN、虛擬化、VLAN、VRF、憑證與全部 DNS，只能整個給。
+  - **每個地方看到的一樣**：DNS 記錄、搜尋、IP 調查、AI 對話與 MCP 都用同一份授權過濾。看得到紀錄、但看不到它指向的 IP 時，會寫「沒有權限檢視」，不會說成沒有對應。
+- **防火牆可以逐台授權、虛擬化平台可以逐個叢集授權**（遷移 0268）。以前要讓某人看一台防火牆，只能把「全域資料」整個給他。現在「管理 → 權限指派」的進階授權多了兩種類型，都只有讀取：
+  - **防火牆與路由器**：看得到那一台的規則與物件，以及從它同步來的 NAT 規則與站對站 VPN。各家廠牌都可以選。手動建立的 NAT 與 VPN 不屬於任何一台，仍要「全域資料」。
+  - **虛擬化平台**：看得到那個叢集的虛擬機與 Proxmox VE 的主機防火牆。
+  - **選單只出現看得到的頁面**，搜尋、AI 對話與 MCP 也用同一份授權過濾。規則與網卡上寫的位址照樣顯示，但對應的 IP 記錄與裝置要另外有權限才有連結。
+- **「DNS 記錄」頁多了 Cloudflare 的頁籤**：Tunnel、加密與憑證、DNS 異動，內容依授權顯示。沒有 Cloudflare 時畫面不變。
+- **Sunshine 遠端桌面會告訴你慢在哪一段**（使用者：畫面不順時要即時看得出是哪裡慢）：連線中點工具列上的 fps 數字。
+  - 直接寫出慢在 PC、網路、jt-ipam 伺服器、解碼、顯示或瀏覽器，以及建議的處理方式。
+  - 時間軸顯示最近 30 或 120 秒每一段花的時間。
+- **Sunshine 遠端桌面可以設定全站的每秒畫面數上限**（使用者：管理員要可以設定最高跑多少 fps）：在系統設定的 Sunshine 卡片，30 到 240，**預設 30**。每台 PC 原本就能各自設定，實際使用兩者較低的；下一次連線開始生效。升級後沒改這一項的站台最高就是 30，要更高請到系統設定調整。
+
+### 變更
+- **「全部子網路」這類授權不再附帶防火牆、DNS 等全域資料**：要看全域資料，另外給「全域資料」。
+  - 升級時會替原本看得到的帳號與群組自動補上，看得到的範圍不變。匯入舊版的匯出檔時也一樣。
+  - 內建角色已包含這一項（部門管理員除外，跟以前一樣）。
+
+### 修正
+- **guacd 需要的系統套件清單也要核對過才安裝**：清單跟程式放在同一個下載位置，以前只核對程式。
+- **從 IPv6 位址操作時，稽核鏈可能被判成斷掉**：位址的寫法跟資料庫讀回來的不同時，驗證會不通過。
+- **Sunshine 遠端桌面的解碼時間有時停在 0**：PC 的畫面時間跳動之後，統計就不再更新。
+- **非管理員打不開虛擬化頁**：有權限的帳號以前進去只看到錯誤訊息與空白清單，因為頁面同時讀了只給管理員的連線設定。
+- **非管理員的選單有一個點了沒用的「防火牆 (OPNsense)」**：那一頁只給管理員，現在不再列出。
+- **NAT 與虛擬化頁讓非管理員按了才被拒絕**：這些異動只有管理員能做，現在其他帳號只看得到「檢視」。
+- **物件很多時，權限指派要等很久才打得開**：現在先打開，物件清單在背景載入。
+- **權限指派只列得出前 500 個物件**：子網路或裝置更多時，後面的選不到，已授權的也只顯示一段編號。
+- **手機上對話框的關閉鈕掉到標題下一行的左邊**：現在回到標題同一行的右邊。
+- **Sunshine 的配對資料改成加密保管**：1.0.32 存在 Gateway 的檔案裡，沒有加密，只靠檔案權限保護（安裝文件寫成有加密，是錯的）。
+  - 現在加密存在資料庫，用到時才交給 Gateway，用完就刪。
+  - 跟著備份與系統匯出走，換主機不必重新配對。
+  - 升級時自動搬過來，不必重新配對；舊檔搬完就刪除。
+
+## [1.0.32] - 2026-12-24
+
+### 新增
+- **Sunshine 遠端桌面（Beta）**（使用者：用瀏覽器連 Sunshine，用在 3D 繪圖、遊戲這類需要流暢畫面的工作；migration 0265）。在瀏覽器用 PC 做 3D 繪圖、玩遊戲或操作它的桌面，使用者的電腦不用裝程式。預設關閉，在「管理 → 系統設定」打開：
+  - **畫面與操作**：最高 120 fps、H.264 / HEVC / AV1；遊戲控制器最多 4 個、含震動；遊戲滑鼠；全螢幕時 Esc 會送進遊戲（瀏覽器支援時）；可以把文字送到 PC（Linux 主機不擅長直接收文字，英數字改用按鍵送出，仍可能偶爾多字或漏字）。
+  - **設定一台 PC**：編輯 IP，打開「啟用 Sunshine 遠端桌面」（跟其他主控台一樣的開關），按「Sunshine 設定」，用 PIN 配對（PIN 輸入在 PC 自己的管理頁），選可以開的項目與畫質上限。「檢查」會指出停在哪一步。
+  - **權限獨立**：只有名單裡的使用者與群組可以連，系統管理員也要列進去；能看到這個 IP、能用 RDP 或 VNC 都不代表可以連。
+  - **中斷與結束分開**：中斷後程式照項目的設定保留，時間到由 jt-ipam 結束，PC 上改過的螢幕（虛擬螢幕）會還原；結束不了會通知管理員。別人用原生 Moonlight 連著時顯示忙碌，不會搶走。
+  - **限制與紀錄**：同一台 PC 一次一個人，全站同時 1 到 4 人；閒置與單次時間到會先提醒再中斷；開始、結束、失敗與設定變更都有稽核，不記錄按鍵與畫面。連線紀錄在「連線管理」頁。
+  - **網路**：瀏覽器只連 jt-ipam 的 HTTPS，jt-ipam 主機連到 PC；不支援跳板主機與掃描代理中繼。
+  - **Sunshine Gateway**：安裝與升級時自動下載 moonlight-web-stream 3.1.0（GPL-3.0-or-later，未修改、獨立服務、只綁本機）並核對雜湊；裝不起來只提示。離線主機用 `--sunshine-tarball`，`doctor` 會列出它的狀態。
+  - **IP 變更評估**：改址會影響的項目會列出綁在這個位址上的 Sunshine 配對。
+  - **Linux PC 自動設定**（使用者：不可能每次都有人去按允許）：設定視窗提供一行指令，在 PC 上執行一次，KDE 就不再詢問要不要分享畫面；舊版 Sunshine 卡住時會自動重新啟動。可以檢查與還原。
+  - **說得出是哪裡不通**：PC 開著但 Sunshine 沒在執行，和連不到 PC 分成兩種訊息。
+- **主機名稱查得出為什麼不一致**（使用者：掃描代理回報舊名字，在 jt-ipam 找不到原因）：
+  - 「掃描代理」改叫 **DNS 反解（掃描代理）**：這個名稱是查 PTR 紀錄得到的，不是主機自己回報的。
+  - 名稱對不上時，IP 頁、調查與匯出直接寫出 **是哪一筆 PTR、在哪台 DNS、那個名稱的正解指到哪裡**；DNS 已經改好、只是還沒再掃到的也會說明。
+  - 用已同步的 DNS 紀錄判斷，分不出來就不下結論。DNS 細節只給有全域讀取權限的人；IP 上勾了忽略 PTR 就不提醒。
+- **NAT 規則多了「對外位址」欄**：OPNsense、pfSense、FortiGate、MikroTik、VyOS、OpenWrt 與 DrayTek 都有；埠寫成別名時，也用別名的內容判斷哪些公開名稱連得到。
+- **Cloudflare token 的建立說明改成一步一步**（使用者：不夠清楚）：照 Cloudflare 目前的畫面寫，Zone 與 Account 的權限分開列，並附上直接開啟那一頁的連結。
+
+### 修正
+- **OPNsense 的 NAT 規則少了對外位址，對外埠也可能記錯**：新版 API 的欄位名稱不同，對外位址沒有存下來；對外埠與內部埠不同時（例如 18006 轉到 8006），對外埠記成內部埠；1:1 NAT 沒有對到內部主機。同一個介面有兩個公網位址時，公開 DNS 的名稱因此會列到不相干的主機上。升級後下一輪防火牆同步會自動改正。
+- **nginx 1.25.1 以上每次檢查設定都警告 `listen ... http2` 已棄用**（客戶截圖）：無害，但看起來像設定壞了。安裝與升級現在會依主機上的 nginx 版本選寫法：認得 `http2 on;` 的用新寫法，舊版維持原樣；改寫前會備份，nginx 不接受就換回來。
+
+## [1.0.31] - 2026-12-24
+
+### 新增
+- **Cloudflare 整合（公開 DNS，Beta；唯讀）**（使用者：拉取外部 DNS；migration 0262）。在「管理 → 外部系統整合 → DNS」新增一台，類型選 Cloudflare，貼上 API token 就好（只需要「Zone / Zone / Read」與「Zone / DNS / Read」）。jt-ipam 只讀取，不修改 Cloudflare 的任何設定：
+  - **DNS 記錄頁** 列出公開紀錄（A、AAAA、CNAME、MX、NS、SRV、TXT、CAA）、備註，以及有沒有 **經過代理**（橘色雲朵）。公開紀錄不跟 IPAM 比一致性、不當成主機名稱，也不能跟內部 DNS 放在同一個比對群組。
+  - **對外開放服務** 每個開口標出哪些公開名稱連得到它：公開名稱 → 防火牆的公網位址 → NAT → 內部主機。防火牆有好幾個公網位址時依介面對應，分不出來就標「可能」；經過代理的名稱只算 Cloudflare 會轉送的連接埠。
+  - **FQDN 頁籤** 列出每個公開名稱的對外方式（直接、經過 Cloudflare 代理、指到外部服務）、來源站與外部 DNS 狀態；沒有設定對外網域也會自動查公開 DNS 上的名稱，經過代理的不再誤判成「不是我方」。
+  - **異常偵測：公開 DNS 設定**（新類別，可以通知）：公開名稱指到內部位址、來源站位址被沒有經過代理的名稱洩漏、CNAME 指到已經查不到的服務、收信的網域缺少 SPF 或 DMARC、SPF 放行所有人。
+  - **IP 變更評估** 列出改址後要到 Cloudflare 修改的紀錄與來源站，以及經過 NAT、改完要從外面驗證的公開名稱。
+  - **網域管理** 可以「從公開 DNS 帶入」還沒建檔的網域；IP 詳細資料與 AI 回答也會帶出網際網路上的名稱。
+- **Cloudflare Tunnel（Beta；唯讀）**（使用者：也要 CF Tunnel，並搭配拓樸圖；migration 0263）。cloudflared 從裡面主動連到 Cloudflare，防火牆上沒有對應的開口，只看 NAT 與規則看不到這些服務。同一個 token 多給「Account / Cloudflare Tunnel / Read」就會一起讀進來，不給也不影響公開 DNS：
+  - **「Cloudflare Tunnel」頁籤**（對外開放服務頁）：每條 Tunnel 的狀態、發布了哪些服務、各自送到哪台內部主機、連線中的 cloudflared 與版本、WARP 用的私有網路路由。cloudflared 跑在哪台由連線位址或名稱推出，推不出來可以由管理員指定（只存在 jt-ipam）。
+  - **對外開放服務與連入路徑** 把經過 Tunnel 發布的服務也算成對外開放：公開名稱 → Cloudflare → cloudflared 所在主機 → 內部服務。
+  - **拓樸圖** 可以勾選「Cloudflare Tunnel」圖層，看得到 Cloudflare、cloudflared 所在主機、它送到的內部主機與路由過去的子網路；預設不勾，沒有 Tunnel 的站台不會出現這個選項。
+  - **異常偵測**（公開 DNS 設定類別）：名稱指到已經不存在的 Tunnel、指到的 Tunnel 沒有對應的服務、Tunnel 沒有任何 cloudflared 連線、有 cloudflared 從不認得的公網位址連線（Tunnel 金鑰可能外流）、cloudflared 版本太舊。
+  - **通知**：新事件「Cloudflare Tunnel 中斷 / 恢復」，連續兩次讀到中斷才通知，cloudflared 所在主機在維護期間不通知。
+  - **IP 變更評估** 列出要到 Tunnel 修改的服務位址與路由；評估的主機就是 cloudflared 所在主機時，列出會跟著中斷的公開名稱。
+- **Cloudflare 的登入保護、加密憑證與 DNS 異動（Beta；唯讀）**（使用者：其他實用的整合；migration 0264）。三項都是選用的權限，少哪一項就只少那一項，畫面與「測試連線」會寫明要補什麼：
+  - **登入（Cloudflare Access）**（Account / Access: Apps and Policies / Read）：每個公開名稱與 Tunnel 服務標出外面的人要不要先登入，包括設定了卻擋不到的情況（政策略過所有人、允許任何人、名稱沒有經過代理）。讀不到就寫「讀不到」，不會說成「不用登入」。
+  - **「加密與憑證」頁籤**（Zone / Zone Settings / Read、Zone / SSL and Certificates / Read）：每個網域到來源站有沒有加密、最低 TLS 版本、憑證什麼時候到期、哪些名稱沒有憑證涵蓋。
+  - **「DNS 異動」頁籤**：每次同步跟上次比對，列出哪個公開名稱新增、移除或改指到別處，保留 90 天，可以搜尋、排序與匯出。新事件「公開 DNS 有異動」可以通知；申請憑證用的驗證紀錄與一直在變的動態 DNS 只記錄、不通知。
+  - **異常偵測**（公開 DNS 設定類別）新增九種：遠端管理服務經 Tunnel 發布卻不用登入、Access 略過登入、Access 允許所有人、有 Access 但名稱沒有經過代理、網域的加密模式是關閉、到來源站是明文、憑證 14 天內到期且沒有接替、名稱沒有憑證、防火牆讓所有來源直接連到來源站（可以繞過 Cloudflare）。
+  - **對外路徑、AI 分診與 AI 對話** 也會帶出登入狀態；AI 對話可以回答憑證到期日與最近的公開 DNS 異動。
+- **支援 OCS Inventory 3.x**（客戶：裝了 OCS 3.1.0 之後整合只得到「404 Not Found」；已在真的 3.1.0 上驗證）。OCS 3.x 是重寫的版本，沒有 `/ocsapi/v1`，所以整合多了 **OCS 版本** 欄位（migration 0260；既有的整合維持 2.x）：
+  - **3.x** 用 OCS 帳號讀後端 API（預設在連接埠 8081，不是網頁介面）；帳號只加入內建的「user」群組（唯讀）就夠。3.x 代理與回報到 legacy 端點的 2.x 代理都對得到 IP，欄位跟以前一樣（主機名稱、作業系統、序號、型號、CPU、記憶體、磁碟、資產標籤）。
+  - **「測試連線」與同步錯誤** 會講明哪裡不對：對方是 3.x 但整合設成 2.x（或反過來）、網址填成網頁介面而不是後端 API、帳號沒有讀取某項資料的權限、範本沒有網卡區段、帳號密碼走沒有加密的 http。
+  - **多套 OCS**：盤點資料現在記著是哪一套寫的，兩套 OCS 的電腦編號相同時，連結與清除不會再互相混到；刪除整合會清掉它寫入的盤點資料。
+  - 選填「網頁介面網址」後，裝置頁的「在 OCS 檢視」會開到 3.x 的資產頁。
+
+### 變更
+- **GeoIP 只查伺服器上的資料庫**（使用者要求）。以前填了 MaxMind 帳號、還沒下載資料庫的站台，每次查詢都會把 IP 送到 MaxMind 的 web service；這個查詢方式已經移除：
+  - MaxMind 帳號只用來下載資料庫，查詢的 IP 不會送出去。
+  - **升級後**：填了帳號但從來沒有下載過資料庫的站台，要由管理員到「管理 → 系統設定 → GeoIP（MaxMind）」按「立即更新」（或開啟自動更新），才查得到結果；工具頁會這樣提示。
+  - 只用付費 GeoIP2-ISP 資料庫的站台，現在會從該檔查出 ASN。
+- **LLM 供應商選錯時直接說要改什麼**：供應商設成 Ollama、對方卻是 LiteLLM 或 vLLM（或反過來）時，以前每個功能只得到「404」。
+  現在 AI 對話、判讀、模型清單、「檢查維度」與「思考檢查」都會說出對方是哪一種、要把「LLM 供應商」改成哪個選項。API 金鑰不會送給另一種 API 的探測。
+- **嵌入模型輸出太長時，會請它直接輸出 768 維**（OpenAI 相容端點）：Qwen3-Embedding 這類支援縮短的模型不必換掉就能用語意搜尋；
+  「檢查維度」會註明有要求縮短。本來就輸出 768 維的模型，送出的請求不變。
+- **拓樸圖：同一對路由器之間的多條 VPN 併成一條線，點開列出每一條**（客戶：分店到總部有主線和備援兩條）。以前只取先讀到的那條、其餘丟掉，主線斷了整條看起來就是離線。現在只要有一條在線，這條線就是使用中；兩條以上時線上顯示類型加「×2」；缺的端點位址由另一端補上；面板列出每一筆通道設定的遠端名稱與狀態，點下去開到該 VPN。AI 的拓樸工具也帶上通道數。
+
+### 修正
+- **DrayTek Vigor：在 jt-ipam 沒有裝置的路由器，VPN 一條都配不起來**（客戶：新加的分店與總部路由器全都沒配對）：通道兩端都要有路由器的裝置，整合原本只會找、不會建。現在同步時先用管理位址的 IP 記錄連到的裝置、或同名的裝置，都沒有就自動建一台路由器（廠牌 DrayTek、型號序號取自 `sys version`），並把管理位址的 IP 記錄連過去。既有裝置只補空著的欄位。
+- **LibreNMS 26.11 以後：FDB 的 VLAN 全部變成空值**（GitHub issue #65）：LibreNMS 把 FDB 的 `vlan_id`（內部 row id）換成 `vlan`（dot1q VLAN 號），jt-ipam 只讀 `vlan_id`，於是每組 MAC＋連接埠都多一筆沒有 VLAN 的記錄，原本有 VLAN 的則不再更新；VLAN 的 MAC 數、拓樸與需要 VLAN 的異常偵測看到的資料越來越少。現在直接讀新欄位（舊版 LibreNMS 照舊經 VLAN 表換算），同一組 MAC＋連接埠帶著 VLAN 回來時，留下的空 VLAN 記錄會一併清掉。
+- **站對站 VPN：兩端也用網段配對**（客戶，兩台 Vigor 2962）：撥入端從路由器讀不到對方位址（見下面亂掉的位址），只有一邊找得到另一邊。現在一條通道的本端與遠端網段，剛好等於另一條的遠端與本端網段，就配成同一條（「網段比對」，best-effort；migration 0259 存下網段）。只補公鑰或端點位址配不起來的，略過 0.0.0.0/0，有不只一條符合就不配。VPN 詳細頁顯示兩端網段，配對方式也改成文字說明。
+- **DrayTek Vigor：卡在金鑰交換的 SSH 改用 Diffie-Hellman group 1 優先重試**（使用者回報：有些 Vigor 韌體用新版 PuTTY 連會黑畫面，要把 group 1 移到清單最上面）。登入或「取得主機金鑰」逾時時，jt-ipam 會用 group 1 優先再試一次，並記住每台成功的順序；用預設順序就正常的路由器維持原樣，不會被降到較弱的 group 1。帳密錯誤與主機金鑰改變不重試。畫面等主機金鑰最多 75 秒。
+- **DrayTek Vigor：亂掉的對端位址被原樣存下來**（客戶，Vigor 2962）：CLI 把某個撥入設定檔的遠端閘道 198.51.100.221 印成 `198.51.100.2200000000000000000`，VPN 頁面就照著顯示。現在對端只收合法的 IP 或主機名稱，其他的留空（也不拿去配對）、不去猜，因為砍掉後面的 0 會得到錯的 .220。撥出的伺服器欄位也一樣檢查。
+- **站對站 VPN 配對：路由器的每個 WAN 位址都算數**（客戶問：站對站 VPN 兩端的 Vigor 都加進來，認得出是同一條嗎？）認得出來：一條通道的對端位址是另一台路由器的已知位址就會配對，DrayTek 撥入設定檔的對端從 1.0.30 起就是它接受的遠端閘道。現在 Vigor 的已知位址包含每個 WAN 的位址，不只第一個在線的，所以走 WAN2 的 VPN 也配得起來。
+- **OCS 頁：很長的錯誤訊息不換行、超出表格**（客戶截圖）：最後錯誤欄的長網址現在會換行，名稱、網址、錯誤三欄也保留好讀的寬度。
+- **OCS 同步紀錄把同一張網卡算成兩筆**：網卡的 IPv4 與 IPv6 是兩列，`matched_ips`（最近一次同步的耗用與日誌）因此多算。現在算的是對到的 IP 記錄數。
+- **「新出現的對外開放服務」從來沒有報過任何東西**：偵測讀錯欄位，基準一直是空的。現在會通知並在清單上列 24 小時；升級後第一次執行只重建基準，不會把既有的服務當成新增。
+- **DNS 伺服器上刪掉的 zone 一直留著**：以前只處理讀得到的 zone，刪掉的 zone 與它的紀錄永遠留在 jt-ipam，繼續影響主機名稱、異常偵測與比對群組。現在同步時會一起移除；伺服器突然回報「沒有任何 zone」時不刪，並在同步結果講明。
+- **比對群組勾選 CAA 之後，整台 DNS 拉取失敗**：資料庫的類型條件漏了 CAA（migration 0262）。
+- **編輯 BIND9 的 DNS 服務後，區域清單被清空**：現在表單會帶入原本的區域。
+- **戰情室的異常類別「DNS 比對」沒有名稱**：補上顯示文字。
+- **LLM 設定頁的模型清單錯誤只顯示前 80 個字**：後半段正好是該怎麼處理。現在完整顯示在欄位上方。
+- **重啟後端常常等 20 秒後被強制結束**：開著的主控台、AI 對話與代理的長輪詢不會自己結束。現在最多等 10 秒就收尾，稽核紀錄與連線能正常關閉。
+- **只載入部分模型時，OCS 盤點資料的外鍵找不到 OCS 的資料表**：模型登記表補上 OCS，並加守門測試。
+
+### 安全性
+- **OIDC 登入換權杖的請求內容正確編碼**：每個欄位都依規範編碼，外部傳入的值不會影響其他欄位。Client Secret 含 `&`、`+`、`%` 這類字元時也能正常登入。安全公告：[GHSA-p93j-35qm-2r5j](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-p93j-35qm-2r5j)。由 Ugur Celik（ucsurf）回報。
+- 前端 `axios` 升到 1.22（GHSA-6746-99mh-37fc 高：物件原型被汙染時，fetch 的取消清理會丟出沒有接住的例外）；建置工具 `postcss-selector-parser` 升到 7.1.8 以上（GHSA-67xj-gfww-g738 中，不在出貨的檔案裡）。
+
+## [1.0.30] - 2026-12-17
+
+### 新增
+- **拓樸版面可以儲存，個人與全站都有**（客戶需求：「拉好的版面可以存並設預設，才不用每次打開都要重新排」；migration 0258）：
+  - 拓樸頁新增 **版面** 選單，存下每個節點目前的位置，依檢視方式（只看子網路、存取層、交換器中心、自動）分開存。位置是一個節點一筆，換子網路篩選時，同一個節點仍在同一個位置。
+  - **預設**：每個人都可以把一個版面設為自己的預設；管理員另外可以存全站版面（大家看得到，只有管理員能改）並設全站預設。開頁面時先用自己的預設，沒有才用全站預設，都沒有就自動排版。
+  - **新節點**：版面存好之後才出現的節點，排在它連到的節點旁邊；已不存在的節點直接忽略。
+  - 同一個選單可以覆寫、刪除（以它為預設的一起清掉）、改回自動排版；每個變更都留稽核；系統匯出 / 匯入時跟著帳號一起搬。
+- **在網頁上更換本站 SSL 憑證，失敗自動換回**（直接模式，也就是 uvicorn 自己提供 HTTPS）。系統設定 › 本站 SSL 憑證顯示使用中的憑證；**更換憑證** 可以上傳 PEM 憑證加私鑰（有密碼的私鑰也可以）、PFX，或從「憑證管理」選一張，先檢查、不動到使用中的憑證：
+  - **擋下**：私鑰不成對、已過期或還沒生效、RSA 小於 2048、瀏覽器不接受的金鑰類型。
+  - **警告**：憑證不含這台的網址主機、憑證鏈接不到根憑證（缺的中繼憑證會盡量從系統信任庫補上）、自簽、30 天內到期。
+  - **套用**：由一個以 root 執行的小程式（`jt-ipam-tls-apply`，systemd 路徑單元觸發；後端本身不能寫憑證檔、也不能重啟自己）備份舊檔、換上新檔、重新啟動服務，再實際連線確認送出的是新憑證，任何一步失敗立刻換回。
+  - **確認**：之後管理員有 2 到 15 分鐘按 **確認保留**；沒有確認（例如瀏覽器不信任新憑證、頁面連不上）會自動換回，中途重開機也一樣，不會把自己鎖在外面。之後要退回可以按 **還原上一張憑證**，舊憑證保留 5 份。
+  - 代理會靠身分金鑰自動跟上新憑證；每一步都留稽核。
+  - **nginx 模式不更動**：卡片會說明憑證屬於 nginx 的設定，引導改用憑證派送（在主機上裝派送代理，設定檔選 nginx）。
+  - 安裝與升級會裝上 `jt-ipam-tls-apply.path` / `.service` 與 `/usr/local/libexec/jt-ipam-tls-apply`，`doctor` 會檢查。
+
+### 修正
+- **DrayTek Vigor：32 號以後的 LAN-to-LAN 設定檔從沒讀到，撥入型設定檔的類型也不對**（客戶，Vigor 2952 與 2962）：
+  - **全部設定檔**：路由器最多有 200 個設定檔，不是 32 個。現在先讀設定檔總表（`vpn list`），只對用到的設定檔讀細節（一個指令取代 32 個）；讀不到總表時照舊逐一讀 1～32。
+  - **撥入型設定檔**：它們的撥出欄位只是沒用到的預設值（撥入設定檔會因此顯示「PPTP」或「IPsec」）。類型與對端改取自撥入設定（`vpn list <n> in`：允許的撥入類型，以及有指定時的允許來源位址）；允許多種類型時類型維持「其他」，並把允許的類型寫進說明。撥入設定裡的使用者名稱、密碼與預先共用金鑰在解析時就丟掉，跟撥出設定一樣。
+  - **指令變少，頁面也講清楚**（客戶：轉送到 NAS 的 Vigor 記錄裡每個 SSH 指令都看得到）：每次同步約 10 個指令，加上每個使用中的設定檔 3 個，不再逐一讀 32 個設定檔。DrayTek 頁與文件寫明每次同步都會用 SSH 登入、每個指令都會出現在路由器的系統記錄，以及怎麼過濾。
+  - **即時狀態**：4.4.x 韌體的總表會回報每個設定檔是否連著，所以通道只有在連線中才算「使用中」；3.9.x 仍然只表示設定檔是否啟用。
+- **拓樸：VPN 遠端站點名稱是「1」「2」「3」，還標「同名 1/2」**（客戶，兩台 Vigor）：沒有對端位址的遠端站點（撥入型的 LAN-to-LAN 設定檔）用通道名稱的最後一段命名，DrayTek 那段就是設定檔編號，兩台的設定檔 1 就撞名了。VPN 通道新增「遠端名稱」（migration 0257，DrayTek 填入設定檔名稱），站點名稱依序用遠端名稱、對端位址、完整通道名稱（含路由器名稱）。站對站 VPN 清單與詳細頁也顯示遠端名稱（在通道名稱下方）。
+- **DrayTek Vigor：Port Redirection 的埠號是錯的，兩台路由器的規則也分不出來**（客戶，Vigor 2952 與 2962）：
+  - **埠號錯誤**：實機的 `srv nat showall` 把 Port Redirection 的埠號印成位元組顛倒的數字（25 印成 6400、443 印成 47873、8080 印成 36895），很多規則的協定也印成 `---`，所以 NAT 頁與「對外開放服務」顯示錯的埠號和 any。Port Redirection 改從 `srv nat portmap table` 取得（埠號、協定、Service Name），WAN 位址與啟用狀態仍取 `srv nat showall`；Open Ports 與 DMZ 不變（它們的埠號是對的）。讀不到這張表時，Port Redirection 規則保留位址但不帶埠號，NAT 資料集標「部分完成」並附原始輸出，不再顯示錯的數字。
+  - **說明帶入 Service Name**：規則的說明改成 Service Name 加上路由器編號，例如 `smtp 142 10.0.0.17 (DrayTek R01)`。
+  - 多送一個查詢指令：`srv nat portmap table`（唯讀）。
+- **DrayTek Vigor：同步失敗 `duplicate key value violates unique constraint "nat_origin_external_unique"`**（客戶，第三台 Vigor）：一組 Open Ports 可以有好幾個埠，`srv nat showall` 每個埠印一行、用同一個編號（`O01 UDP 53`、`O01 TCP 25`…）。以前每行都存成 `O01`，第二行就撞唯一鍵，整次同步失敗。現在同組第一行沿用原編號，其他行是 `O01#2`、`O01#3`（既有資料不重建）。埠號全是 0 的是空的設定格，沒有開放任何東西，直接略過，不再撞埠號範圍檢查。
+- **對外開放服務：防火牆欄只寫「draytek」，看不出是哪一台**（客戶有一台 Vigor 2952 和一台 2962）：這個清單自己有一份 NAT 來源對照，DrayTek 沒列進去，實例名稱從來沒查到。現在 NAT 頁與對外開放服務共用同一份 NAT 來源對照（`app/services/nat_sources.py`），會寫 NAT 規則的整合沒登記時守門測試會失敗。
+- **DrayTek Vigor：實機上的連接埠、LAN 網段顯示「格式未知」**（客戶的 Vigor 2952 / 2962）：`port status` 是每埠一行的格式，而且有兩種（4.4.x 是 `% port 2-SFP : link DOWN, speed= ---- bps, duplex= ----`，3.9.x 是 `% port 1 : link UP , speed= 1000 Mbps, duplex= FULL, FlowControl= ON` 與 `% WAN1 : …`），手冊沒有範例；`show lan` 的表頭是大寫（`Status IP Mask DHCP Start IP Pool Gateway`），手冊範例是小寫。兩者都能解析了，LAN 網段與 DHCP 發放範圍會重新進來。資料集「格式未知」或不完整時，現在會留下路由器的原始輸出（最多 8,000 字），在 DrayTek 頁點那個標籤就能看到並複製。頁面也寫明已驗證的機種，以及 Linux 系統的機種（Vigor 2960、3900）目前不支援。
+- **DrayTek Vigor：金鑰交換一直做不完**（客戶回報，Vigor 2133 / 2952 / 2962 的 DraySSH_2.0）：路由器的 SSH 伺服器收到太長的演算法清單就不回應。jt-ipam 送出約 2.6 KB（光金鑰交換就 34 個：函式庫預設加上舊設備相容的附加項），客戶的 OpenSSH 卻能立刻拿到路由器的清單。DrayTek 改用精簡的明列清單（約 0.4 KB），涵蓋 DraySSH 提供的演算法（diffie-hellman-group1/14-sha1、ssh-rsa / ssh-dss、CTR / CBC、hmac-sha1），另留少數新式演算法給較新的韌體；「取得主機金鑰」與採集都用這份。以「第一個封包太長就不再轉送」的代理擋在行為同 DrayOS 的伺服器前測試。
+- **DrayTek Vigor「取得主機金鑰」只顯示「連線失敗，請稍後再試」**（客戶在 1.0.29 回報，Vigor 2952 / 2962）：瀏覽器等 15 秒就放棄，跟伺服器給路由器做金鑰交換的時間一樣長，伺服器的說明（連不到、金鑰交換逾時）根本送不到畫面。現在給路由器 30 秒、畫面等 60 秒。沒有說明的錯誤也會講清楚：逾時就說逾時，伺服器錯誤帶出 HTTP 狀態碼，不再一律說「連線失敗」。
+
+## [1.0.29] - 2026-12-14
+
+### 新增
+- **原碼掃描範圍**，供第三方原碼檢測（SAST）設定：`SECURITY.md`（含繁中、日文版）列出不算產品原碼的路徑（測試碼、測試靶與安裝關卡、內附的 guacamole-common-js、說明網站、開發與發版工具、鎖定檔），以及一律要掃的範圍（後端、資料庫遷移、前端、代理、部署、安裝 / 升級腳本、CI 工作流程）。同一份清單也設定在 SonarQube（`sonar-project.properties`，測試碼標為 tests）、Semgrep（`.semgrepignore`）、Snyk Code（`.snyk`）、Bandit（`[tool.bandit]`，改為只排除測試：遷移會在客戶的資料庫上執行）與 GitHub linguist（`.gitattributes`）；`backend/tests/test_scan_exclusions.py` 會在各處不一致、排除的路徑已不存在，或產品原碼被排除時失敗。
+
+### 變更
+- **拿掉 Beta 標示**：VMware ESXi / vCenter、Microsoft Hyper-V / SCVMM、Windows DHCP Server、ISOinsight。設定頁的 Beta 標記與「尚未在實機驗證」提示、README 與說明網站上的 Beta 字樣都已移除。
+
+### 安全性
+- **SMTP「不加密」從不升級成 TLS**（內部原始碼掃描：Insecure Transport: Mail Transmission）。選項改成「不強制加密」：伺服器有提供 STARTTLS 時照樣加密，用同一套憑證設定驗證（這個模式也會顯示「驗證伺服器憑證」與 CA 欄位）；沒有提供時只寄信不登入，有填帳號密碼就拒絕寄出並回代碼 `smtp_plaintext_auth_refused`，帳密不會以明文送出。用 STARTTLS 或 SSL/TLS 的站台不受影響。**升級注意**：原本選「不加密」、轉信主機有 STARTTLS 但用自簽憑證的站台，會改成回 `smtp_cert_verify_failed`，請貼上它的憑證或關閉驗證；轉信主機沒有 STARTTLS 卻有填帳號的站台會被新的檢查擋下，請清空帳號或改用 STARTTLS。
+- **Docker 映像不再安裝任何系統套件**（內部原始碼掃描：Dockerfile Misconfiguration: Dependency Confusion）：後端階段拿掉 `apt-get install`（Python 依賴都有預編 wheel，改用 `pip install --only-binary=:all:`；entrypoint 改用 asyncpg 等 PostgreSQL，不再用 `pg_isready`）；web 階段改用 Debian 版 `nginx:stable`，它本來就有第一次啟動產生自簽憑證用的 openssl，不再用 `nginx:alpine` 加 `apk add openssl`。
+
+### 修正
+- **DrayTek Vigor：「取得主機金鑰」每台都失敗**（客戶回報：Vigor 2135、2952、2962，最新韌體）：DrayOS 提供的主機金鑰是 DSA（`ssh-dss`），金鑰交換是 `diffie-hellman-group1/14-sha1`。取得主機金鑰時把相容演算法只放在連線選項裡，而 `asyncssh.get_server_host_key` 會用自己的預設值蓋掉選項裡的金鑰交換與主機金鑰演算法，舊演算法從來沒送出去（「Unable to find compatible server host key」）；相容清單也少了 `ssh-dss`。兩者都修正，SSH 主控台比對主機金鑰時同樣的覆蓋（金鑰交換那一半）也一併修正。以行為同 DrayOS 的 SSH 伺服器測試（只有 DSA 主機金鑰、group1 / group14-sha1、CBC）：取得主機金鑰成功，釘選後登入並執行指令成功。連接埠請填路由器的 SSH 埠（預設 22），不是網頁管理埠。
+- **編輯帳號的密碼欄寫「密碼 (≥ 12 字元) (選填)」**（客戶回報）：改為「新密碼（要變更才填，至少 12 字元）」，填了未滿 12 字元會在儲存前擋下，跟新增帳號一致。
+- **NAT 頁依「來源 IP」「目的 IP」「裝置」排序時順序是亂的**（GitHub issue #64）：這幾欄以 IP / 裝置的 id 當欄位鍵，排序比的是 id（UUID），不是畫面上的 IP 或裝置名稱。現在欄位可以指定排序依據，NAT 這三欄改依 IP 位址（數值）與裝置名稱排序。同樣問題一併修正另外 19 個「存 id、顯示名稱」的欄位：進階設定的租戶 / 聯絡人群組、電路業者、類型與裝置，實體設施的地點、配線面板、機櫃與電源迴路，虛擬化的叢集，防火牆，IP 申請的子網路，以及 Zabbix、Checkmk、DrayTek、DNS 記錄的「已連結 / 有 IP」欄。另加守門測試：新增以 id 為鍵、顯示別的內容卻沒指定排序依據的欄位時會失敗。
+- **對外 HTTPS 連線改為信任作業系統的憑證庫**（客戶回報：nginx 後面的 LiteLLM 用內部 CA 的憑證，jt-doc-tools 用同一個網址抓得到模型，jt-ipam 卻是 CERTIFICATE_VERIFY_FAILED）。原本驗證憑證只用 Python 套件內建的 CA 清單，用 `update-ca-certificates` / `update-ca-trust` 裝進系統的內部 CA 一律不認。現在用系統憑證庫加上原本的內建清單（原本驗得過的照樣驗得過），LLM 伺服器與所有勾選「驗證 TLS」的整合都適用；系統新加的 CA 5 分鐘內生效，不用重啟。新增疑難排解條目。
+
+## [1.0.28] - 2026-12-07
+
+### 新增
+- **交換器每個連接埠的 VLAN 設定**（migration 0256）。裝置連接埠多了 VLAN 模式（access / trunk）、PVID 與 untagged / tagged VLAN，唯讀：
+  - **資料來源**：SNMP 收集（掃描代理 1.24.0，跟「介面」一起讀：Q-BRIDGE-MIB，或傳統 Cisco IOS 的 VLAN 成員與 VTP trunk 表）、MikroTik（bridge 埠的 PVID 與 bridge VLAN 表）、LibreNMS（只有 PVID，不會蓋過完整成員）。代理會自己更新到 1.24.0。
+  - **裝置詳細資料 › 連接埠 / 佈線**：新增 VLAN 欄（連續的 VLAN 縮成範圍，滑過看完整清單與來源），匯出也有。
+  - **VLAN 頁**：「設定的埠」數量，放在 MAC 表的數量旁邊（後者改稱「觀察到的埠」）；成員對話框列出設定上有這個 VLAN 的交換器埠（untagged、tagged 或 PVID）。
+  - **IP 詳細資料**：交換器位置顯示主機所接埠的 VLAN 設定；那個埠沒有子網路登記的 VLAN 時提醒。
+  - **IP 變更評估**：把位址改到另一個 VLAN 的子網路時，提醒主機接的交換器埠也要一起改。
+
+### 修正
+- **Redis 起不來：Failed to configure LOCALE for invalid locale name**（同一位客戶，Ubuntu 26.04）：主機的預設語系指向沒有產生的語系（只產生 `zh_TW.UTF-8`、`LANG` 卻是 `en_US.UTF-8`），Redis 8 啟動時套用系統語系失敗就結束，從 SSH 手動啟動反而正常。安裝與升級現在給 Redis / Valkey 服務一份 systemd drop-in，固定用 C 語系（jt-ipam 用不到 Redis 的語系排序）；升級時只有新放上去、而且 Redis 沒在跑才重啟。Redis 起不來時，安裝畫面印出佔用埠的程式、Redis 自己的日誌（Debian / Ubuntu 寫在 `/var/log/redis/redis-server.log`，journal 裡看不到）與一次前景啟動的結果。疑難排解頁新增一則。
+- **安裝在「Configuring Redis」停住：redis-server.service failed**（客戶回報，Ubuntu 26.04，PostgreSQL 修好之後的下一步）：安裝把 Redis 設成 `bind 127.0.0.1 ::1`，主機沒有 IPv6 時綁不上 `::1`，Redis 就拒絕啟動。改成 `bind 127.0.0.1 -::1`（沒有 IPv6 就略過；Redis 6.0.9 起與 Valkey 都支援，實測 EL9 的 6.2 與 Ubuntu 26.04 的 8.0）；Redis 起不來時直接印出它的日誌。開機參數完全停用 IPv6 的主機，nginx 站台設定也拿掉 `listen [::]`，不然下一步換 nginx 起不來。疑難排解頁新增一則。
+- **安裝在「Configuring PostgreSQL」停住：`.s.PGSQL.5432` No such file or directory**（客戶回報，Ubuntu 26.04，之前也有客戶遇過）：Debian / Ubuntu 的 `postgresql` 服務只是空殼，啟動成功不代表有叢集在跑；套件安裝時沒建立叢集、叢集停著，或 5432 被別的版本佔著時，下一步 psql 就找不到 socket。安裝現在會確認叢集真的在 5432 接受連線：沒有叢集就用 C.UTF-8 建立、停著就啟動並等它就緒（最多 60 秒），被分到別的埠時直接指出是哪個叢集佔著 5432，仍不行就印出叢集清單與日誌。`doctor` 對連不到資料庫的建議也改成看叢集本身（`pg_lsclusters`、`postgresql@*`），不再是會顯示正常的 `systemctl status postgresql`。疑難排解頁新增一則。
+- **可用性長條的格子在縮放時「合併」**（客戶回報，1920×1080 在 100% 與以下的縮放）：每格原本用 flex 等分加 1px 間隔，寬度不是整數、縮放後 1px 又不到一個實體像素，部分間隔被四捨五入成 0，兩格就黏在一起。改成依容器寬度與像素比，在實體像素上分配每格寬度與間隔（每個間隔至少 1 個實體像素），用 SVG 畫。儀表板「可用性追蹤」與 IP / 裝置詳細頁的「可用性」都適用；縮放改變時自動重算。
+
+### 安全性
+- 前端 `vue-i18n` 升到 11.4.25（GHSA-9qc3-h48f-7h96 高：sanitizeTranslatedHtml 可被繞過；GHSA-786j-gfwp-vhm5 中：escapeParameter 漏掉元素）。jt-ipam 沒有開啟這兩個選項（少數帶 HTML 的翻譯是寫死的說明文字，不含使用者輸入），但這個套件在提供給瀏覽器的網頁裡，一律升版。
+
+## [1.0.27] - 2026-12-03
+
+### 新增
+- **DrayTek Vigor 整合**（Beta，唯讀），在 管理 > 外部系統整合 > DrayTek Vigor。**依原廠 CLI 手冊與 VigorACS REST 文件實作，尚未實機驗證，不代表任何型號已通過認證。**
+  - **SSH 讀路由器**：只送常數清單裡的查詢指令（`sys version`、`port status`、`vlan status`、`show lan`、`ip arp status`、`srv dhcp status`、`srv nat showall`、`wan status`、`vpn list 1～32 com / out / net`）。讀型號韌體、連接埠、VLAN（只有成員埠）、LAN 網段與 DHCP 發放範圍、租約、ARP、NAT（Port Redirection / Open Ports / DMZ，進共用的 NAT 頁）與 WAN。
+  - **站對站 VPN**：LAN-to-LAN 設定檔建成 VPN 通道，跟 OPNsense 一樣列在 VPN 通道頁、畫在 IP 拓樸圖，兩端都在 jt-ipam 時自動配對。狀態代表設定檔是否啟用，不是即時連線狀態。設定檔裡的密碼與預先共用金鑰不會儲存。
+  - **SSH 防護**：帳號不一定唯讀，新增、換帳號 / 密碼 / 位址、重新啟用時，管理員要確認警語（記錄誰、何時、哪一版）。主機金鑰取得後由管理員核對指紋才釘選，之後金鑰改變就停止採集；帳密錯誤後排程不再自動重試。
+  - **逐資料集狀態**：每個資料集回報成功、部分、未提供、權限不足、格式未知、不完整或錯誤。版型認不出來的輸出不寫入，讀取失敗的資料集保留上一次成功的資料。
+  - **VigorACS 3**：用 REST API（HTTPS Basic Auth）讀裝置清冊與離線清單；逐台讀型號 / 韌體 / WAN 位址是選用的，預設關閉（要系統管理員帳號）。「不在離線清單」照實顯示，不會當成在線。裝置先以序號、再以唯一名稱對應到 jt-ipam 的裝置。
+- **FortiGate SD-WAN**（Beta，唯讀；依 Fortinet 文件實作、尚未實機驗證）。預設開啟（`sync_sdwan`），升級後既有的 FortiGate 自動開始讀；沒開 SD-WAN 的裝置就是零筆。
+  - **讀取內容**：成員（介面、區域、閘道、優先序 / 成本）、效能 SLA 的設定與各成員的狀態（延遲、抖動、遺失率、是否符合 SLA，ADVPN 捷徑各自一列）、SD-WAN 規則。以 VDOM 為單位、只發 GET；FortiOS 6.2 自動改讀 `virtual-wan-link`。
+  - **在哪裡看**：FortiGate 防火牆檢視頁新增 SD-WAN 頁籤；FortiGate 設定多了「SD-WAN（Beta）」選項。測試連線改為檢查 12 支端點。
+  - **IP 變更評估**：列出以這個位址為 SD-WAN 成員下一跳閘道（嚴重）、來源位址，以及效能 SLA 探測目標（高）的設定。
+  - **讀取失敗**：設定讀不到就保留上一次的資料；只有狀態讀不到時設定照樣更新、保留上一次的 SLA 狀態。
+
+### 安全性
+- Python 套件下限：`authlib` 1.9.1、`dnspython` 2.9.2、`pyasn1` 0.6.5（ldap3 帶進來的）、`joserfc` 1.7.6（authlib 帶進來的）、`opentelemetry-api` 1.45.2（mcp 帶進來的），開發用的 `filelock` 4.2.1、`msgpack` 1.2.3。都是 2026-12-02 pip-audit 新出現的公告；寫下限讓既有站台升級時換掉。
+
+## [1.0.26] - 2026-12-02
+
+### 新增
+- **可以安裝在 RHEL / Rocky Linux / AlmaLinux 9、10**（x86_64）。`jt-ipam.sh install` 與 `upgrade` 的指令與 Debian / Ubuntu 相同：
+  - **套件**：用 dnf，並開啟 EPEL 取得 guacd 的兩個函式庫（`libvncserver`、`libssh2`），不需要 CRB。PostgreSQL 16 用發行版自己的（EL9 是 `postgresql:16` 模組串流）與它的 `pgvector`，Redis 改用 Valkey 8（RHEL 10 已經沒有 Redis），Python 3.12 與 Node.js 22 也用發行版的（NodeSource 的 RPM 套件庫只當備援）。
+  - **PostgreSQL**：會建立資料庫叢集，並把 `pg_hba.conf` 裡 127.0.0.1 / ::1 的兩行 `ident` 改成 `scram-sha-256`，後端用密碼登入才連得上（原檔留一份 `pg_hba.conf.pre-jt-ipam`）。
+  - **SELinux 維持 enforcing**：安裝腳本打開 `httpd_can_network_connect`、把建置好的網頁標成 `httpd_sys_content_t`（每次建置前端後重標），並把 8088 埠加進 `http_port_t`。少了布林值或標籤時 `doctor` 會說，並給修正指令。
+  - **firewalld**：有在跑時開放 HTTPS 與 HTTP（direct TLS 模式開後端的埠）。
+  - **nginx**：建立 `sites-available` / `sites-enabled` 目錄並由 `conf.d` 引入，站台設定檔在各系統的路徑都一樣，升級時的 nginx 修補照常適用。
+  - **guacd** 有 `el9`、`el10` 兩份預編檔（同一個主版號的 RHEL、Rocky Linux、AlmaLinux 共用），實際連 RDP、VNC、SSH 驗證過。EL10 那份在 x86-64-v2 的 CPU 上也能跑（AlmaLinux 的 v2 版）。
+  - RHEL 系無法使用的：選用的 FreeRDP 主控台引擎（需要 ffmpeg，這些系統沒有提供）；RDP 用預設引擎 guacd。
+  - 提示裡的套件名稱（版本資訊頁的選用工具、PDF 缺字型）在這些系統上顯示 dnf 的套件名稱。
+- **RHEL / Rocky Linux / AlmaLinux 的內網（離線）安裝**（Docker Compose 路徑）。`offline-export.sh --rhel 9`（或 `--rhel 10`）會另外打包 Docker CE 套件（已用 Docker 的金鑰驗過簽章）與 `INSTALL.txt`，給連不到 download.docker.com 的主機用。沒有 Docker 時腳本改用 Podman，憑證資料夾掛載時加上 SELinux 標籤（`:z`），base 映像改寫完整名稱，Podman 才不會問要用哪個 registry。
+
+### 變更
+- guacd 在所有作業系統都換成 build 5（原始碼與修補不變，這次多編了 RHEL 系）：升級時會重裝一次。
+
+### 安全性
+- 前端建置工具：`cross-spawn` 升到 7.1（GHSA-ghv9-86vm-4v8m，只影響 Windows 上執行批次檔）、`glob` 升到 14.0.6 以上（GHSA-qxr8-q827-836c）、`minimatch` 升到 11.0.8 以上（GHSA-cf2h-pxjq-68xw、GHSA-c859-jr93-m5j4、GHSA-hqmv-qgp3-jx75）、`ws` 升到 8.23（GHSA-37g9-w4hg-h9qr，測試工具用的），用 pnpm overrides。兩者都不在提供給瀏覽器的網頁裡。
+
+### 修正
+- **RHEL 系主機上的掃描代理裝得到全部探測工具**：那邊的 `nmblookup` 在 `samba-client`（安裝程式原本要的 `samba-common-tools` 沒有它），mDNS 也跟 Debian 一樣裝 `avahi-tools`（`JT_IPAM_NO_MDNS=1` 可略過）。
+
+## [1.0.25] - 2026-11-30
+
+### 新增
+- **憑證推送到 NetScaler ADC / WAF**（Beta）。NetScaler WAF 是 ADC 上的功能，一個目標兩個都涵蓋；走 NITRO API（13.1、14.1），帳密是 NITRO 帳號與密碼：
+  - 替換一張 certkey 的內容，綁定它的虛擬伺服器不用重綁；輸入新的名稱會建立一張。「讀取設備上的憑證」列出 certkey 的 CN、簽發者、到期日，以及有沒有綁在虛擬伺服器上。
+  - 中繼憑證會上傳並連結（NetScaler 更新憑證時會解掉原本的 CA 連結，所以每次都重連）；有 HA 對端時先把憑證檔同步過去。
+  - 推完會儲存設定；設備上本來就有別人未儲存的變更時不存（會一起寫進開機設定），改成警示請管理員自己存。
+  - 連到綁定這張 certkey 的虛擬伺服器確認（VIP 在 NAT 後面時可以填確認位址），對方不是出示新憑證就換回原本的。中繼憑證不是這張憑證的簽發者時，NetScaler 會拒絕連結，也會換回。
+  - 已在 NetScaler CPX 13.1 與 14.1 實測（`scripts/netscaler-test-target`）。
+- **清單的「欄位」選單列出自訂欄位**（GitHub issue #62）：子網路、IP、裝置清單（以及子網路頁的 IP 表）的「欄位」選單會列出已定義的自訂欄位，勾了就顯示在表格裡，跟內建欄位一樣能拖拉排序、還原預設（預設不顯示）。值以文字呈現（是 / 否顯示 ✓ / ✗、複選以逗號連接）。子網路與裝置清單可以依自訂欄位排序；IP 清單是後端排序，不提供。
+- **Sophos Firewall 整合**（Beta，唯讀）。透過 XML API 讀 Sophos Firewall（SFOS v20 以後，舊稱 XG），設定在「管理 > 外部系統整合 > Sophos Firewall」：
+  - 讀取防火牆規則（依比對順序）、主機物件（IP Host、IP Host Group、FQDN Host）、有轉換目的地的 NAT 規則、動態 ARP 表與站對站 IPsec 連線。只送 `<Get>`。
+  - ARP：鄰居表只有 REACHABLE 算上線證據（`arp:sophos`，升級後自動採信）；STALE 只補 MAC，靜態項目不採用。
+  - NAT 規則寫的是主機物件名稱，同步時先換成位址，再連到對外與內部的 IP 記錄。只做來源轉換的 NAT（SNAT、MASQ）不算對外開放。
+  - 規則會進 IP 頁的防火牆反查、規則異動偵測與 IP 變更評估；通道畫在 IP 拓樸圖上。
+  - 「測試」先登入，再逐項回報能不能讀與筆數。兩個最常見的設定錯誤會直接講怎麼處理：API 沒開（532）、jt-ipam 的位址不在防火牆的允許清單（534）。
+  - XML API 沒有金鑰，管理員密碼每次請求都會帶（經 XML 跳脫）；jt-ipam 加密保存，系統匯出也會帶上。
+  - 依官方 API 文件與 Sophos 官方 SDK 實作，用模擬伺服器測試；尚未在實機驗證。不讀 DHCP（XML API 讀不到租約），憑證推送到 Sophos 尚未支援。
+- **VyOS 與 OpenWrt 整合**（Beta，唯讀），設定在「管理 > 外部系統整合」。兩者都是路由器兼防火牆兼 DHCP 伺服器，所以除了防火牆資料，也會寫進共用的 DHCP 表：
+  - **VyOS**：透過 HTTPS REST API（1.3 到 rolling），讀每一個規則集的防火牆規則與群組、目的地 NAT、DHCP 範圍、固定配置與目前的租約、ARP 表、站對站 IPsec 與連線狀態。VyOS 的 API 金鑰沒有權限等級，jt-ipam 只會呼叫 `/retrieve`、`/show`、`/info`（呼叫其他端點測試就會失敗）。
+  - **OpenWrt**：透過 LuCI 的 ubus JSON-RPC，讀防火牆規則與 ipset、埠轉發、DHCP 範圍（依介面網段換算）、固定配置與租約、鄰居表。建議用唯讀帳號而不是 root：`deploy/openwrt/jt-ipam.json` 是要裝的 rpcd ACL，帳號少了哪一項權限，「測試」會直接列出來。
+  - ARP 只有 REACHABLE 的鄰居算上線證據（`arp:vyos`、`arp:openwrt`，升級後自動採信）；其他狀態只補 MAC。
+  - 埠轉發進「對外開放服務」，規則進 IP 頁的防火牆反查、規則異動偵測與 IP 變更評估，未授權 DHCP 偵測也認得這兩種伺服器。
+  - 已在真的 VyOS 2026.11 rolling 與 OpenWrt 25.12.6（含唯讀帳號）驗證；`scripts/router-test-targets/run.sh` 可以用容器重建兩台測試靶。
+- **IP 頁與裝置頁顯示這台主機的憑證派送**。IP 頁新增「憑證派送」一區、裝置頁新增同名卡片：
+  - **裝在這台主機上的派送代理**：對應到這台裝置的代理，或最後從這個位址回報的代理。顯示版本、驗證 jt-ipam 的方式、最後回報時間，以及每張部署的憑證是否最新、剩幾天。代理已對應到別台裝置、只是經 NAT 從這個位址回報的，不會掛到這個位址上。
+  - **推憑證到這台的推送目標**：API 位址或確認位址就是這個 IP（或它的主機名稱）的推送目標，附上次推送結果。
+  - 代理最後回報的時間也列在「各來源最後出現」（不列入上線判定），點時間會帶到裝置頁的卡片。
+  - 代理資訊比照「憑證派送現況」頁（管理員與萬用讀取的唯讀檢視者）；推送目標比照它的清單，只有管理員看得到。
+  - IP 變更評估會列出從這個位址回報的派送代理（代理會自己跟上新位址；限制代理來源位址的防火牆規則要一起改）。
+
+### 修正
+- 手機上有維護正在進行時，頂端列的「維護中 N」會把帳號按鈕擠出畫面。640px 以下改成跟其他頂列按鈕一樣只顯示圖示與件數，頂端列的留白也收小。
+- SNMP 收集裡設備標成 reachable 的 ARP 來源，中文標籤由「ARP 表（SNMP，reachable）」改成「ARP 表（SNMP，可達）」（日文「到達可能」），不再直接顯示英文原文。
+- **被授予「單位」物件層級授權的帳號打不開單位頁**（GitHub issue #61）：API 本來就照物件授權過濾，但選單與頁面只讓管理員進。`GET /auth/me` 多回 `visible_types`（看得到的物件類型：全域或至少一筆物件層級授權），選單與頁面照它決定。這種帳號只看得到被授權的單位，有寫入授權就能修改，「新增」按鈕照建立權限反灰。
+
+## [1.0.24] - 2026-11-25
+
+### 安全
+- **升級時後端的 Python 相依套件也一起更新。** 以前升級只補裝缺的套件，已經裝著的一直停在當初那一版，包括已公開弱點的版本（跑得久的站台上 Authlib、dnspython、pyasn1 等），而全新安裝與 CI 的稽核拿到的永遠是最新版，看不出來。現在升級會把相依套件都升到相容的最新版，與全新安裝是同一組版本。
+- **Email 通知會驗證 SMTP 伺服器憑證**（內部原始碼掃描發現）。以前用 STARTTLS 或 SMTPS 時從來不檢查寄信伺服器的憑證（Python 寄信程式庫預設不驗），中間人拿任何憑證都能接住連線、看到 SMTP 帳號密碼。現在會用系統信任清單驗證憑證與主機名稱。
+  - **轉信主機用自簽憑證或企業內部 CA**：到「管理 → 通知發送設定 → Email (SMTP) → CA 憑證」貼上那張憑證。設定後只信任這裡的憑證，主機名稱照樣比對，連線仍防得住中間人。真的拿不到憑證，才關閉「驗證伺服器憑證」（仍然加密，但不再防攔截；畫面上會寫明）。
+  - 驗證失敗會明講「SMTP 伺服器憑證驗證失敗」並提示上面兩種做法，不再只是一行 SMTP 錯誤。只是名稱對不上時（最常見：SMTP Host 填 IP，憑證卻是發給主機名稱），訊息會直接列出憑證上的名稱，讓你知道要改填什麼；設定頁的 SMTP Host 填 IP 時也會提醒。
+  - 用 `SMTP_*` 環境變數設定的站台：`SMTP_VERIFY_TLS=false` 可關閉驗證。
+- **Docker 映像的後端改用非特權帳號執行**（同一次掃描）。後端與同步排程容器以前是 root，現在是 `jtipam`（uid 10001），只擁有 `/var/lib/jt-ipam`，程式碼對它唯讀。systemd 安裝本來就用專用帳號，不受影響。
+
+> **升級注意：** 如果 Email 通知走的轉信主機用自簽憑證，升級後在「通知發送設定」貼上它的憑證（或關閉驗證）之前，寄信會失敗。SMTP Host 填的是 IP、而憑證是發給主機名稱時也一樣，請改填主機名稱。可以用同一頁的「寄出測試」確認。
+
+### 新增
+- **佈線自動推斷：證據明確的線系統自己接**（佈線、追線）。每輪同步後，判斷得出兩端各是哪個埠的，就自動接線：
+  - **LLDP / CDP 鄰居**（LibreNMS、掃描代理的 SNMP 收集、MikroTik）：對方宣告自己接在哪個埠，兩端的埠都對得到 jt-ipam 的連接埠。
+  - **交換器埠只看到一個 MAC**，這個 MAC 只屬於一台裝置、也沒有出現在這台交換器的其他埠。裝置只有 IP 記錄（MAC＋所屬裝置）、沒有網卡埠資料時，會替它建一個網卡埠再接線。
+  - **交換器埠只看到一台虛擬化主機和它的 VM。**
+  - 橋接、bond、VLAN 介面不當接線端；bond 成員共用 MAC、MAC 屬於兩台裝置或出現在兩個埠、超過 24 小時的舊 MAC 表，一律不猜。
+  - **人工優先**：人建的線一律不動。跟人工線不一致的證據、只靠 MAC 表推出的交換器直連、互相矛盾的鄰居宣告，都列成建議，可以接受或忽略；衝突的建議有「接受並取代」，確認後移除那兩個埠上目前的線、改接成建議的這條。改過的自動線變成人工；刪掉的自動線會被記住、不再自動建回（可以復原）。
+  - 設備換埠時自動線跟著改；證據只是消失（關機、MAC 表老化）先留 14 天才撤掉。
+  - 佈線清單多了「來源」欄與篩選（自動的線會顯示依據與最後確認時間），追線路徑與裝置的連接埠清單也會標出自動的線，AI 工具一併回傳來源。佈線頁的「佈線自動推斷」有開關（預設開啟）、立即執行、上一輪結果、建議與已忽略清單。每一筆自動異動都記在稽核紀錄。
+- **LibreNMS 也有「未監控的位址」**，跟 Zabbix、Checkmk 一樣：整合頁操作欄的按鈕列出 IPAM 有主機名稱、但這台 LibreNMS 沒在監控的 IP（整合有設限定子網路就只看那些網段），可以匯出。被監控的判定：IP 是 LibreNMS 裝置的主要 IP、LibreNMS 的 hostname 直接填這個 IP，或 IP 所屬的 jt-ipam 裝置已對應到 LibreNMS 裝置（同一台機器的其他介面 IP 也算）。API：`GET /librenms/instances/{id}/coverage-gap`。
+- **子網路的「偵測強度」多了「對端點防護友善」**（客戶回報：偵測全開時 Symantec Endpoint Protection 會跳出通知並封鎖掃描代理）。勾了作業系統或連接埠偵測時，掃描代理用 nmap 做作業系統指紋、快速掃前 100 個常用埠並做 SMB 探測，端點的入侵防護會判成攻擊。友善模式不做作業系統指紋與 SMB 探測、放慢速度、只看判斷設備類型用的十幾個埠，banner、網頁標題與憑證照讀；作業系統與設備類型的判讀會比較不準。預設仍是「一般」。需要掃描代理 1.23.0（代理會自動更新；舊代理照一般強度掃）。疑難排解頁新增一節說明如何在端點防護排除掃描代理。
+
+### 變更
+- 移除兩筆已經不需要的 `pnpm audit` 豁免（GitHub issue #60）：braces 那則已被撤銷，minimatch 那則的受影響範圍不含 lock 檔裡的 3.x 與 11.x。拿掉後 `pnpm audit` 仍然沒有弱點。
+- **「進階」選單裡相關的排在一起**：組織（租戶、聯絡人）、線路與實體（電路、ASN、佈線、電力、無線網路、站對站 VPN）、名稱與憑證（網域、DNS 記錄、憑證派送）、防火牆與 NAT、虛擬化，最後是連線管理與 MAC 位址。「佈線」「電力」回到「進階」裡（1.0.23 曾移到機櫃旁），電路換成自己的圖示。
+
+### 修正
+- **SNMP 鄰居要用系統名稱比對時，拓樸圖與鄰居清單會出錯**：用系統名稱比對裝置時引用了不存在的裝置欄位，只要有鄰居對不到管理位址或 MAC 就會失敗。寫佈線自動推斷時發現並修正。
+- **Zabbix、Checkmk 的「未監控的位址」沒有照限定子網路**：網頁送出的是 `subnet_ids[]=…`，伺服器讀不到，清單其實是全站，畫面卻寫「在限定的子網路範圍內」。網頁的 API 呼叫現在一律用重複同一個 key 傳陣列（`subnet_ids=a&subnet_ids=b`），其他有同樣疏漏的呼叫也一併修好。
+- **Docker 映像又能建置了**：前端階段用的是 `npm install`，這個專案是 pnpm 管理，npm 會直接失敗（「Cannot read properties of null」）。改成跟一般安裝程式一樣，用 pnpm 照 lock 檔安裝。
+
+## [1.0.23] - 2026-11-22
+
+> **升級會多花一點時間：** `jt-ipam.sh upgrade` 現在會先停止網站與背景作業、記下每一筆資料，跑完資料庫升級後逐筆比對才重新開放。有資料遺失或被改動時會停在這裡（網站維持停止），並印出還原備份的步驟。
+
+### 新增
+
+#### 機房、電力與佈線
+- **機房與電力的表格跟其他頁一樣能排序、匯出**：機房詳情、機櫃電力卡、失效模擬的每張表格都能點標題排序，也能匯出。機房的裝置清單在後端排序（名稱、機櫃、狀態、第一個 IP），換頁順序不會亂，匯出會帶全部頁。機房佈線的兩端、追線路徑、IP 詳情的實體線路卡片、資料檢查都改成全站一致的「裝置@埠」，@ 用綠色、裝置名稱可點進裝置。
+- **AI 對話接上機房摘要與失效模擬**：問某個機房時，AI 拿到的是跟機房詳情同一份摘要（未入櫃、位置衝突、規劃電力），機房清單的裝置數也改用同一套有效位置。問「A 迴路斷電會怎樣」時，AI 跑的是跟畫面同一份失效模擬，不會自己從截斷的清單加總。
+- **迴路失效模擬**：供電迴路清單與機櫃電力卡每一路都有「失效模擬」，算出一條或多條迴路整條斷電時會怎樣。接在上面的每台裝置（各機櫃與未入櫃都算）只會得到四種結果之一：可轉移、失去供電、剩餘容量不足、無法判斷，並寫出原因。只有剛好兩顆電源、而且確認單顆撐得住整機的裝置才會轉到另一路；兩顆接同一路會一起斷；三顆以上、自訂模式、負載未知、另一顆沒接線都列「無法判斷」，不猜。存活迴路依規劃容量從頭重算，有未知時標「至少」。只是計算，不會真的斷電，也不會改任何資料。
+- **配線面板埠位圖**：有正面 / 背面埠的裝置，連接埠清單旁多一個「面板埠位」檢視。正面、背面各一排；點一個埠會標出它登錄的對應埠（不依編號推測），並顯示兩邊的線標以及配對是已登錄、沒有還是只有單邊；「追蹤完整路徑」會從兩側的纜線穿過面板一路追下去。連接埠清單也會顯示每個埠的線標。
+- **IP 詳情的實體線路**：新的「實體線路」卡片列出這個位址可以追線的連接埠，包括裝置上 MAC 相同的網卡、交換器學到這個位址的埠，各有「追線」按鈕顯示完整路徑。IP 只掛在裝置上時，從那台裝置的埠挑一個；完全沒有關聯時說明「尚未對應裝置或連接埠」。不會拿在不在線來推定實體線路。
+- **平面配置兩個人同時編輯也安全**：機房詳情與機櫃頁編輯的是同一份機櫃座標。存檔時會確認中間沒有別人存過；有的話會說明並提供重新載入，不會蓋掉別人的配置。調整了還沒存就離開頁面會先問；換底圖時會問機櫃位置要保留還是清除（新圖的比例或方向可能不同）。
+- **端到端追線**（依實體交接包的佈線規格）：每條纜線多一個「追線」按鈕，側欄左邊是選的那條線，右邊是從 A 端或 B 端出發、第一段就是這條線的完整路徑。每一段標明是纜線、面板內部對應（不計纜線）或邏輯對應（bridge），最後給總數。提早停下來時會說明原因：面板埠沒有背面對應（例如「F1 沒有登錄背面對應」）、只有規劃中或已除役的線、同一埠有多條已接線（列出候選、不任選）、環路、超過 64 段、對端是外部標籤、對端的埠不存在，或是看不到的裝置（不顯示名稱）。裝置頁的連接埠追線也顯示同樣的原因。只走已接線的纜線；以前會隨便拿第一條。
+- **纜線清單的篩選**：可依機櫃、狀態篩選，可「只看未填線標」；機房、機櫃、裝置的條件要落在同一端；篩選條件寫進網址，可以把篩好的清單分享出去。狀態 connected 的文字從「已連接」改成「已接線」，避免被看成「在線」。
+- **機房詳情**（依實體交接包）：點機房名稱或地圖標記會開啟詳情頁，編輯另有按鈕。
+  - **總覽**：機櫃、裝置（含未入櫃數）、關聯 IP 與已知規劃負載；機房平面配置，點機櫃會顯示預覽（裝置數與負載）；待處理資料（未入櫃的裝置、負載未填寫、位置歸屬待確認、機櫃沒有地點），點了會開對應的清單；以及本機房機櫃表。
+  - **平面配置**（跟機櫃頁同一個編輯器）、**機櫃**、**裝置與 IP**（可篩在機櫃、未入櫃、位置衝突、機櫃沒有地點，可搜尋）、**電力**（機房內裝置的規劃負載、各迴路的本機房分配與全迴路分配）、**佈線**（房內、跨機房、對端位置未明的已接線纜線，以及各機櫃的纜線數）。
+  - 裝置依**有效位置**歸屬：在機櫃裡就算機櫃所在的機房，沒入櫃才看裝置自己的地點。兩者不一致時兩邊都列位置衝突，但只算一次，也不會自動改資料。機櫃沒有地點的裝置不算進任何機房。機房清單的裝置數也用同一套規則。
+  - 數字只算這個帳號看得到的。電力與佈線是全域資料，需要全域讀取；沒有權限時頁籤會明講。
+- **裝置、迴路、機櫃的規劃電力**（GitHub issue #54：「一個裝置有兩個電力迴路，整個機櫃的設備電力能依迴路加總嗎？」；依實體交接包的電力規格重做）：
+  - 三件事分開：**PSU 額定容量**（電源埠原本的值）不是負載，也不加總；**整機規劃負載**整台只填一次；迴路的**規劃容量**是人工確認的瓦數。兩顆 800 W 電源的 500 W 伺服器算 500 W，不是 1,600。
+  - 裝置頁的「**電源**」：規劃負載、數值依據（人工估算、原廠資料、量測參考）、供電模式、單路能否承擔全部負載、是否納入（不納入要寫原因），以及每顆電源的分攤比例。「**平均分攤**」會先說明這是假設才套用，不會自動存成 50 / 50。預覽顯示各迴路分到幾瓦；接線檢查列出接在同一個迴路或沒接線的電源，並提醒不同迴路不代表上游電源各自獨立。未知可以存，不會被當成 0。設定與分攤一起存，別人剛改過時會擋下。
+  - 這一版以前填的電源瓦數標「**舊值，請確認**」，因為以前畫面只寫「瓦數」；不會自動變成負載。
+  - 機櫃頁的「**電力**」卡片：已知規劃負載、資料完整度（已填負載 / 納入的裝置）、沒接線的負載、各迴路的本機櫃分配與全迴路分配對照規劃容量，以及可篩「未填寫」「接線問題」、可匯出的裝置明細。資料不完整時總量是小計、使用率標「至少」，不會顯示成安全。
+  - 電力頁的迴路表格改成「規劃負載 / 規劃容量」加狀態（低於警戒、達警戒、超過容量、資料不完整、未設定規劃容量）；迴路表單多了規劃容量、警戒百分比與容量依據。不再拿電壓 × 電流當可用瓦數。插座表格與插座選單顯示完整位置路徑與接著哪顆電源。
+  - 配電盤還有迴路、迴路還有插座、插座還接著電源時不能刪除，不再靜靜斷掉這些關聯。
+  - AI 工具 `list_power` 用同一套計算，並說明數值是規劃值、不是量測。
+
+#### 介面
+- **所有表格都能點標題排序**：其餘 26 個有表格的畫面（API 金鑰、權限指派、IP 變更評估、服務清單、Kubernetes、OpenStack、Hyper-V、ESXi、Check Point、網路工具、維護排程、移轉、系統匯出 / 匯入、登入工作階段、聯絡人、子網路範圍、批次匯入裝置等）都能點標題排序，依畫面上看到的內容排（翻譯後的文字、嚴重度等級、IP 數值）。IP 變更評估清單與服務清單是後端分頁，改由後端排序、跨頁正確。守門測試確保之後新增的表格不會漏掉排序。
+- **選單把「佈線」「電力」移到「機櫃」「機房 / 地點」旁邊**（以前在「進階」裡），佈線換成接頭圖示，不再跟機櫃一樣。
+
+#### 升級
+- **升級資料核對**（實體交接包的 P0 規則：原地升級不得遺失既有資料）：`jt-ipam.sh upgrade` 在遷移前先停止寫入（後端與 jt-ipam 的排程），記下每一筆機房、機櫃、裝置位置、電力、佈線、裝置與 IP 的關聯、權限，遷移後逐筆、逐欄比對，平面圖檔比內容摘要。纜線兩端互換、未知瓦數被補成 0，就算筆數一樣也抓得到。升級前就存在的資料問題分開列，只有新出現的才算失敗。有任何差異時升級會停下來，印出怎麼還原剛才的備份，並讓後端與排程維持停止。清冊與報告放在 `/var/lib/jt-ipam/upgrade-checks/`，權限 0600。也可以單獨執行：`python -m app.cli.upgrade_verify snapshot / compare`。
+
+#### VPN 與無線
+- **站對站 VPN 通道可以新增、編輯、刪除**（以前 VPN 清單沒有任何按鈕，手動記的通道建了改不了、刪不掉）：VPN 頁與「進階 > 電路 > 站對站 VPN」頁籤共用同一份清單，有新增、編輯、刪除，表單可填類型、狀態、兩端裝置（可搜尋）、位址、演算法與說明，類型與狀態以文字顯示。防火牆同步來的通道維持唯讀，因為下次同步會蓋回去。類型或狀態填錯時直接說填錯，不再誤報成名稱重複。VPN 頁上那顆按了沒反應的「重新整理」拿掉了，電力頁頁籤上方多出來的那顆也拿掉了。
+- **無線連線有畫面了**（「進階 > 無線網路」以前只有 SSID 表格，點對點連線的 API 早就有）：新的「無線連線」頁籤可以新增、編輯、刪除，填兩端裝置（可搜尋，不只第一頁）、SSID 與距離。SSID 表單也可以填認證方式、VLAN 與租戶，表格會顯示。
+
+#### Kubernetes
+- **Kubernetes 整合**（管理 > 外部系統整合 > Kubernetes），唯讀，用 ClusterRole 只有 get / list 的 ServiceAccount（頁面提供設定檔；也可以貼內嵌資料的 kubeconfig，用 exec 外掛的雲端驗證會明確拒絕）。讀的是會佔用或撞到實體網段的位址；叢集內部的 Pod IP 不收。
+
+  #### 讀哪些資料
+  - **節點**：對應既有 IP 紀錄作為主機名稱來源，Ready 當上線證據（預設採信，升級的站台也是），providerID 連到既有的 OpenStack（或其他）VM。
+  - **佔用實體網段的位址**：LoadBalancer 與 externalIPs 的位址，以及是哪個 namespace / Service 在用；Pod 次要網卡的位址（Whereabouts 的配置、Multus 的 static 位址）；Egress IP（OVN-Kubernetes EgressIP 含目前所在的節點、Cilium egress gateway、Antrea Egress）；API 位址本身是 IP 時的 API 伺服器位址。
+  - **位址集區**：MetalLB、Cilium、Calico（allowedUses 是 LoadBalancer）的 LB 集區、Antrea 的 ExternalIPPool、Whereabouts 集區與 Multus 的 host-local 網段，落在子網路裡時建成用途為「保留」的位址範圍（每個叢集可關，刪叢集時一併移除）。
+  - **網域名稱**：Ingress、Gateway API（Gateway 的 listener、HTTPRoute、GRPCRoute）與 OpenShift Route，以及每個名稱指向的位址；也會出現在「對外開放服務」的 FQDN 檢視。
+  - **叢集網段**：節點的 podCIDR、Calico 的 Workload 集區與 ServiceCIDR。Calico 集區不 NAT 也不封裝的標成可直接路由；叢集也可以標成「Pod 網段可直接路由」（Cilium native routing、BGP）。可路由的 Pod 網段顯示對應到哪個子網路，不算衝突。
+
+  #### 出現在哪裡
+  - 異常偵測新類別「**Kubernetes 位址衝突**」：佔用沒登記的位址、位址在 DHCP 範圍裡、集區跟 DHCP 重疊或含使用中的位址、不可路由的叢集網段跟子網路重疊、名稱在 IPAM 同步的 DNS 裡指向別的位址、節點的位址 IPAM 沒登記，以及兩個叢集之間的衝突（同一個位址、位址集區重疊、可路由的 Pod 網段重疊）。
+  - IP 詳細資料的卡片：是哪個叢集的節點、哪個 Service 或 Pod 在用、哪些名稱指向它，或落在可路由的 Pod 網段裡。
+  - IP 變更評估列出節點與 API 伺服器位址（高：kubelet 憑證、etcd、每份 kubeconfig 與 API 伺服器憑證都綁著它）、Service、Pod、Egress IP、位址集區，以及 DNS 記錄要一起改的名稱。
+  - AI 對話 / MCP：新工具 `list_k8s`（可依叢集、位址、名稱或網段查），`get_ip_detail` 也帶 Kubernetes 的資料。
+
+  #### 唯讀帳號的升級
+  - 後來加的資源都是選用：還在用第一版 ClusterRole 的帳號照樣同步，叢集頁會列出缺哪些權限（叢集沒裝的不列），重新套用設定檔後就會讀到。
+  - 選用的資源 API 讀不出來（例如 CRD 的轉換 webhook 掛了）時只略過那一項，錯誤顯示在叢集上，其他資料照常同步。
+
+  #### 測試
+  - k3s（MetalLB＋內建的 Traefik，真的 Ingress 控制器）與 kind 裡的上游 Kubernetes（上游的 Cilium、Gateway API v1.3、Calico、Whereabouts、OpenShift Route、OVN-Kubernetes EgressIP、Antrea、Multus CRD）實測過；`scripts/k8s-test-target/run.sh` 起這兩個測試靶。
+- 依 DHCP 自動建立的位址範圍，對帳時不再刪掉別的整合建立的範圍（Kubernetes 集區需要）。
+
+#### Checkmk
+- **Checkmk 整合**（管理 > 外部系統整合 > Checkmk），跟 Zabbix 一樣是監控面的唯讀補充：
+  - 主機與 IP 的對應作為主機名稱來源；主機狀態作為上線證據（只有 UP 算，時間用 Checkmk 的最後檢查時間；預設採信，升級的站台也是）；停機排程；Checkmk 沒監控的位址。
+  - 只讀監控資料，所以自動化帳號用內建的 Guest user 角色就夠；讀「設定」要更高的權限，權限不夠時 Checkmk 會靜靜回空的，不會報錯。
+  - 網站網址可以直接貼瀏覽器上的網址；少了網站名稱存檔就擋下。「測試連線」顯示版本、版本別、網站與看得到幾台主機。
+  - IP 變更評估、IP 探測頁、戰情室的監控覆蓋、上線長條圖、系統匯出 / 匯入也都認得 Checkmk。
+  - 對 Checkmk 2.4（Raw）與 2.5（Community）實測過；`scripts/checkmk-test-target/run.sh` 起這兩個測試靶。
+
+#### 合規
+- **軟體物料清單（SBOM）**，CycloneDX 1.5 格式，可匯入 Dependency-Track 等弱點管理工具：
+  - 每個站台：「管理 > 版本資訊」的「下載 SBOM」，或執行 `jt-ipam.sh sbom [--output 檔案]`。內容是這台主機實際安裝的 Python 套件（後端相依只寫最低版本，可能比發版時新），含授權與相依關係，以及打包進畫面的 npm 套件（取自 `pnpm-lock.yaml`，含 SHA-512）；開發工具不列。
+  - 每個版本：推送版本 tag 時 CI 產生 SBOM、對 CycloneDX 1.5 schema 驗證，連同 SHA-256 附在該 tag 的 GitHub Release（沒有 Release 就依 CHANGELOG 那一版的段落建立）。
+
+### 修正
+
+#### 佈線與電力
+- **跳接面板配對、連接埠與插座重複占用**（實體交接包的佈線檢視）：
+  - 改面板配對（F1 從 R1 改成 R3）後 R1 還指著 F1，清掉配對時對方也還指回來，追線可能走到已經不存在的配對。現在兩邊一起改；要配的埠已經有對象時先問，確定後清掉原本那一對；配對只能是同一台裝置的兩個埠。
+  - 一個埠可以接兩條已接線的纜線、一個插座可以接好幾顆電源。現在都會擋下（兩個人同時操作也一樣）；規劃中、已除役的線不算，改成已接線時重新檢查。
+  - 接兩個埠以前要分三次呼叫，第二端被擋下時會留下半條線。現在一次完成，被擋下就什麼都不建。連線視窗的裝置選單改成搜尋，不再只列前 500 台。
+  - **資料檢查**（佈線頁、電力頁，管理員）：列出以前就存在的問題，接了多條已接線纜線的埠、接了多顆電源的插座、不對稱的配對、缺端點的纜線、直接記著裝置的舊式插座。只讀，不會自動修改或刪除。
+- **新增纜線跟編輯同一份欄位**：新增視窗只有類型與標籤，顏色、長度、狀態、說明要建好再編輯一次；現在兩邊共用同一組欄位。新增時的裝置選單可以搜尋全部裝置（以前只載前 500 台），表格的狀態欄也翻譯了。
+- **機櫃預設呈現面、連接埠排序沒有輸入框**：機櫃的「呈現面」（正面 / 背面）有存卻沒有欄位，示意圖也不照它顯示；機櫃表單多了「預設呈現面」，示意圖打開時照它顯示。裝置連接埠的「排序」（連接埠清單照它排）也多了欄位。
+- 電力頁：插座與迴路的欄位改成跟頁籤一樣的「配電盤」「供電迴路」（以前欄位寫「配線盤」）；迴路的相位不是單相 / 三相、或供電不是交流 / 直流時回 422，不再是伺服器錯誤。
+
+#### 表單
+- **自訂欄位的值可以填了**：管理員可以替子網路、IP、裝置定義自訂欄位，但沒有任何表單能填值；而且只要定義了一個必填欄位，之後新增子網路、IP、裝置就一律失敗。現在子網路、IP（新增與編輯）與裝置的兩個表單會依欄位型別（文字、整數、小數、是否、日期、單選、多選）顯示輸入框並標示必填。送出時只帶目前有定義的欄位，定義沒載到就整個不送，不會誤清掉既有的值。
+- **電路、供應商、VPN 上的聯絡人加了之後可以修改**：以前角色改不了（只能移除再加），決定清單順序的優先序也完全沒地方填。現在每一列有編輯鈕可以改角色與優先序，新增視窗也多了優先序。
+- **進階模組：API 有、表單沒有的欄位**：供應商多了 ASN、客戶入口網址與 NOC 聯絡方式（電路頁本來就會顯示 NOC 聯絡方式，卻沒地方填）；聯絡人多了職稱、地址與租戶（電路頁的快速新增本來就會送職稱）；租戶群組與聯絡人群組多了上層群組，上層設成自己或子群組回 422 `parent_cycle`。
+- **填得進去、清不掉的欄位**：裝置的製造商 / 型號 / 序號、地點的地址、VRF 的 RD 清空後存檔，舊值還在（空欄位沒送出，後端當作沒改）。現在會清掉；前端加了守門，檢查所有編輯表單。
+- **新增 IP 時表單上大部分的設定沒有存**：新增視窗跟編輯一樣顯示主控台開關（SSH、SFTP、RDP、VNC、noVNC、BMC、RustDesk）、主控台出口、略過的掃描項目、「上線狀態跟著所屬設備」、「略過 PTR」與「DHCP 伺服器」，但只送了十來個欄位，後端新增時也沒存跳板、中繼代理與略過的探測（新增時選的跳板會靜靜不見）。現在全部會存，檢查跟編輯相同（主控台出口只能選一種、中繼代理要是掃描這個子網路的那台）。
+- **單位的「顯示名稱」可以填了**（表單資料裡有、存檔也會送，畫面上卻沒有輸入框，所以永遠改不到）；單位列表也多一欄「顯示名稱」。新增 / 編輯對話框、IP 位址頁的篩選、戰情室與 ISOinsight 裡還寫成「客戶」的地方都改成「單位」，跟選單一致。
+- **區段的兩個編輯表單一致了**：區段列表的表單有「上層區段」沒有「嚴格模式」，區段頁剛好相反，標籤用詞也不同。現在共用同一份：名稱、說明、上層區段、單位、排序、嚴格模式（說明照實寫：jt-ipam 只在 phpIPAM 相容 API 回報這個設定）。區段頁的上層選單會載入全部區段，不只前 500 個。
+- 區段的上層不能再設成自己或自己底下的區段（以前會接受，形成循環）；API 回 422 `section_parent_cycle`，上層選單也排除這些區段。區段頁存檔失敗時顯示原因，不再一律說網路錯誤。
+
+#### 權限與帳號
+- **角色授權對機房、機櫃、裝置、單位、區段有效了**（客戶回報：LDAP 帳號掛了內建的「系統管理員」角色仍不能新增機櫃，按鈕提示要管理員，一定要打開帳號的「管理員」開關才行）。這幾類的寫入端點只看「管理員」開關，角色給的授權完全沒用到。現在：
+  - 「系統管理員」角色可以新增、修改、刪除全部；「網路操作員」可以新增與修改裝置（刪除要對裝置有 admin）；被指派某個機房的人可以在那個機房新增機櫃與裝置。
+  - 新增要這一類的修改權限，或對選的上層有修改權限（機櫃的機房；裝置的機櫃、機房或單位）。區段、單位、機房要整類的權限。
+  - 看不到的上層一律回「找不到」；把裝置掛到某個單位要對那個單位有修改權限；機櫃換機房、裝置換單位要對它有 admin、對目的地有修改權限。
+  - 批次刪除逐筆檢查。裝置匯入與租用設備仍只限管理員。
+  - 「新增」按鈕照同一套規則（`GET /auth/me` 新增 `create_types`），不能按時說明缺什麼權限。
+- **LDAP 管理員群組的比對方式變多了**（同一位客戶：設了管理員群組，登入登出還是一般使用者）。以前只認使用者直接所屬群組的完整 DN。現在不含 `=` 的那一行當群組名稱；Active Directory 上經由別的群組間接屬於管理員群組也算。
+  - 系統設定的「測試帳密」會顯示是不是管理員、比對到哪一個設定值與方式，以及目錄回傳的群組。
+  - 外部帳號「管理員」開關的說明寫出群組在哪裡設定、登入時會改寫開關，以及只要管理資料的話在「權限指派」給角色就夠了。
+
+#### 其他
+- **通知設定裡 Kubernetes 位址衝突這個事件沒有名稱**（畫面直接顯示 `notify_ch.ev.anomaly_k8s_conflicts`）。加了守門測試，每個通知事件三種語言都要有名稱。
+- **網頁與 API 不同源時，下載的檔名變成預設值**（SBOM、憑證）：檔名所在的回應標頭沒有開放給瀏覽器讀。
+- **網頁與 API 不同源時，建立 IP 變更評估一律「連線失敗」**：瀏覽器的預檢不接受 `Idempotency-Key` 標頭（戰情室的 `X-Warroom-Token` 也一樣）。同源的站台不受影響。新增測試確認網頁送出的每個標頭都在允許清單裡。
+- **編輯 NAT 規則按儲存一律失敗**，訊息是「Extra inputs are not permitted (type)」（GitHub issue #59）：編輯表單跟新增一樣會送「類型」，更新的端點卻不收。現在編輯時可以改類型，驗證跟新增相同；名稱、類型、協定送空值時回清楚的 422，不再是伺服器錯誤。
+- 上線長條圖：只有 Wazuh 或 Zabbix 證明上線的日子，以前不會往後延續；這兩個來源也會過期，現在跟掃描代理一樣算數（加 Checkmk 時發現）。
+
+### 變更
+
+- **「憑證已更換成功」改成一批一則**（使用者回報：憑證換新的那個半夜，通知頻道每台代理各跳一則，連續七則）。憑證派送代理與無代理推送的成功先記下來；同一張憑證的新版 10 分鐘內沒有新的成功（或最早一筆已經等了一小時），就送一則，列出這次換好的每個目標，例如「web-01（pdm）、pve-01（pve）、proxy-01（nginx）」。推送失敗照舊立刻通知。
+- **「IP 位址」頁提示未納管的位址**（客戶新站台開了掃描，IP 清單卻是空的，畫面上沒有任何說明）。掃描代理看到沒有 IP 紀錄的位址時，上方說明有幾個、在哪些子網路，以及怎麼自動收錄（掃描代理的「自動收錄未登錄的 IP」，預設關閉是為了讓「未授權 IP」偵測有作用），並附上到掃描代理與各子網路的按鈕。可以關掉，在這台瀏覽器不再出現。新端點 `GET /api/v1/addresses/unmanaged-summary`。
+- 子網路 IP 指示計的「未納管」圖例寫出那個開關的名稱與位置；儀表板異動趨勢與 DNS 比對群組的「排除 DHCP 範圍」說明，補上沒有整合的 DHCP 伺服器要在哪裡手動新增範圍（子網路頁「位址範圍（集區）」›「新增範圍」，用途選「DHCP 集區」）。
+
+## [1.0.22] - 2026-11-11
+
+> **編輯 admin 帳號之後登不進去：** 1.0.21 以前可能把 admin 的 email 存成空白，而 email 空白的帳號登入會 HTTP 500。升級後就會修好；升級前要先登入的話，在 jt-ipam 主機上執行：`sudo -u postgres psql jt_ipam -c "UPDATE users SET email='admin@localhost' WHERE username='admin' AND email='';"`
+
+### 修正
+
+#### 帳號
+- **沒有 email 的帳號無法登入**（HTTP 500）。email 從 1.0.16 起是選填，但登入後回傳的使用者資料仍要求至少 3 個字元。
+- 儲存使用者（例如改密碼）時，安裝程式預設的 admin email `admin@localhost` 被判成格式錯誤，因為檢查要求網域要有「.」；把 email 清空才存得進去，結果就踩到上面的登入錯誤。
+  - 現在接受 `@localhost`、`@local`、`@lan` 這類單段的內部網域。
+
+#### NAT 規則（[#58](https://github.com/jasoncheng7115/jt-ipam/issues/58)）
+- 來源 IP、目的 IP 與裝置的下拉只載第一頁（500 個位址、200 台裝置），站台大一點時後面的選不到，打字也搜不到。
+  - 現在改到後端搜尋；編輯時已選的那筆不在第一批結果裡也會補抓。
+- 表格上的位址與裝置名稱由清單 API 帶，不再顯示 ID 前 8 碼。
+
+### 變更
+
+#### 表格隔行底色
+- 右上角佈景選單的「表格隔行底色」讓表格一行白、一行淡色，淺色主題下資料很多時比較好對焦。
+- 預設關閉、存在瀏覽器，每個人自己決定；淺色、深色都適用，固定欄位不透明，滑過整列照樣反白。
+
+#### 整合
+- CubeCOS / OpenStack 不再標示 Beta：CubeCOS 開發團隊已實際搭配 jt-ipam 測試。一般 OpenStack 仍以 DevStack 驗證。
+
+## [1.0.21] - 2026-11-08
+
+> **Windows 派送代理：** 1.0.20 附的 1.2.0 完全無法執行，中文版 Windows 上還另外被註解弄壞（見「修正」）。已經更新到 1.2.0 的代理沒辦法再自己更新，請在那台主機上再執行一次安裝指令。Linux 派送代理、掃描代理、RustDesk 代理不受影響。
+
+### 變更
+
+#### 已經裝好的代理不必重裝就會驗證 jt-ipam
+**做法**
+- 代理更新後，還沒驗證伺服器的會自己改成驗證，不必到每台主機重跑安裝指令。
+- 不帶代理金鑰抓 jt-ipam 的信任資料，先試系統 CA，不行就釘選憑證。
+- 實際用新設定連得上才換，所以中間有負載平衡器時維持原狀。
+
+**換憑證**
+- 每台 jt-ipam 現在有自己的身分金鑰（加密存放，系統匯出會帶走）。
+- 代理會記下它；jt-ipam 換憑證時，只有這把金鑰簽過、而且連得上的新憑證，代理才跟著換。
+
+**設定與稽核**
+- 系統設定的「代理自動驗證 jt-ipam」，預設開。
+- 每個改成驗證的代理在稽核記錄留下 `agent_tls_verified`。
+- 新端點：`GET /api/v1/agent-trust`、`GET` / `PUT /api/v1/system/agent-auto-pin`。
+
+**版本**
+- 派送代理 0.4.177（Linux）/ 1.3.0（Windows）、掃描代理 1.22.0、RustDesk 代理 1.4.0。
+
+#### 憑證推送
+**進度**
+- 推送進行中，右下角「背景作業」面板逐一列出已完成的步驟（✓ / ⚠ / ✗ 與原因）和目前階段，做完保留完整步驟。
+
+**結果講清楚**
+- 沒做到的步驟顯示警示與原因，不再打勾（沒有確認位址、推之前推之後都連不到、關閉了確認）。
+- 確認位址連不到時寫出原因：DNS 解析不到、被拒絕、沒有回應、TLS 交握失敗、被對外連線規則擋下。
+- OPNsense 換網頁管理介面憑證又沒填確認位址時，推完連 API 網址確認一次：看到新憑證算確認；還是舊的只警示、不換回。
+
+**畫面**
+- 「推送到設備」頁籤有篩選、欄位、匯出、排序與分頁，跟「派送代理」頁籤一樣。
+- 標示「未驗證」的代理可以點，打開已選好釘選憑證的安裝指令。
+- 頁面說明與整合說明文件註明 OPNsense 網頁管理介面的憑證已在真機驗證。
+
+#### 拓樸與機櫃
+- IP 拓樸圖每一種模式左下角都有縮圖總覽，跟 IP 變更評估的關係圖共用同一個元件；外框與隱藏的節點不畫，節點少時不再塞滿。
+- 機櫃圖：裝置群組標籤與另一面提示放在同一欄；群組標籤改成群組色外框；匯出與對外嵌入的 SVG 一致。
+
+#### 裝置群組
+- AI 對話與 MCP：`list_devices` 加上 `group` 篩選（`*` 列出所有有群組的裝置），每列帶群組名稱、類型與角色。
+- 裝置詳細資料的「裝置群組」卡片改成對齊的表格（成員、角色、機櫃位置），本機那列加底色，共用 IP 在下方。
+
+### 修正
+
+#### 代理
+- **Windows 派送代理 1.2.0 無法解析**：雙引號字串的子運算式裡寫了空字串，PowerShell 會讀成跳脫的引號。1.3.0 已修正；測試現在會實際解析每一支 PowerShell 腳本。
+- **中文版（Big5）Windows 上的派送代理**：Windows PowerShell 5.1 讀沒有 BOM 的腳本時用系統編碼，代理裡的中文註解會連後面的換行一起吃掉，下一行程式碼就變成註解。1.0.20 因此整支無法解析；1.0.19 起 WinRM 的錯誤訊息那行也被吃掉。代理腳本改成只用 ASCII，並加守門測試。已在 Windows 11（繁體中文、PowerShell 5.1）實測：未驗證的代理會自己釘選伺服器、跟上 jt-ipam 簽過章的換證，冒牌的則拒絕，而且不會送出金鑰。
+
+#### AI 對話
+- **答非所問**（問某個 IP 誰在用，卻回答整個網段的使用率）。上下文長度 16384 時工具清單就用掉約 12,700 token，查一筆資料多的結果後超過上限，Ollama 丟掉最舊的訊息，也就是使用者的問題。
+  - 這次的問題也寫進系統提示詞，Ollama 不會丟它。
+  - 送出前估算放不下就先縮短工具結果（JSON 實測約 2.5 字元一個 token），並在回答註明。
+
+#### LLM 設定
+- 先選「OpenAI 相容端點」再填網址，存檔後不再跳回 Ollama。
+- 有設嵌入模型伺服器時，嵌入模型清單改列那台的模型；網址欄移到模型選單上面。
+
+#### 拓樸
+- 網卡綁定跨兩台交換器的主機（同一個 MAC 在兩張卡，例如 LACP 接堆疊或 MLAG）兩條線都畫，並放進雙接群組。
+- 常用子網路已被刪除、歸檔或看不到時，子網路篩選不再顯示一串 ID、圖也畫得出來。
+
+#### 版面
+- iPad：頁面剛載入時下方不再多出一大片空白。
+- iPad 橫向：詳細頁的欄位標題不再被擠成一字一行；表格寬度不到約 960px 時改成一列兩組。
+- IP 詳細「各來源最後出現」：長的來源名稱在括號前換行，不再壓到時間欄。
+- 表單欄位的說明文字緊貼在欄位下方。
+- 51 個畫面共 134 個文字按鈕補上圖示，並加守門測試。
+
+## [1.0.20] - 2026-11-06
+
+### 升級注意
+- **前端建置不再跑型別檢查**：8 GB 的主機上，型別檢查（vue-tsc）超過 Node 預設約 2 GB 的記憶體上限而中止，升級時前端建置會失敗。正式建置改成只打包，並把 Node 上限調到 4 GB；型別檢查留在開發與 CI。
+
+### 新增
+- **新增網域時，網域欄位右邊多一個「探測」按鈕**（使用者要求）。查 RDAP 與 DNS，把查到的資料填進還空著的欄位：註冊商與它的網址、DNS 託管（從 NS 推測）、到期日、綁定的服務（從 MX 推測郵件服務、網站、SPF、DMARC）。已經填的不蓋掉，按儲存之前不會存檔。沒有 RDAP 的頂級網域（.io 等）照樣填 DNS 查得到的部分。
+- **裝置群組：堆疊、HA 與叢集**（客戶：兩台 N2048P 做成堆疊，沒辦法標成同一組，堆疊的管理 IP 也只能掛在其中一台）。每台成員維持獨立的裝置（機櫃位置、連接埠、序號），用群組把它們綁在一起。
+  - 群組頁籤的「說明」按鈕講清楚群組是什麼、各類型什麼時候用、欄位與規則。
+  - **裝置 › 群組頁籤**（管理員新增與編輯）：類型（堆疊、HA 主備、HA 雙主動、叢集）、成員的角色與序號、代表裝置、整組共用的 IP。
+  - **共用 IP**（堆疊管理 IP、HA 虛擬 IP）歸群組、掛在代表裝置上。IP 表單多「共用給群組」，裝置欄會鎖住；從 IP 表單、裝置表單、裝置匯入或同步改成別台，會被擋下或放回代表裝置。
+  - **機櫃圖**：同一櫃的成員用群組顏色的括線框起來，標「名稱 2/3」；點開列出成員與「另有 N 台在機櫃 B」，點了切到那一櫃。匯出與對外嵌入的 SVG 畫同樣的括線。
+  - 裝置清單多「群組」欄，裝置詳細資料多「裝置群組」卡片，IP 詳細資料標「由群組共用」，拓樸圖在成員之間畫一條標群組名稱的連線。
+  - IP 變更評估在還有成員正常時，不把共用 IP 算成受影響；異常偵測不把共用 IP 在成員 MAC 之間切換當成異常。系統匯出 / 匯入會帶上群組，AI 工具也查得到。
+- **DNS 比對群組可以排除 DHCP 範圍與自訂的名稱、IP**（使用者要求）。
+  - 「排除 DHCP 範圍」預設不勾；勾了之後，對應 IP 落在子網路「位址範圍」裡用途為 DHCP 的紀錄不比對（含整合偵測到後自動建立的範圍）。DHCP 動態登記的名稱常會一台有、一台還沒有。
+  - 「不比對的名稱」與「不比對的 IP」由管理員自己加：FQDN 可用 `*.example.com` 代表底下所有名稱；IP 可填單一位址、CIDR 或 `起-迄` 範圍。A / AAAA 看紀錄的 IP，PTR 看反解名稱代表的 IP 與它指向的名稱。
+  - 存檔後馬上重新比對；看不懂的項目會說出是哪一個。
+- **Windows 派送代理把憑證鏈放進正確的存放區**（客戶問：p12 內含根、中繼、伺服器憑證，在 Windows Server 裝完還要逐個歸類）。以前只裝伺服器憑證，中繼與根憑證留在檔案裡沒裝，IIS 可能不送中繼憑證，用戶端看到不完整的憑證鏈。
+  - 中繼憑證自動放進「中繼憑證授權單位」；已經在的不重複加入，不是 CA 的憑證不碰。
+  - 根憑證預設不裝：部署設定加 `DEPLOY_<N>_INSTALL_ROOT=true` 才放進「受信任的根憑證授權單位」。加信任根會改變主機信任的對象，只有企業自己的私有 CA 需要。
+  - **部署後驗證憑證鏈**：在主機上用 Windows 的方式建一次鏈（IIS 送出的中繼憑證就是從這些存放區拿的），同步結果寫出「驗證通過」、「缺中繼憑證（寫出缺哪一張的發行者）」、「根憑證有附上但沒安裝」或「憑證過期」。
+  - 同步結果寫出每張放到哪裡。Windows 代理 1.2.0（會自動更新）。
+- **AI 判讀、AI 巡檢可以各自接不同的 LLM Server**（使用者要求）。以前三種用途只能共用一台 LLM Server、各自換模型。
+  - 「管理 › LLM / AI」的判讀、巡檢卡片多一個「這個用途使用不同的 LLM Server」，打開後填供應商、位址與金鑰，模型清單改列那一台上的模型。
+  - 沒打開＝沿用基本設定（對話＋嵌入）那台，既有安裝升級後行為不變；關掉會把那一組位址、供應商與金鑰一起清掉。
+  - 金鑰加密儲存，畫面只顯示「已設定」，稽核紀錄不留明文；思考檢查會逐台檢查。
+- **AI 對話回答「功能在哪」時附上「前往」按鈕**（使用者問「可以直接給點選連結嗎」）。按鈕在回答下方，點了在站內切到那一頁；頁面支援時直接切到對應的頁籤，詳細頁則連到它的清單。
+  - 連結由畫面地圖產生、不是模型寫的網址；帳號沒權限開的頁面不給按鈕。
+  - 存在對話歷程裡，重新打開舊對話也看得到。
+
+### 安全
+- Windows 派送代理安裝腳本開頭的用法說明寫出了「下載後直接執行」的一行指令，被 EDR 常用的 YARA 規則判成可疑（規則不分是不是註解）。說明改寫，加守門測試。
+- **派送代理確認連到的是真的 jt-ipam**（使用者問「有人偽造自己是 jt-ipam 憑證 server」）。以前的安裝指令一律關掉 TLS 驗證（`curl -k`、`JT_IPAM_INSECURE`），能攔截網路的人可以假冒 jt-ipam，拿走代理金鑰，或推一支「新版代理」讓主機以 root / SYSTEM 執行。
+  - **安裝指令釘選 jt-ipam 的憑證**：畫面讀取這台 jt-ipam 實際出示的憑證（只連本機），安裝指令帶上指紋。Linux 用 curl 的 `--pinnedpubkey`，Windows 比對憑證的 SHA-256；寫進代理設定，之後每次連線都檢查，不符就在送出金鑰前停止。自簽憑證也能用。
+  - jt-ipam 用公開 CA 的正式憑證時，改用一般的憑證驗證；「不驗證」仍可選，但會標出風險、不再是預設。
+  - **自我更新要驗章**：代理只安裝用 jt-ipam 簽章金鑰簽過的新版（Linux 用 openssl、Windows 用 .NET 驗），假冒或被入侵的伺服器都推不了腳本。Linux 代理 0.4.176、Windows 代理 1.1.1。
+  - **清單標出還沒驗證伺服器的代理**：派送代理多一欄「伺服器驗證」（釘選、憑證驗證、未驗證、未驗證（舊版）），滑過去有修法。既有代理在主機上重新執行一次安裝指令就會加上釘選，部署設定不變。
+
+- **掃描代理、RustDesk 代理也確認連到的是真的 jt-ipam**。這兩支代理的安裝指令以前一律帶 `JT_IPAM_INSECURE=1`，問題跟派送代理一樣。
+  - 安裝指令同樣預設釘選 jt-ipam 憑證的公鑰（`JT_IPAM_PIN`）。代理每次連線（含主控台中繼）都在送出金鑰之前比對，三個代理頁面用同一套選擇。
+  - **自我更新只安裝 jt-ipam 簽章過的版本**，用純 Python 驗章、不靠 openssl。掃描代理 1.21.0、RustDesk 代理 1.3.0。
+  - 清單多一欄「伺服器驗證」。掃描代理的安裝程式重跑時改成沿用設定檔裡的金鑰與其他設定：已安裝的主機執行「安裝說明」裡「已安裝的主機」那行指令就能補上釘選，不用重設金鑰。
+
+### 修正
+- **掃描代理指派子網路會默默從別台代理搬過來**（客戶：遠端站點的子網路被搬到本機代理，本機到不了那個網段，裡面的位址好幾週都判成離線）。子網路選單現在標出每個子網路目前由哪台代理掃描，儲存前跳確認、列出會從哪台搬過來；API 沒有確認就回 409，稽核記下原本是哪台。
+- 拓樸圖預設只畫常用子網路時，篩選欄只看到「+1」。標籤改成只放 CIDR、至少顯示第一個，工具列下方說明「預設只畫常用子網路」，並有「顯示全部子網路」按鈕。
+- 系統設定的「IP 變更評估」與「維護排程」卡片被塞進兩欄，說明幾個字就折一行；改成跟其他卡片一樣一列一個設定。
+- 系統匯出 / 匯入：剛進頁面還在統計筆數時，「產生匯出檔」反灰卻沒說原因。現在會顯示正在統計（失敗可重試），按鈕旁邊寫出暫時不能按的原因；匯入的「分析」按鈕也一樣。
+- 機櫃圖卡片標題沒有圖示；守門測試改成檢查裝置頁上的每一張卡片。
+- AI 對話的回答有時出現 `$\rightarrow$` 這種 LaTeX 寫法而不是箭頭（選單路徑寫成「進階 $\rightarrow$ 電路」）。常見的 LaTeX 符號現在直接顯示成字元（→、⇒、×、≥ 等，程式碼裡的不動），也告訴模型選單路徑照畫面地圖的寫法用 ›。
+- 用 IP 搜尋裝置找不到：裝置搜尋只比對名稱、型號、序號、說明。現在也比對 FQDN 與連到這台的 IP（只算看得到的 IP），裝置頁與裝置群組的成員選單都適用。裝置頁不再於瀏覽器裡把伺服器結果再過濾一次（靠非主要 IP 命中的裝置會被藏起來），從別頁帶 `?q=` 進來也改成伺服器端搜尋，不再只在第一頁裡找。
+- 機櫃整排以「獨立卡片」並排時，另一面提示裡的「切換到背面」按了沒反應（客戶：單櫃可以、多櫃不行）。合併卡片本來就正常，獨立卡片現在也會整排一起切換。
+- 儀表板「IP 指示計」卡片跟旁邊的「IP 使用率」同高時，下面空一大片；現在內容填滿整張卡片。
+- 派送代理的安裝指令手動反白複製時換行不見，貼到 PowerShell 會出錯；現在保留換行。
+- 文件站英文、日文的頂列排不下一行時會折成兩行，連 logo 都被擠成兩行。現在量寬度，放不下就把連結收進選單；頂列可以比內文寬，三個英文標籤改用縮寫。
+- 文件站有些標題與程式碼註解沒有翻譯，三種語言都顯示同一段中文或日文（整合導入頁三張卡片的標題、講座標題、排錯頁十幾個註解等）。全部改成依語言切換，並加守門測試。
+
+## [1.0.19] - 2026-11-04
+
+### 新增
+
+#### 戰情室資訊展示模式
+給不允許看到紅字或問題的單位。在戰情室設定開啟「資訊展示模式」。
+- 看板只呈現現況與數量：不顯示告警、異常、離線、失敗與到期日。
+- 異常與曝露、採集健康、可用性、AI 巡檢完全不播放：電視的選單上沒有，資料也拿不到。
+- 其他主題拿掉問題內容：標題列的數字改成總量（已登記 IP、子網路、DHCP 集區、DNS 比對群組、憑證、主機、VM）；沒有優先處理事項、警示標籤、監控缺口與關聯待補；憑證只寫有幾張；統計只顯示上線的位址；頁首的資料時間不會變紅字。
+- AI 情報只播報現況：沒有 WARNING、持續關注與來源狀態。提示詞要求 AI 不用問題字眼，用了就重寫，再不行改用系統摘要。資訊展示模式有自己的播報流，切換後不會播到一般模式寫的內容。
+- 問題資料在伺服器端就拿掉，不是只在畫面上藏起來。
+- 只影響戰情室：告警、通知、異常偵測與其他頁面照常運作。切換會留稽核記錄。
+
+#### 憑證重新簽發（CA 出事、要全面換憑證時）
+起因是某家公開 CA 的中繼憑證不合規，它簽的網站憑證全部要重新簽發。拿到新憑證之後的幾個步驟原本要手動處理，現在都能在 jt-ipam 完成：
+- **上傳新版可以不附私鑰**：已經有版本時私鑰留空，就沿用目前版本的私鑰（重新簽發或續約沒換金鑰時）。系統會檢查新憑證跟私鑰是否成對，不成對會講清楚是「簽發時換了金鑰」。
+- **匯入 PFX / P12**：上傳對話框多一個「PFX / P12」，取出憑證、私鑰與中繼憑證；密碼只用來開檔，不儲存、不進稽核。PFX 裡沒有私鑰時同樣沿用目前版本的私鑰。
+- **依簽發者篩選**：憑證清單多一欄「簽發者」與一個簽發者下拉篩選，文字篩選也比對簽發者。CA 出事時馬上查得到哪些要換。
+- **Linux 代理換上後實際連線確認**（代理 0.4.175）：reload 之後連到指定的位址，確認服務送出的是新憑證；不是的話把檔案換回原本的、再 reload 一次，回報失敗。以前設定測過、reload 成功就算 ok，服務其實還在送舊憑證（例如另一個 server 區塊用別的路徑）也看不出來。
+  - nginx、Apache 這類一台有多個站台的服務，只有在設定檔填了 `DEPLOY_N_VERIFY`（或「產生設定檔」填了確認位址）才確認，避免猜錯 SNI 把換對的憑證誤判後換回。
+  - Proxmox VE / PMG / PBS / PDM、Cockpit、Webmin 一個埠只送一張憑證，預設就確認本機。
+  - 換之前就連不到時不換回，訊息寫「未確認」。郵件服務用 `smtp://`、`imap://` 開頭做 STARTTLS。
+  - 有 openssl 就用 openssl，沒有就用 curl 讀出對方的憑證（curl 7.88 以上）。
+- **派送失敗也會發告警**：代理套用失敗時回報的是新版的指紋，以前「飄移」告警因此比對不出來；現在回報失敗就發通知，並附上代理回報的原因。
+
+### 修正
+- IP 變更評估沒有檢查 pfSense 的 NAT：pfSense 在「同步規則」打開時會同步 NAT port forward，但變更評估沒把它算成 NAT 來源，環境裡只有 pfSense 的 NAT 時整個 NAT 檢查被跳過，改 IP 不會提醒「這個位址有 port forward」。現在 pfSense 開了同步規則就算 NAT 來源。
+- 憑證派送頁幾個小問題：簽發者欄太窄，同一家 CA 的新舊中繼（只差最後的年份）被截成一樣；設了自動抓取來源的憑證，操作欄最右邊的刪除鈕被切掉；派送代理「已部署 / 回報」的提示只寫 failed，現在附上代理回報的原因（例如確認失敗、已換回）；推送步驟明細有 7 個步驟顯示英文內部名稱（補了翻譯，並加守門測試）；簽發者篩選把自簽憑證列成主機名稱，改成「自簽」；幾個對話框的按鈕補上圖示。
+- DHCP 集區使用率（GitHub issue #57）：同一台伺服器在同一個網段設了好幾段發放範圍時，每段被當成一個集區算。FortiGate 從第一段開始發，第一段一定先滿，整體只用了一半多就報 91%、發「集區快用完」。現在同一個來源、同一個網段的各段合併計算：
+  - 戰情室位址容量的集區卡片列出每段範圍，使用率是合計；「集區快用完」通知也以合計為準，訊息寫出每段範圍。
+  - Kea / ISC（含 OPNsense、pfSense）在一個 subnet 下設多個 pool 也一樣合併。來源沒有網段資訊時照舊一段一個。
+  - 子網路的「位址範圍」頁照樣一段一列。
+  - 已知限制：Kea 只發給特定裝置類型（client-class）的 pool 也會被合併，看不出那一段先滿。
+  - 升級後通知的識別方式改變，舊的會自動清掉；當時已經超過門檻的集區會再通知一次。
+- 憑證推送到防火牆（外部審查，逐條對照程式確認）。審查說「自動推送沒接排程」不成立（同步排程每輪都會跑），其餘都確認後修正：
+  - **OPNsense**：帶中繼憑證鏈的憑證會被拒（OPNsense 一次只收一張）。現在中繼 CA 先匯進信任庫（同一張只匯一次），只送伺服器憑證。重啟網頁管理介面回 403 / 404 / 500 以前記成成功，現在算失敗；只有重啟當下斷線才算預期。
+  - **Palo Alto**：commit 會套用整份候選設定。現在有別人待提交的變更就不動；填了「commit 的管理員帳號」時用 partial commit。commit 失敗會把候選設定換回原本的；逾時代表結果不知道，不亂動並回報工作編號。關掉自動 commit 時狀態是「已寫入，待 commit」，不驗證也不換回。
+  - **FortiGate**：換回原本的憑證時沒檢查設備的回應。同時換管理介面與 SSL VPN 時兩個都確認；只換 SSL VPN 又沒填確認位址時標「未確認」，不會拿管理介面判斷而誤換回。
+  - **pfSense**：網頁管理介面重啟時斷線不再當失敗，改由連過去確認，沒換上照樣換回。
+  - **Palo Alto 與 OPNsense**：換的憑證不一定是管理介面在用的那張，改成只確認使用者填的確認位址；沒填就標「未確認」、不換回（以前拿管理介面來判斷，可能誤判後換回）。表單的確認位址下方有說明。
+  - **推送到設備**頁籤加上 Beta 標籤（還沒在每一家的真機上驗證過）。
+  - **全部**：換回之後再確認一次是否回到原本那張（沒回去就標「換回未確認」）；手動推送與排程不會同時推同一台。
+- 憑證推送目標：「自動推送」開關加上說明（憑證有新版本時下一輪排程同步自動推送、失敗隔 1 小時再試；關閉時只在按「立即推送」時才推）。
+- AI 對話答不出位址後面是哪台虛擬機：問誰占用了印表機的 IP，只回答 MAC 是 Proxmox 的、在上行埠後面，但系統明明有每台 VM 網卡的 MAC。現在 `trace_mac` 回傳網卡 MAC 相符的 VM / CT（名稱、VMID、節點、叢集、平台、狀態、作業系統），`get_ip_detail` 回傳這個位址的 MAC 是哪台 VM，以及哪台 VM 的 guest agent 回報用了這個 IP（IP 衝突的另一方），`mac_history` 也補上節點與 VMID。VM 資料的權限跟 `list_vms` 一樣（全域讀取）。
+- AI 對話在系統明明有答案時說「沒有資料」。工具現在多回傳：
+  - **沒有 IP 記錄的位址**：`get_ip_detail`、`search_ip`、`investigate_ip` 不再只回「查無」，改列出誰看到它在用（`unregistered`：掃描代理目擊、ARP 的 MAC 與對應的 VM、回報用了它的 VM、DHCP 固定分配）。
+  - **IP 衝突而 VM 沒有 guest agent**：`get_ip_detail` 列出最近 7 天 ARP 上用這個 IP 的每個 MAC（`arp_macs`），標出記錄上的那個，其他的說得出是哪台 VM。
+  - **MAC 是誰的**：`trace_mac` 補上用這個 MAC 的 IP 記錄、裝置連接埠與 DHCP 固定分配。
+  - **維護中**：`get_ip_detail` 與 `get_device` 列出目前涵蓋它的維護。
+  - **虛擬化主機與路由器**：`get_device` 補上跑在上面的 VM、電路、VPN 通道與租用設備資料。
+  - **子網路的 IP**：`list_subnet_ips` 第一頁補上有在用、但沒有記錄的位址（`unmanaged`）。
+  - **搜尋 MAC**：搜尋框與 `global_search` 也找得到 VM 網卡與裝置連接埠上的 MAC。
+  - 調查不再把重疊網段裡另一個子網路（看不到的那邊）同一個位址的 ARP MAC 與 DHCP 固定分配給只被授權部分子網路的帳號。
+  - VM、ARP、DHCP、電路、VPN、租用資料需要全域讀取，與清單工具相同。
+- 儀表板「IP 可用性」的編輯追蹤清單（客戶回報，字型放大時）：已選的 IP 把每一行塞滿，搜尋框沒有位置打字；搜尋出來的位址太多，清單超出畫面選不到；對話框被撐高，儲存與取消被擠出畫面。現在已選的固定一行（其餘收成「+N」）、下拉清單依視窗高度設上限、完全符合的位址排第一、已選的不再列在清單裡（以前清單會捲到它們、把符合的那筆捲掉），對話框內容在裡面捲動、按鈕一定看得到。戰情室顯示範圍、IP 變更評估與權限指派的多選框也改成標籤只佔一行。
+- 「下一個可用 IP」會把有在用、只是沒有 IP 記錄的位址配出去。子網路指示計早就把它們畫成「未納管」（最近 7 天掃描代理目擊或 ARP 看得到），但找可用位址的地方只看 IP 記錄。現在所有挑可用位址的地方都會跳過：配發下一個可用、IP 申請核准、AI 工具 `find_free_ip` / `find_free_ips`、Proxmox VE SDN 用的 phpIPAM 相容 `first_free`。AI 工具另外列出被跳過的位址（`skipped_in_use`：來源、最後看到、MAC），AI 不會以為系統沒有這份資料。
+
+## [1.0.18] - 2026-11-02
+
+### 修正
+- 裝置的關係圖：點 IP 卡片是拿那個位址去 IP 清單搜尋，198.51.100.21 會連 .214、.217 一起出來，也看不到這台的其他 IP（例如管理網段上的 iDRAC）。現在裝置有好幾個 IP 時，點下去列出這台所有的 IP（主機名稱、網段），點任一個進那個 IP；只有一個 IP 時直接進去。只列看得到的網段。
+
+## [1.0.17] - 2026-11-02
+
+### 安全性
+- vue-i18n 10 → 11.4.17：GHSA-83rm-6c8r-g728（10.x 沒有修補版）、GHSA-8rc2-428q-7ww3。
+- follow-redirects 1.16.2（GHSA-mrwp-f3q8-3g9p，axios 帶進來的）、vite 6.4.5（GHSA-8g5g-mxqh-grgj）。
+- 只在開發工具裡的：glob 與 minimatch 9 / 10 用 overrides 升級；eslint 用的 minimatch 3 沒有修補版，登記在 `.github/audit-allowlist.txt` 到 2027-02-28（不在給使用者的 bundle 裡）。
+
+### 修正
+- 站對站 VPN 清單：手機寬度下名稱欄被擠成一行一兩個字；欄位改成有最小寬度、表格可以橫向捲動。
+- 維護排程：建立者欄位加索引（migration 0236），刪除使用者時不必整表掃描。
+
+### 變更
+
+#### 戰情室 AI 情報
+- 很久沒人看時一打開，先用系統摘要立刻顯示最新數字，AI 寫好再換上。
+  - 產生中每 3 秒讀一次，標題列寫「摘要產生中」而不是「過期」。
+- 模型回覆先整理（拿掉編號、多寫的則數取前 N 則），而不是整批作廢。
+- 本批播報已經寫到的重大事件不再插播。
+- 段落放不下時，最上面那則往上滑出並淡出。
+- 整個戰情室暫停時，WARNING 輪替與來源狀態換頁也停住；暫停與繼續的閃光顏色不同。
+- 重大事件的預設類別拿掉「同一台主機多張網卡」。已經儲存過設定的站台照原本勾的。
+
+#### 電路詳細資料：聯絡人、WAN 位址、租用設備（客戶許願清單；migration 0232）
+
+點電路清單的電路編號進入詳細資料頁。
+
+**聯絡人**
+- 電路與供應商各自掛聯絡人；同一個供應商的業務，每條電路都看得到。
+- 可以選既有的聯絡人，或在對話框裡直接建一位。
+- 四個內建角色：業務、機房現場、NOC、帳務（不能刪，依語言顯示）；也可以自己加角色。
+
+**WAN 位址**
+- 關聯到 IPAM 的紀錄：ISP 給的一段（子網路），或不連續的個別 IP；每筆標用途（WAN 位址、ISP 閘道、對端位址）。
+- 每個位址列出主機名稱、使用的裝置、NAT 數、最近看到的時間與來源，以及「使用跡象」數。
+  - 跡象＝有裝置、有 NAT、最近 7 天內被看到、目前上線，成立幾項就是幾項；這是證據的數量，不是判定，畫面不寫「空的」。
+  - 「檢查使用跡象」對這些位址 ping 一次（伺服器端，跟網路診斷工具一樣有限流與稽核）。
+- 舊的「固定 IP / CIDR」與閘道文字欄保留；「從舊欄位轉換」把它們轉成關聯（有 CIDR 時優先關聯那一段子網路）。
+- 看不到的子網路只顯示「無權限檢視」，不透露位址。
+- 做法參考同類軟體：NetBox 不讓電路直接掛網段（看不出哪些位址可用），這裡兩種都收，而且都是真的 IPAM 紀錄。
+
+**租用設備**
+- 裝置頁多一張「租用資訊」卡片：向哪個供應商租用、掛在哪條電路（選了電路會帶出供應商）、要不要歸還、歸還期限、備註。
+- 電路詳細資料列出掛在這條電路的租用設備。
+
+**IP 變更評估（規則第 6 版）**
+- 改電路關聯到的 IP 時列「需變更」；只是落在電路的位址段裡列「僅供參考」。同一條電路的舊文字欄不再重複列。
+- 除役租用設備時列「除役後要歸還」。
+
+**其他**
+- AI 的電路工具多回傳 WAN 位址、聯絡人與租用設備。
+- API：`GET /circuits/{id}/detail`、`POST / DELETE /circuits/{id}/addresses`、`POST /circuits/{id}/addresses/from-legacy`、`/contact-roles`、`PATCH / DELETE /contact-assignments/{id}`、`GET / PUT / DELETE /devices/{id}/lease`。
+- `POST /contact-assignments` 的 `object_type` 只收 provider、circuit、vpn_tunnel、device、location、customer、section、subnet，而且物件要存在（以前任何字串都收）。
+- 裝置頁「電源埠」卡片的標題補上圖示。
+
+#### 站對站 VPN 跟電路一起管（客戶許願清單）
+- 電路區多一個「站對站 VPN」頁籤，跟「進階 → 站對站 VPN」是同一份清單；VPN 名稱連到新的 VPN 詳細資料頁。
+- VPN 詳細資料：兩端裝置與端點、加密與驗證、聯絡人（例如對端公司的窗口，跟電路一樣設定）。
+- 「跑在哪條電路上」：VPN 端點是電路關聯的 WAN IP、或落在電路的位址段裡時自動列出；端點是名稱時不推。
+- AI 的 VPN 工具多回傳聯絡人與承載的電路。
+- API：`GET /vpn-tunnels/{id}/detail`；聯絡人的 `object_type` 用 `vpn_tunnel`。
+
+#### 網域管理（客戶許願清單；migration 0233）
+
+選單「進階 → 網域」：註冊了哪些網域、在哪家註冊商、何時到期、NS 與 DNS 託管在哪、綁著哪些服務。
+
+**自動查詢（RDAP）**
+- 註冊商、註冊日、到期日、NS、註冊狀態用 RDAP 查（照 IANA 的清單找各頂級網域的伺服器）；每個網域大約一天查一次，管理員也可以立刻重新查。
+- 不支援 RDAP 的頂級網域（例如 .io、.jp、.cn、.de）標「這個頂級網域沒有 RDAP」，到期日用手填的；查得到時以 RDAP 為準。
+- 查失敗（連不上、限制次數）只記原因，上次查到的資料保留。
+- 沒有手填 DNS 託管時，從 NS 推測（Cloudflare、AWS Route 53、Azure DNS、GoDaddy、HiNet⋯），畫面標「推測」。
+
+**到期通知**
+- 到期前 30、14、7、1 天與到期當天各通知管理員一次（站內、Email、通訊軟體照通知矩陣的「網域即將到期 / 已到期」）；續約後到期日變了就重新從頭算。
+- 剩幾天以站台時區（`APP_TIMEZONE`）的日期算。
+
+**畫面**
+- 清單：搜尋、新增、批次新增（貼上很多網域，建立後逐筆查 RDAP 並顯示進度）、全部重新查詢、欄位選擇、匯出。
+- 詳細資料：註冊資訊、NS、註冊狀態、綁定的服務，以及相關的 DNS 區域與憑證（憑證只給管理員）。
+- 新增與編輯用同一個對話框；註冊商只記帳號名稱與管理網址（只收 http / https），**不存密碼**。
+
+**其他**
+- AI 工具 `list_domains`；作業頁多「網域 RDAP 查詢」。
+- API：`/domains`（清單、新增、批次新增、詳細資料、修改、刪除、`POST /domains/{id}/rdap`）。讀取要全域讀取，寫入與查 RDAP 只限管理員。
+
+#### IP 頁的對外路徑（客戶許願清單；migration 0234）
+- IP 詳細頁多一張「對外路徑」：網際網路 → WAN 位址:外部埠（承載的電路）→ 防火牆（NAT 規則）→ 交換器接入埠 → 內部主機:內部埠（裝置或 VM 所在節點）。
+  - 每一段由資料推出：NAT 規則、電路關聯的 WAN 位址、交換器 MAC 表（看到 MAC 最少的埠，跟戰情室 WARNING 的位置同一套）、虛擬化平台；推不出來的段落不畫。
+  - 從內部主機或外部位址的頁面看都是同一條；停用的 NAT 不畫；沒有 NAT 轉發時卡片不出現。
+- 可以在防火牆與交換器之間插入中間設備（WAF、負載平衡器、反向代理、路由器…）：選一台裝置或直接填名稱，可調順序、刪除；虛線框表示手動。要對子網路有修改權，留稽核。
+- IP 變更評估：除役被畫在路徑上的裝置時，提醒更新那條路徑。
+- API：`GET /addresses/{id}/exposure-path`、`POST / PATCH / DELETE /addresses/{id}/path-hops`。
+
+#### IP 頁的 NAT 寫出對應
+- 「關聯的 NAT 規則」多一欄「對應（外部 → 內部）」，例如 `203.0.113.3:443 → 198.51.100.70:8443`，目前這個 IP 那一側加粗；另一欄是協定。
+  - 外部沒有位址時寫介面（例如 wan），內部是別名時寫別名名稱。
+- NAT 清單 API 每筆多 `src_ip`、`dst_ip`（位址文字）。
+
+#### 維護排程（migration 0235）
+
+停機維護時，jt-ipam 不再一直對它發告警。選單多一項「維護排程」，列出進行中、即將開始、已結束的維護。
+
+**哪些不告警**
+- 範圍：IP、IP 範圍、子網路、區段（含子區段）、裝置（名下的 IP 與主要 IP）、機櫃、機房 / 地點、單位、整合、掃描代理。
+  - 整合或掃描代理連線的主機在範圍內，也算在維護裡。
+- 「只靜音通知」（預設）：照常偵測與記錄、畫面標「維護中」，但不發站內、Email 與通訊軟體。「只標示」只在畫面上標。
+- 維護期間壞了又在結束前恢復的，什麼都不發；結束時還沒恢復的，那時照常發出。
+- 異常偵測的結果多一欄「維護」標出受影響的列；維護開始前就通知過的不重發。
+- 維護開始與結束各通知管理員一次（通知矩陣事件 `maintenance.started`、`maintenance.ended`），結束通知寫出期間靜音了幾則、還有幾則沒恢復。
+
+**好用、實務**
+- IP、裝置、子網路頁有「維護」按鈕：30 分鐘到 8 小時或自訂，從現在開始。進行中顯示「維護中，到 HH:MM」，可延長、提前結束、查看。
+- 有看得到的維護正在進行時，頂端列顯示「維護中 N」。
+- 可排定一次，或每週例行（選星期、時段可跨午夜、一定要有到期日）。提前結束與延長都只影響這一次。
+- 儲存前先顯示範圍會影響幾個 IP、子網路、裝置、整合、掃描代理；範圍太大要勾選確認。
+- 系統設定：一次維護最長時數（預設 168，避免忘了結束告警被長期關掉）、大範圍確認門檻（預設 500 個 IP）。
+- 詳細資料頁列出被靜音的告警，每個對象一筆、累計次數。
+- 清單每個欄位標題都可以點來排序，可以挑選欄位、匯出，一般寬度的視窗就看得完；自訂時長可選分鐘、小時、天；星期從日開始。
+- 選單位置在「作業」上面。
+
+**權限與其他**
+- 對範圍內每個物件都有修改權就能建立；IP 範圍、整合、掃描代理只限管理員。看得到範圍內物件的維護，以及自己建立的。
+- 全部留稽核，而且看得懂：時間用站台時區、範圍寫名稱，修改只列有改的欄位。AI 工具 `list_maintenance`。
+- API：`/maintenance`（清單、摘要、物件目前的維護、範圍搜尋、預覽、建立、立即維護、詳細資料、修改、刪除、提前結束、延長、被靜音的告警、設定）。
+- 這版還沒有：讀取 LibreNMS 的維護排程、可用性報表排除維護時段、把維護反向寫回 LibreNMS（規劃中，預設關閉）。
+
+#### 日期選擇器
+- 所有日期選擇器面板右下的「清除」「現在」「確定」按鈕都有圖示。
+- 月曆從星期日開始。
+
 ## [1.0.16] - 2026-10-26
 
 ### 新增
@@ -471,6 +1497,8 @@
 - IP 位址頁：欄位選單補齊子網路頁 IP 表有的欄位（以前缺 DHCP、製造商、裝置、說明、最後出現、失聯），新欄位跟其他欄位一樣在伺服器端排序；兩頁的這些欄位改用同一份實作。IP 異動記錄：IP 可以點進詳細資料（IP 已刪除時只顯示文字），除了「變更」以外的欄位標題都可以排序，排序在伺服器做（這頁是伺服器端分頁，只排當頁會排錯）；IP 照位址大小排。
 
 ## [1.0.6] - 2026-10-10
+
+**安全公告**（2026-11-05 發布）：[GHSA-v76m-fp5q-f7jr](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-v76m-fp5q-f7jr)
 
 ### 安全性
 - 掃描代理：沒有指派任何子網路的代理不能再更新任何 IP。以前回報端點寫的是「有指派才過濾」，沒有指派的代理因此跳過整道過濾，可以改全站任何一筆 IP 的 MAC、OS、主機名稱與上線時間。回報裡的 `skipped_no_subnet` 會寫出被略過幾筆。三種代理（掃描、憑證、RustDesk）的端點另外加上逐代理限流（預設每分鐘 1200 次，Redis 連不上時放行）。
@@ -1050,6 +2078,8 @@
 
 ## [0.6.59] - 2026-10-01
 
+**安全公告**（2026-11-05 發布）：[GHSA-vp8w-xfgq-69rh](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-vp8w-xfgq-69rh)、[GHSA-px84-gq6c-8w22](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-px84-gq6c-8w22)
+
 CodeQL 判讀後的資安修正：出站請求可以用 IPv4 對映的 IPv6 位址打到伺服器自己、位址檢查改在連線當下（沒有
 DNS rebinding 的空窗）、轉址不再把整合權杖帶到別的主機、一般帳號看到的 AI 錯誤改成代碼。LibreNMS 可以依 ARP 表
 自動建立 IP（預設關閉；要交換器 MAC 表最近也看過，避免 ARP 快取很久才清造成的殘留）；「未授權 IP」不再對大型 ARP
@@ -1292,6 +2322,8 @@ FortiGate、Palo Alto、MikroTik 的站對站 VPN 畫上拓樸圖；MikroTik 第
 - OUI 搜尋沒帶條件時回 500，改為 400。
 
 ## [0.6.54] - 2026-09-29
+
+**安全公告**（2026-11-05 發布）：[GHSA-p979-6ff6-rf28](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-p979-6ff6-rf28)
 
 ### 新增
 - **IP 探測加入 Recog 指紋庫（選用）**：探測會把主機自己回的文字（SSH banner、HTTP `Server` 標頭、網頁標題、
@@ -3374,7 +4406,7 @@ token 時都會被擋；自助改密碼要驗舊密碼；權限指派與群組�
 
 ### 變更
 - `list_ip_requests` 改用共用的權限分層（全域讀取）判定可見範圍，不再自建一套管理員判斷，避免工具與 REST 端點日後各自演化。
-- 使用者清單的帳號欄不再重複顯示領域後綴（`jason@ldap` 顯示為 `jason`），因為認證方式已有獨立欄位；實際儲存的帳號不變，滑鼠停留仍可看到完整值。
+- 使用者清單的帳號欄不再重複顯示領域後綴（`alice@ldap` 顯示為 `alice`），因為認證方式已有獨立欄位；實際儲存的帳號不變，滑鼠停留仍可看到完整值。
 
 ## [0.5.193] - 2026-08-18
 
@@ -4231,6 +5263,8 @@ token 時都會被擋；自助改密碼要驗舊密碼；權限指派與群組�
 - 安裝/升級不需任何改動，也沒有 migration。
 
 ## [0.5.116] - 2026-07-30
+
+**安全公告**（2026-11-05 發布）：[GHSA-75w9-p7q7-7c25](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-75w9-p7q7-7c25)、[GHSA-m2gg-gf9p-v54p](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-m2gg-gf9p-v54p)
 
 ### 安全性
 - **API 權杖的 `scopes` 現在真的生效了。** 這個欄位一直存在、也可以填，但**整個程式庫從來沒有任何地方讀取它**：填了 `scopes: ["read"]` 的權杖照樣能刪子網路，因為權杖單純繼承擁有者的完整 RBAC 權限。現在唯讀權杖遇到 `POST`/`PATCH`/`PUT`/`DELETE` 一律回 `403`，三個會接受 `jt_` 權杖的地方都補上了：REST API、phpIPAM 相容層，以及 MCP（JSON-RPC 永遠是 `POST`，所以改走它既有的唯讀模式）。

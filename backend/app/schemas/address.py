@@ -91,6 +91,16 @@ class IPAddressBase(StrictModel):
 
 
 class IPAddressCreate(IPAddressBase):
+    # 主控台開關：新增視窗跟編輯一樣顯示，以前新增格式沒有它們，選了也存不進去（2026-11-21）
+    ssh_enabled: bool = False
+    sftp_enabled: bool = False
+    rdp_enabled: bool = False
+    vnc_enabled: bool = False
+    novnc_enabled: bool = False
+    bmc_enabled: bool = False
+    rustdesk_enabled: bool = False
+    is_dhcp_server: bool = False
+
     @field_validator("hostname")
     @classmethod
     def _hostname_strict(cls, v: str | None) -> str | None:
@@ -118,6 +128,8 @@ class IPAddressUpdate(StrictModel):
     mac: str | None = None
     owner: Annotated[str | None, Field(max_length=128)] = None
     device_id: uuid.UUID | None = None
+    # 共用給裝置群組：給群組 id＝共用給它（設備欄自動是代表裝置）；給 null＝退出群組（留在原本的代表裝置上）
+    device_group_id: uuid.UUID | None = None
     switch_port: Annotated[str | None, Field(max_length=64)] = None
     exclude_from_ping: bool | None = None
     liveness_from_device: bool | None = None
@@ -207,6 +219,10 @@ class IPAddressRead(IPAddressBase):
     last_seen_wazuh: datetime | None = None
     #: Zabbix 最後一次回報可用（server 端輪詢維護）
     last_seen_zabbix: datetime | None = None
+    #: Checkmk 最後一次檢查到主機 UP（監控核心輪詢維護）
+    last_seen_checkmk: datetime | None = None
+    #: Kubernetes 節點最後一次回報 Ready
+    last_seen_k8s: datetime | None = None
     #: 防火牆給的逐來源觀測時間：`{"arp:opnsense": "…", "lease:pfsense": "…"}`。
     #: 這些原本全都被寫進 last_seen_scanner，畫面上就變成沒有掃描代理卻顯示
     #: 「上線 (scanner)」（見 services/arp_seen.py）。
@@ -232,6 +248,8 @@ class IPAddressRead(IPAddressBase):
     rustdesk: dict[str, Any] | None = None
     # 這個 IP 沒有 RustDesk 裝置、但同一台裝置的其他 IP 有：[{address_id, ip, rustdesk_id, enabled}]（只列看得到的）
     rustdesk_elsewhere: list[dict[str, Any]] = Field(default_factory=list)
+    # 這台主機的憑證派送：{agents: [...], push_targets: [...]}（services/cert_delivery）；看不到或沒有＝None
+    cert_delivery: dict[str, Any] | None = None
     ssh_available: bool = False
     # SFTP 檔案傳輸：是否已啟用 + 目前使用者是否可用
     sftp_enabled: bool = False
@@ -253,9 +271,14 @@ class IPAddressRead(IPAddressBase):
     rustdesk_enabled: bool = False
     # 連線管理頁：相容 RustDesk 的網頁連線可用（IP 啟用、對應到裝置、伺服器開放網頁連線、使用者有權限）
     rustdesk_web_available: bool = False
+    # 瀏覽器連 PC 上的 Sunshine：全站與這個 IP 都開啟，而且使用者在可連線名單裡
+    sunshine_available: bool = False
     # 後端從 oui_vendors 表 lookup 帶上來；前端不用自己查
     mac_vendor: str | None = None
     # 關聯裝置名稱（清單顯示用，前端不用再查）
     device_name: str | None = None
+    # 共用給裝置群組（堆疊／HA；device_id 是群組的代表裝置）
+    device_group_id: uuid.UUID | None = None
+    device_group_name: str | None = None
     created_at: datetime
     updated_at: datetime

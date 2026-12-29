@@ -6,7 +6,12 @@
 - 推之前連得到、推完一直不是新版（或連不到）→ 呼叫 driver 的 rollback 換回原本的憑證 → rolled_back。
 - 推之前就連不到（例如 SSL VPN 埠只開在外網）→ 沒辦法確認，不換回 → unverified。
 - 只匯入、不換上（driver 回 rollback=None）→ unverified（設備上有了，但還沒有服務在用）。
+- 只寫進候選設定、等管理員自己套用（Palo Alto commit=false）→ staged，不驗證也不撤回。
+- 一次換好幾個服務（FortiGate 管理介面＋SSL VPN）→ 每個都確認；有一個沒換上就整次換回。
+- 換回去之後再連一次，確認出示的回到原本那張；沒回去 → error（certpush_rollback_unconfirmed），要人去看。
+- 同一個目標同時只推一次（手動與排程撞在一起時，後來的直接回 busy，不動設備也不改紀錄）。
 每次推送都留稽核（不含私鑰），失敗發 cert.push_failed 通知，成功發 cert.deployed。
+2026-11-03 外部審查後補上：多位址確認、換回後確認、staged、互斥。
 """
 from __future__ import annotations
 
@@ -32,6 +37,8 @@ from app.services.cert_push.drivers import DRIVERS
 
 VERIFY_TRIES = 10
 VERIFY_INTERVAL_S = 3.0
+#: 換回去之後確認幾次
+ROLLBACK_TRIES = 6
 #: 自動推送失敗後，隔多久才再試（避免每輪同步都去敲設備）
 RETRY_AFTER = timedelta(hours=1)
 SECRET_TYPE = "cert_push_target"  # noqa: S105 -- encrypted_secrets 的物件類型名稱，不是密碼
@@ -79,6 +86,8 @@ def _auth_headers(kind: str, secret: dict[str, str]) -> dict[str, str]:
         return {"X-PAN-KEY": secret.get("api_key", "")}
     if kind == "pfsense":
         return {"X-API-Key": secret.get("api_key", "")}
+    if kind == "netscaler":
+        return {"X-NITRO-USER": secret.get("api_key", ""), "X-NITRO-PASS": secret.get("api_secret", "")}
     return {}
 
 
@@ -101,6 +110,20 @@ def make_http(target: CertPushTarget, secret: dict[str, str]):
     return call
 
 
+def lock_key(target_id: Any) -> int:
+    """PostgreSQL advisory lock 的鍵（有號 64 位元）：同一個目標同時只推一次。"""
+    h = hashlib.sha256(f"cert_push:{target_id}".encode()).digest()
+    return int.from_bytes(h[:8], "big", signed=True)
+
+
+def _custom_endpoint(target: CertPushTarget) -> tuple[str, int] | None:
+    raw = (target.verify_endpoint or "").strip()
+    if not raw:
+        return None
+    u = urlsplit(raw if "://" in raw else f"https://{raw}")
+    return (u.hostname or ""), (u.port or 443)
+
+
 def verify_address(target: CertPushTarget) -> tuple[str, int]:
     raw = (target.verify_endpoint or "").strip()
     if raw:
@@ -110,29 +133,60 @@ def verify_address(target: CertPushTarget) -> tuple[str, int]:
     return (u.hostname or ""), (u.port or 443)
 
 
+#: 最近一次連不到的原因（DNS 解析不到、被拒絕、逾時、被對外連線規則擋下…），步驟明細寫出來。
+#: 2026-11-07：確認位址的 DNS 沒設，畫面只寫 unreachable，看不出是哪裡的問題
+_PROBE_ERRORS: dict[tuple[str, int], str] = {}
+
+
+def probe_error(host: str, port: int) -> str:
+    return _PROBE_ERRORS.get((host, port), "")
+
+
+def _why(host: str, port: int, reason: str) -> None:
+    if len(_PROBE_ERRORS) > 500:
+        _PROBE_ERRORS.clear()
+    _PROBE_ERRORS[(host, port)] = reason[:200]
+
+
 async def presented_fingerprint(host: str, port: int, timeout: float = 8.0) -> str | None:
-    """連過去讀對方出示的憑證，回 SHA-256 指紋（小寫十六進位，與 CertVersion 相同）；連不到回 None。
-    只讀不驗（自簽、名稱不符照樣讀得到）—— 這裡要知道的是「它現在用的是哪一張」，不是「它可不可信」。"""
+    """連過去讀對方出示的憑證，回 SHA-256 指紋（小寫十六進位，與 CertVersion 相同）；連不到回 None，
+    原因記在 probe_error()。只讀不驗（自簽、名稱不符照樣讀得到）—— 這裡要知道的是「它現在用的是哪一張」，
+    不是「它可不可信」。"""
     # 先解析並檢查位址（core/net_guard），再連「檢查過的那個位址」：不然 DNS 在檢查與連線之間換掉就繞過了
     from app.core import net_guard
+    _PROBE_ERRORS.pop((host, port), None)
     try:
         addrs = await net_guard.acheck_target(host, port)
-    except UnsafeOutboundURL:
+    except UnsafeOutboundURL as exc:
+        _why(host, port, str(exc))
         return None
     if not addrs:
+        _why(host, port, f"no address for {host}")
         return None
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     try:
         _r, w = await asyncio.wait_for(asyncio.open_connection(str(addrs[0]), port, ssl=ctx, server_hostname=host), timeout)
-    except (TimeoutError, OSError, ssl.SSLError):
+    except TimeoutError:
+        _why(host, port, f"no answer from {addrs[0]}:{port} within {timeout:g}s")
+        return None
+    except ssl.SSLError as exc:
+        _why(host, port, f"TLS handshake failed: {exc.reason or exc}")
+        return None
+    except OSError as exc:
+        _why(host, port, f"{addrs[0]}:{port}: {exc.strerror or exc}")
         return None
     try:
         der = w.get_extra_info("ssl_object").getpeercert(binary_form=True)
     finally:
         w.close()
     return hashlib.sha256(der).hexdigest() if der else None
+
+
+def _unreachable(host: str, port: int) -> str:
+    why = probe_error(host, port)
+    return f"unreachable ({why})" if why else "unreachable"
 
 
 async def _current(session: AsyncSession, cert_id: Any) -> CertVersion | None:
@@ -149,10 +203,17 @@ async def _bundle(session: AsyncSession, cert: Certificate, ver: CertVersion) ->
 
 async def push_target(session: AsyncSession, target: CertPushTarget, *, actor_user_id: Any = None,
                       request_id: str | None = None, trigger: str = "manual",
-                      probe=presented_fingerprint) -> dict[str, Any]:
-    """推一個目標並記錄結果。回 {status, fingerprint, steps, error}。呼叫端負責 commit。"""
-    steps = Steps()
+                      probe=presented_fingerprint, progress: Any = None) -> dict[str, Any]:
+    """推一個目標並記錄結果。回 {status, fingerprint, steps, error}。呼叫端負責 commit。
+
+    progress(items, stage)：每完成一步、每換一個階段就叫一次（背景作業拿來即時顯示做到哪裡）。"""
+    steps = Steps(listener=progress)
     status, error, fp = "error", None, None
+    from sqlalchemy import text
+    got = (await session.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": lock_key(target.id)})).scalar()
+    if not got:
+        # 另一個推送（手動或排程）正在推同一台：不碰設備、不改紀錄
+        return {"status": "busy", "fingerprint": None, "error": "certpush_busy", "steps": []}
     cert = await session.get(Certificate, target.certificate_id)
     ver = await _current(session, target.certificate_id) if cert else None
     try:
@@ -163,37 +224,106 @@ async def push_target(session: AsyncSession, target: CertPushTarget, *, actor_us
         driver_cls = DRIVERS.get(target.kind)
         if driver_cls is None:
             raise PushError("load", "certpush_unknown_kind", target.kind)
-        host, port = verify_address(target)
-        verify = (target.options or {}).get("verify", True) is not False
-        before = await probe(host, port) if verify else None
-        steps.ok("probe_before", f"{host}:{port} {'reachable' if before else 'unreachable'}")
         driver = driver_cls(make_http(target, await load_secret(session, target.id)), target.options or {})
-        rollback = await driver.push(bundle, steps)
-        if rollback is None or not verify:
-            status = "unverified"
+        api = urlsplit(target.api_url)
+        api_ep = ((api.hostname or ""), (api.port or 443))
+        custom = _custom_endpoint(target)
+        if hasattr(driver, "prepare"):
+            # 確認位址要先問設備才知道（NetScaler：這張 certkey 綁在哪些虛擬伺服器、IP 與埠）
+            await driver.prepare()
+        if hasattr(driver, "verify_endpoints"):
+            eps = driver.verify_endpoints(api_ep, custom)
+            skipped = driver.unverifiable(custom)
         else:
-            seen = None
-            for i in range(VERIFY_TRIES):
-                seen = await probe(host, port)
-                if seen == fp:
-                    break
-                if i < VERIFY_TRIES - 1:
-                    await asyncio.sleep(VERIFY_INTERVAL_S)
-            if seen == fp:
-                steps.ok("verify", f"{host}:{port} presents {fp[:16]}")
-                status = "ok"
-            elif before is None and seen is None:
-                steps.ok("verify", f"{host}:{port} unreachable before and after; not verified")
-                status = "unverified"
+            eps, skipped = [("service", *verify_address(target))], []
+        verify = (target.options or {}).get("verify", True) is not False
+        soft = (driver.soft_verify_endpoints(api_ep, custom)
+                if verify and not eps and hasattr(driver, "soft_verify_endpoints") else [])
+        before: dict[str, str | None] = {}
+        if verify and eps:
+            steps.stage("probe_before")
+        for label, host, port in (eps if verify else []):
+            before[label] = await probe(host, port)
+            if before[label]:
+                steps.ok("probe_before", f"{label} {host}:{port} reachable")
             else:
-                steps.fail("verify", "certpush_verify_failed", f"{host}:{port} presents {(seen or 'nothing')[:16]}")
+                # 連不到不打勾，寫出原因（2026-11-07 截圖：「✓ 推之前先連一次（… unreachable）」）
+                steps.warn("probe_before", "certpush_probe_unreachable",
+                           f"{label} {host}:{port} {_unreachable(host, port)}")
+        steps.stage("push")
+        rollback = await driver.push(bundle, steps)
+        steps.stage("verify")
+        if getattr(driver, "staged", False):
+            status = "staged"
+        elif rollback is None or not verify or not eps:
+            # 沒確認到的要講清楚為什麼，不可以打勾（以前全部 steps.ok，狀態寫未確認、明細卻全是綠勾）
+            status = "unverified"
+            if not verify:
+                steps.warn("verify", "certpush_verify_disabled", "verify turned off for this target")
+            elif soft and rollback is not None:
+                # 軟性確認（見 OPNsenseDriver.soft_verify_endpoints）：對得上算確認，對不上只警示、不換回
+                good = True
+                for label, host, port in soft:
+                    seen = None
+                    for i in range(VERIFY_TRIES):
+                        seen = await probe(host, port)
+                        if seen == fp:
+                            break
+                        if i < VERIFY_TRIES - 1:
+                            await asyncio.sleep(VERIFY_INTERVAL_S)
+                    if seen == fp:
+                        steps.ok("verify", f"{label} {host}:{port} presents {fp[:16]}")
+                    else:
+                        steps.warn("verify", "certpush_verify_webgui_old",
+                                   f"{label} {host}:{port} presents {(seen or 'nothing')[:16]}; not rolled back")
+                        good = False
+                status = "ok" if good else "unverified"
+            else:
+                if rollback is None and eps:
+                    steps.warn("verify", "certpush_verify_no_rollback", "nothing to roll back to; not verified")
+                for s in skipped or ([] if eps else ["service"]):
+                    steps.warn("verify", "certpush_verify_no_address", f"{s}: no verify address; not verified")
+        else:
+            failed, unknown = [], []
+            for label, host, port in eps:
+                seen = None
+                for i in range(VERIFY_TRIES):
+                    seen = await probe(host, port)
+                    if seen == fp:
+                        break
+                    if i < VERIFY_TRIES - 1:
+                        await asyncio.sleep(VERIFY_INTERVAL_S)
+                if seen == fp:
+                    steps.ok("verify", f"{label} {host}:{port} presents {fp[:16]}")
+                elif before.get(label) is None and seen is None:
+                    why = probe_error(host, port)
+                    steps.warn("verify", "certpush_verify_unreachable",
+                               f"{label} {host}:{port} unreachable before and after"
+                               + (f" ({why})" if why else "") + "; not verified")
+                    unknown.append(label)
+                else:
+                    steps.fail("verify", "certpush_verify_failed",
+                               f"{label} {host}:{port} presents {(seen or 'nothing')[:16]}")
+                    failed.append(label)
+            for s in skipped:
+                steps.warn("verify", "certpush_verify_no_address", f"{s}: no verify address; not verified")
+            if failed:
+                steps.stage("rollback")
                 try:
                     await rollback()
                     steps.ok("rollback")
-                    status, error = "rolled_back", "certpush_verify_failed"
                 except PushError as exc:
                     steps.fail("rollback", exc.code, exc.detail)
                     status, error = "error", "certpush_rollback_failed"
+                else:
+                    # 換回去之後確認真的回到原本那張（以前只看 API 有沒有回成功）
+                    back = await _confirm_restored(eps, before, probe, steps)
+                    status, error = ("rolled_back", "certpush_verify_failed") if back \
+                        else ("error", "certpush_rollback_unconfirmed")
+            elif unknown or skipped:
+                status = "unverified"
+            else:
+                status = "ok"
     except PushError as exc:
         steps.fail(exc.step, exc.code, exc.detail)
         status, error = "error", exc.code
@@ -202,10 +332,34 @@ async def push_target(session: AsyncSession, target: CertPushTarget, *, actor_us
     target.last_status = status
     target.last_error = error
     target.last_steps = steps.items
-    if status in ("ok", "unverified"):
-        target.last_fingerprint = fp
+    if status in ("ok", "unverified", "staged"):
+        target.last_fingerprint = fp            # 自動推送不再重推同一版；畫面另依狀態寫「未確認 / 待 commit」
     await _audit_and_notify(session, target, cert, status, fp, error, actor_user_id, request_id, trigger)
     return {"status": status, "fingerprint": fp, "error": error, "steps": steps.items}
+
+
+async def _confirm_restored(eps: list[tuple[str, str, int]], before: dict[str, str | None], probe: Any,
+                            steps: Steps) -> bool:
+    """換回去之後：推之前連得到的位址，要再出示原本那張才算換回。"""
+    ok = True
+    for label, host, port in eps:
+        want = before.get(label)
+        if want is None:
+            continue
+        seen = None
+        for i in range(ROLLBACK_TRIES):
+            seen = await probe(host, port)
+            if seen == want:
+                break
+            if i < ROLLBACK_TRIES - 1:
+                await asyncio.sleep(VERIFY_INTERVAL_S)
+        if seen == want:
+            steps.ok("rollback_verify", f"{label} {host}:{port} presents the original {want[:16]}")
+        else:
+            steps.fail("rollback_verify", "certpush_rollback_unconfirmed",
+                       f"{label} {host}:{port} presents {(seen or 'nothing')[:16]}")
+            ok = False
+    return ok
 
 
 async def _audit_and_notify(session: AsyncSession, target: CertPushTarget, cert: Certificate | None, status: str,
@@ -225,12 +379,11 @@ async def _audit_and_notify(session: AsyncSession, target: CertPushTarget, cert:
             title=f"憑證推送失敗：{target.name}", body=f"{cert.name if cert else ''} → {target.kind} {target.api_url}（{error}）",
             link="/certificates", title_key="notif.cert_push_failed",
             params={"target": target.name, "certificate": cert.name if cert else "", "error": error or ""})
-    elif status == "ok":
-        await notify_admins_event(
-            session, event="cert.deployed", severity="info",
-            title=f"憑證已推送：{target.name}", body=f"{cert.name if cert else ''} → {target.kind} {target.api_url}",
-            link="/certificates", title_key="notif.cert_pushed",
-            params={"target": target.name, "certificate": cert.name if cert else ""})
+    elif status == "ok" and cert is not None and fp:
+        # 成功先記下來，跟同一批的代理一起合併成一則通知（services/cert_deploy_digest）
+        from app.services import cert_deploy_digest
+        await cert_deploy_digest.record(session, cert=cert.name, fingerprint=fp, target=target.name,
+                                        service=target.kind, source="push")
 
 
 async def due_targets(session: AsyncSession, now: datetime | None = None) -> list[CertPushTarget]:

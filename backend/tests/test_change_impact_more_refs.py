@@ -73,6 +73,7 @@ async def test_newer_integration_endpoints_are_listed(db_session, admin_user) ->
     from app.models.isoinsight import IsoInsightSource
     from app.models.notification import WebhookSubscription
     from app.models.ocs import OcsServer
+    from app.models.relay_node import RelayNode
     from app.models.rustdesk import RustDeskServer
     from app.models.scan_agent import ScanAgent
     from app.models.virt import ProxmoxInstance
@@ -89,6 +90,7 @@ async def test_newer_integration_endpoints_are_listed(db_session, admin_user) ->
         OcsServer(name=f"ocs-{t}", base_url="https://192.0.2.3", db_host=OLD),
         RustDeskServer(name=f"rd-{t}", hbbs_host=f"{OLD}:21116", relay_host=f"{OLD}:21117"),
         ScanAgent(name=f"agent-{t}", agent_url=f"https://{OLD}:8443"),
+        RelayNode(name=f"relay-{t}", public_url=f"https://{OLD}:9443"),
         WebhookSubscription(name=f"hook-{t}", target_url=f"https://{OLD}/hooks/ipam", secret_enc=b"x",
                             secret_nonce=b"x"),
     ])
@@ -96,7 +98,7 @@ async def test_newer_integration_endpoints_are_listed(db_session, admin_user) ->
     got = {(f.params["kind"], f.params["field"]) for f in _by_rule(res, "config.integration_endpoint")}
     assert {("adguard", "api_url"), ("isoinsight", "base_url"), ("proxmox", "extra_api_urls"),
             ("ocs", "db_host"), ("rustdesk", "hbbs_host"), ("rustdesk", "relay_host"),
-            ("scan_agent", "agent_url"), ("webhook", "target_url")} <= got
+            ("scan_agent", "agent_url"), ("relay_node", "public_url"), ("webhook", "target_url")} <= got
     # PVE 主網址不是這個位址，不可以因為其他節點有它就連主網址一起列
     assert ("proxmox", "api_url") not in got
 
@@ -373,6 +375,21 @@ async def test_wazuh_agent_registered_with_a_fixed_address(db_session, admin_use
     assert {f.subject_label for f in _by_rule(res, "monitoring.wazuh_agent")} == {"erp", "erp-any"}
 
 
+# ─────────────────── Sunshine 的配對綁在位址上 ───────────────────
+
+async def test_sunshine_pairing_is_listed(db_session, admin_user) -> None:
+    from app.models.sunshine import SunshineHost
+    sub, root = await _root(db_session)
+    other = IPAddress(subnet_id=sub.id, ip="198.51.100.99", state="used")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add_all([
+        SunshineHost(address_id=root.id, host_name="game-pc", pair_state="paired", paired_address=OLD),
+        SunshineHost(address_id=other.id, host_name="other-pc", pair_state="paired", paired_address="198.51.100.99")])
+    res = await _run(db_session, admin_user, root)
+    assert [f.subject_label for f in _by_rule(res, "config.sunshine_host")] == ["game-pc"]
+
+
 # ─────────────────── 新位址的 DHCP 保留／集區：整合範圍要看「目標子網路」 ───────────────────
 
 async def _overlap_pair(db):  # type: ignore[no-untyped-def]
@@ -418,3 +435,32 @@ async def test_unscoped_dhcp_in_an_overlap_is_inferred_not_certain(db_session, a
     f = _by_rule(res, "dhcp.new_ip_reserved")
     assert len(f) == 1 and f[0].strength == "inferred", ([x.rule_id for x in res.findings], sorted({g.reason_code for g in res.gaps}))
     assert "scope_unset_overlap" in {g.reason_code for g in res.gaps}
+
+
+# ─────────────────── 憑證派送代理（2026-11-27）───────────────────
+
+async def test_cert_agent_on_the_host(db_session, admin_user) -> None:
+    """主機裝了憑證派送代理：代理會從新位址回報（不用改代理），但「近期來源 IP」會暫時出現兩個，
+    限制代理來源位址的防火牆規則要一起改 → 列成參考。只看來源位址的、另一個位址的不列。"""
+    from app.models.certificate import CertAgent
+    _sub, root = await _root(db_session)
+    db_session.add_all([
+        CertAgent(name="erp-cert", last_source_ip=OLD, last_seen_at=datetime.now(UTC) - timedelta(minutes=5)),
+        CertAgent(name="elsewhere", last_source_ip="198.51.100.99"),
+    ])
+    res = await _run(db_session, admin_user, root)
+    hits = _by_rule(res, "monitoring.cert_agent")
+    assert [f.subject_label for f in hits] == ["erp-cert"]
+    assert hits[0].rule.severity == "info"
+
+
+async def test_cert_agent_is_admin_only(db_session) -> None:
+    from app.models.certificate import CertAgent
+    from app.models.permission import Permission
+    sub, root = await _root(db_session)
+    db_session.add(CertAgent(name="erp-cert", last_source_ip=OLD))
+    u = await _user(db_session)
+    db_session.add(Permission(object_type="subnet", object_id=sub.id, principal_type="user", principal_id=u.id,
+                              level="write"))
+    res = await _run(db_session, u, root)
+    assert not _by_rule(res, "monitoring.cert_agent")

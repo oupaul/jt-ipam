@@ -12,15 +12,17 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 . "$HERE/source.env"
 DIST="$ROOT/dist/guacd/${GUACD_VERSION}-${GUACD_BUILD_REV}"
 [ -d "$DIST" ] || { echo "先跑 scripts/guacd/build.sh（找不到 $DIST）"; exit 1; }
-if [ $# -gt 0 ]; then TARGETS=("$@"); else mapfile -t TARGETS < <(grep -v '^\s*#' "$HERE/targets.txt" | grep -v '^\s*$'); fi
+# targets.txt 每行「映像 [平台]」（同 build.sh）
+if [ $# -gt 0 ]; then TARGETS=("$@"); else mapfile -t TARGETS < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$HERE/targets.txt"); fi
+platform_of() { awk -v i="$1" '$1==i && $2 != "" {print "--platform=" $2}' "$HERE/targets.txt"; }
 
 RDP_TARGET=""
 if [ -z "${NO_RDP:-}" ]; then
   docker image inspect jtipam-rdp-target >/dev/null 2>&1 || docker build -q -t jtipam-rdp-target "$ROOT/scripts/rdp-test-target" >/dev/null
-  docker rm -f jtipam-guacd-rdp-target >/dev/null 2>&1 || true
+  docker rm -f -v jtipam-guacd-rdp-target >/dev/null 2>&1 || true
   # 只綁 127.0.0.1：這台 RDP 伺服器的密碼寫在原始碼裡
   docker run -d --name jtipam-guacd-rdp-target -p 127.0.0.1:13390:3389 jtipam-rdp-target >/dev/null
-  trap 'docker rm -f jtipam-guacd-rdp-target >/dev/null 2>&1 || true' EXIT
+  trap 'docker rm -f -v jtipam-guacd-rdp-target >/dev/null 2>&1 || true' EXIT
   sleep 3
   RDP_TARGET="127.0.0.1:13390:rdpuser:TestPw-123"
 fi
@@ -29,12 +31,18 @@ fail=0
 n=0
 for img in "${TARGETS[@]}"; do
   n=$((n + 1)); port=$((14820 + n))
+  plat="$(platform_of "$img")"
   (
-    . <(docker run --rm "$img" cat /etc/os-release)
-    pkg=$(cd "$DIST" && ls "jt-ipam-guacd-${GUACD_VERSION}-${GUACD_BUILD_REV}-${ID}${VERSION_ID}-"*.tar.gz 2>/dev/null | head -1)
+    # 作業系統標籤與 build／jt-ipam.sh 同一套判斷（os-tag.sh）：RHEL 系是 el<主版號>
+    osr="$(mktemp)"
+    # shellcheck disable=SC2086
+    docker run --rm $plat "$img" cat /etc/os-release > "$osr"
+    os_tag="$(JT_IPAM_OS_RELEASE="$osr" bash -c ". '$HERE/os-tag.sh'; jt_os_tag")"; rm -f "$osr"
+    pkg=$(cd "$DIST" && ls "jt-ipam-guacd-${GUACD_VERSION}-${GUACD_BUILD_REV}-${os_tag}-"*.tar.gz 2>/dev/null | head -1)
     [ -n "$pkg" ] || { echo "FAILED $img：沒有對應的預編檔"; exit 1; }
     pkg="${pkg%.tar.gz}"
-    docker run --rm --network host -e APT_MIRROR="${APT_MIRROR:-}" -e UBUNTU_MIRROR="${UBUNTU_MIRROR:-}" \
+    # shellcheck disable=SC2086
+    docker run --rm --network host $plat -e APT_MIRROR="${APT_MIRROR:-}" -e UBUNTU_MIRROR="${UBUNTU_MIRROR:-}" \
       -e RDP_TARGET="$RDP_TARGET" -e GUACD_PORT="$port" -v "$HERE":/src:ro -v "$DIST":/dist \
       -v "$ROOT/frontend/e2e/fixtures/vnc-target.py":/vnc-target.py:ro "$img" \
       bash /src/in-container-verify.sh "$pkg" > "$DIST/.verify-${pkg}.log" 2>&1 \

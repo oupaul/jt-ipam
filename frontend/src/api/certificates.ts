@@ -41,6 +41,10 @@ export interface Certificate {
   /** 到期前幾天通知；null＝沿用全域預設 */
   expiry_warn_days: number | null;
   current_is_self_signed: boolean;
+  /** 目前版本的簽發者：完整名稱、CN（沒有 CN 時用 O）、O */
+  current_issuer?: string | null;
+  current_issuer_name?: string | null;
+  current_issuer_org?: string | null;
   current_common_name: string | null;
   current_sans: string[] | null;
   source_type: string;
@@ -72,6 +76,8 @@ export interface CertAgent {
   recent_source_ips: string[];
   multi_source_recent: boolean;
   agent_version: string | null;
+  /** 代理怎麼確認伺服器：pinned / ca / insecure；null＝舊版代理沒報 */
+  tls_mode?: string | null;
   server_agent_version: string | null;
   reported: Array<Record<string, unknown>> | null;
   has_key: boolean;
@@ -120,12 +126,20 @@ export async function downloadVersionFile(certId: string, versionId: string, fmt
   // 伺服器端已記稽核（cert_export）
   saveBlob(filename, res.data as Blob, "application/octet-stream", { source: "certificate", audited: true });
 }
+/** 上傳新版：crt [+ key] [+ chain]，或一個 PFX。key 留空＝沿用目前版本的私鑰（已有版本時）。 */
 export async function uploadVersion(
-  id: string, files: { cert: File; key: File; chain?: File | null }, allowExpired = false,
+  id: string,
+  files: { cert?: File | null; key?: File | null; chain?: File | null; pfx?: File | null; pfxPassword?: string },
+  allowExpired = false,
 ): Promise<CertVersion> {
   const fd = new FormData();
-  fd.append("cert_file", files.cert);
-  fd.append("key_file", files.key);
+  if (files.pfx) {
+    fd.append("pfx_file", files.pfx);
+    if (files.pfxPassword) fd.append("pfx_password", files.pfxPassword);
+  } else {
+    if (files.cert) fd.append("cert_file", files.cert);
+    if (files.key) fd.append("key_file", files.key);
+  }
   if (files.chain) fd.append("chain_file", files.chain);
   fd.append("allow_expired", String(allowExpired));
   const { data } = await apiClient.post(`/api/v1/certificates/${id}/versions`, fd);
@@ -193,6 +207,22 @@ export async function getCertAgentKey(id: string): Promise<{ enroll_key: string 
   const { data } = await apiClient.get(`/api/v1/cert-agents/${id}/key`);
   return data;
 }
+/** jt-ipam 自己出示的 HTTPS 憑證（只連本機），給安裝指令釘選用 */
+export interface ServerIdentity {
+  available: boolean;
+  reason?: string;
+  ca_trusted?: boolean;
+  /** 憑證鏈是公開 CA 簽的（不管主機名稱）：會定期續約，釘選的指紋續約後就對不上 */
+  chain_valid?: boolean;
+  spki_pin?: string;
+  cert_sha256?: string;
+  subject?: string;
+  not_after?: string;
+}
+export async function getServerIdentity(origin: string): Promise<ServerIdentity> {
+  const { data } = await apiClient.get(`/api/v1/cert-agents/server-identity`, { params: { origin } });
+  return data;
+}
 export async function getServerAgentVersion(): Promise<{ version: string | null; windows_version?: string | null }> {
   const { data } = await apiClient.get(`/api/v1/cert-agents/server-version`);
   return data;
@@ -215,6 +245,38 @@ export interface CertStatusDeployment {
   not_after: string | null;
   days_remaining: number | null;
 }
+/** 某個 IP／裝置的憑證派送資訊（IP 詳細資料與裝置整合資料的 cert_delivery；後端 services/cert_delivery） */
+export interface CertDeliveryAgent {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** device＝代理對應到這台裝置；source_ip＝代理最後從這個位址回報 */
+  match: "device" | "source_ip";
+  device_id: string | null;
+  last_seen_at: string | null;
+  last_source_ip: string | null;
+  agent_version: string | null;
+  tls_mode: string | null;
+  deployments: CertStatusDeployment[];
+}
+export interface CertDeliveryPushTarget {
+  id: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+  auto_push: boolean;
+  /** 比對到的欄位：api_url／verify_endpoint */
+  match: string[];
+  certificate_name: string | null;
+  last_push_at: string | null;
+  last_status: string | null;
+  up_to_date: boolean;
+  not_after: string | null;
+}
+export interface CertDelivery {
+  agents: CertDeliveryAgent[];
+  push_targets: CertDeliveryPushTarget[];
+}
 export interface CertAgentStatus {
   agent: string;
   enabled: boolean;
@@ -226,6 +288,8 @@ export interface CertAgentStatus {
   recent_source_ips: string[];
   multi_source_recent: boolean;
   agent_version: string | null;
+  /** 代理怎麼確認伺服器：pinned / ca / insecure；null＝舊版代理沒報 */
+  tls_mode?: string | null;
   server_agent_version: string | null;
   deployments: CertStatusDeployment[];
 }
@@ -235,8 +299,8 @@ export async function getCertAgentStatus(): Promise<{ agents: CertAgentStatus[] 
 }
 
 // ── 憑證推送目標（0227）：伺服器主動把憑證推到防火牆 ──
-export type CertPushKind = "fortigate" | "opnsense" | "paloalto" | "pfsense";
-export interface CertPushStep { step: string; ok: boolean; code?: string; detail?: string }
+export type CertPushKind = "fortigate" | "opnsense" | "paloalto" | "pfsense" | "netscaler";
+export interface CertPushStep { step: string; ok: boolean; warn?: boolean; code?: string; detail?: string }
 export interface CertPushTarget {
   id: string; name: string; enabled: boolean; kind: CertPushKind;
   certificate_id: string; certificate_name: string | null;

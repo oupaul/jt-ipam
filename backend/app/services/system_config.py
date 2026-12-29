@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -115,6 +115,14 @@ class LLMConfig:
     # —— 適合的模型不一定同一個。
     ai_interpret_model: str | None = None
     ai_interpret_num_ctx: int | None = None
+    # 判讀／巡檢各自的 LLM Server（使用者 2026-11-05）。位址留空＝繼承對話的供應商、位址與金鑰；
+    # 有填位址才用自己的供應商與金鑰（金鑰明文只在程序內，儲存是密文）。見 role_config。
+    ai_interpret_provider: str | None = None
+    ai_interpret_url: str | None = None
+    ai_interpret_api_key: str | None = None
+    ai_audit_provider: str | None = None
+    ai_audit_url: str | None = None
+    ai_audit_api_key: str | None = None
     # AI 對話允不允許模型先思考。預設允許（畫面顯示「思考中」，與以前相同）；關掉時每一輪都送關閉思考的
     # 參數 —— 接會思考的模型、尤其經過 LiteLLM 這類閘道時，回答快很多。巡檢與判讀一律關閉、不看這個
     chat_thinking: bool = True
@@ -123,6 +131,28 @@ class LLMConfig:
 _MCP_AAD = b"llm:mcp_api_key"
 # LLM 供應商金鑰用自己的 AAD：兩把金鑰用途不同，密文不該能互換位置使用。
 _LLM_KEY_AAD = b"llm:api_key"
+#: 判讀／巡檢可以各自接一台 LLM Server；金鑰也各用各的 AAD
+LLM_ROLES = ("interpret", "audit")
+
+
+def _role_key_aad(role: str) -> bytes:
+    return f"llm:ai_{role}_api_key".encode()
+
+
+def role_config(cfg: LLMConfig, role: str) -> LLMConfig:
+    """某個用途實際用的 LLM 連線設定：chat（對話＋嵌入）、interpret（AI 判讀）、audit（AI 巡檢）。
+
+    判讀／巡檢沒填自己的位址＝繼承對話的供應商、位址與金鑰；模型與上下文長度沒設也繼承。
+    回傳一份新的 LLMConfig（chat_model／num_ctx 換成這個用途的），送請求的程式不用分辨用途。"""
+    if role not in LLM_ROLES:
+        return cfg
+    model = getattr(cfg, f"ai_{role}_model") or cfg.chat_model
+    num_ctx = getattr(cfg, f"ai_{role}_num_ctx") or cfg.num_ctx
+    url = getattr(cfg, f"ai_{role}_url")
+    if url:
+        return replace(cfg, provider=getattr(cfg, f"ai_{role}_provider") or "ollama", url=url,
+                       api_key=getattr(cfg, f"ai_{role}_api_key"), chat_model=model, num_ctx=num_ctx)
+    return replace(cfg, chat_model=model, num_ctx=num_ctx)
 
 
 def _enc(plain: str, aad: bytes) -> str:
@@ -240,6 +270,18 @@ async def get_llm_config(session: AsyncSession) -> LLMConfig:
                 cfg.ai_interpret_num_ctx = n if n > 0 else None
             except (ValueError, TypeError):
                 pass
+        for role in LLM_ROLES:
+            # 供應商與金鑰照實讀回，不管填了位址沒有：畫面每改一欄就存一次，先選「OpenAI 相容端點」、
+            # 還沒填位址時，以前讀回的供應商是空的 → 畫面跳回 Ollama（使用者 2026-11-07）。
+            # 要不要用自己的 server 仍然只看位址（role_config）
+            if v.get(f"ai_{role}_url"):
+                setattr(cfg, f"ai_{role}_url", str(v[f"ai_{role}_url"]))
+            if v.get(f"ai_{role}_provider") in ("ollama", "openai"):
+                setattr(cfg, f"ai_{role}_provider", str(v[f"ai_{role}_provider"]))
+            elif v.get(f"ai_{role}_url"):
+                setattr(cfg, f"ai_{role}_provider", "ollama")
+            if v.get(f"ai_{role}_api_key_enc"):
+                setattr(cfg, f"ai_{role}_api_key", _dec(str(v[f"ai_{role}_api_key_enc"]), _role_key_aad(role)))
         if isinstance(v.get("ai_audit_times"), list):
             times = normalize_times(v["ai_audit_times"])
             if times:
@@ -285,6 +327,12 @@ async def set_llm_config(
     chat_thinking: bool | None = None,
     provider: str | None = None,
     api_key: str | None = None,
+    ai_interpret_provider: str | None = None,
+    ai_interpret_url: str | None = None,
+    ai_interpret_api_key: str | None = None,
+    ai_audit_provider: str | None = None,
+    ai_audit_url: str | None = None,
+    ai_audit_api_key: str | None = None,
     updated_by_user_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     row = await session.get(SystemSetting, LLM_KEY)
@@ -335,6 +383,23 @@ async def set_llm_config(
         key = api_key.strip()
         current.pop("api_key", None)          # 順手清掉可能存在的舊明文欄位
         current["api_key_enc"] = _enc(key, _LLM_KEY_AAD) if key else None
+    # 判讀／巡檢自己的 LLM Server。位址清成空字串＝回到繼承對話設定，供應商與金鑰一起清掉
+    # （用不到的金鑰不要留著）；金鑰 None＝不動、空字串＝清掉，同對話的金鑰
+    roles = {"interpret": (ai_interpret_provider, ai_interpret_url, ai_interpret_api_key),
+             "audit": (ai_audit_provider, ai_audit_url, ai_audit_api_key)}
+    for role, (r_provider, r_url, r_key) in roles.items():
+        if r_provider in ("ollama", "openai"):
+            current[f"ai_{role}_provider"] = r_provider
+        if r_key is not None:
+            k = r_key.strip()
+            current[f"ai_{role}_api_key_enc"] = _enc(k, _role_key_aad(role)) if k else None
+        if r_url is not None:
+            u = str(r_url).strip().rstrip("/")
+            if u:
+                current[f"ai_{role}_url"] = u
+            else:
+                for suffix in ("url", "provider", "api_key_enc"):
+                    current.pop(f"ai_{role}_{suffix}", None)
     if timeout is not None: current["timeout"] = float(timeout)
     if num_ctx is not None: current["num_ctx"] = int(num_ctx) if int(num_ctx) > 0 else None
     if mcp_external_enabled is not None: current["mcp_external_enabled"] = bool(mcp_external_enabled)
@@ -1648,7 +1713,7 @@ _NOTIFY_BOOL_KEYS = (
     "teams_enabled", "nextcloud_enabled", "zulip_enabled", "webhook_enabled",
 )
 _NOTIFY_STR_KEYS = (
-    "smtp_host", "smtp_username", "smtp_from",
+    "smtp_host", "smtp_username", "smtp_from", "smtp_ca_cert_pem",
     "telegram_chat_id", "nextcloud_url", "nextcloud_token",
     "zulip_site", "zulip_bot_email", "zulip_stream", "zulip_topic",
 )
@@ -1683,6 +1748,7 @@ def _dec_smtp(blob: str) -> str | None:
 def _default_notify() -> dict[str, Any]:
     cfg: dict[str, Any] = dict.fromkeys(_NOTIFY_BOOL_KEYS, False)
     cfg.update({"smtp_port": 587, "smtp_tls": "starttls"})  # none/starttls/tls
+    cfg["smtp_verify_tls"] = True      # 預設驗證；舊站台沒存過這個鍵也是驗證
     for k in _NOTIFY_STR_KEYS:
         cfg[k] = None
     for enc in _NOTIFY_SECRETS.values():
@@ -1707,6 +1773,8 @@ async def get_notification_channels(session: AsyncSession) -> dict[str, Any]:
             cfg["smtp_port"] = v["smtp_port"]
         if v.get("smtp_tls") in ("none", "starttls", "tls"):
             cfg["smtp_tls"] = v["smtp_tls"]
+        if isinstance(v.get("smtp_verify_tls"), bool):
+            cfg["smtp_verify_tls"] = v["smtp_verify_tls"]
         for k in (*_NOTIFY_STR_KEYS, *_NOTIFY_SECRETS.values()):
             if isinstance(v.get(k), str) and v[k]:
                 cfg[k] = v[k]
@@ -1726,7 +1794,7 @@ async def set_notification_channels(
         row = SystemSetting(key=NOTIFY_CH_KEY, value={}, updated_by=updated_by_user_id)
         session.add(row)
     val = dict(row.value or {})
-    for k in (*_NOTIFY_BOOL_KEYS, "smtp_port", "smtp_tls", *_NOTIFY_STR_KEYS):
+    for k in (*_NOTIFY_BOOL_KEYS, "smtp_port", "smtp_tls", "smtp_verify_tls", *_NOTIFY_STR_KEYS):
         if k in data:
             val[k] = data[k]
     # 密鑰：給了非空字串才更新（空字串/未給 = 保留原本）；明確傳 null/"" 清除
@@ -1766,7 +1834,9 @@ ANOMALY_EVENTS: tuple[str, ...] = (
     "anomaly.rogue_dhcp",
     "anomaly.external_exposure",
     "anomaly.dangling_dns",
+    "anomaly.public_dns",
     "anomaly.duplicate_ip_records",
+    "anomaly.k8s_conflicts",
     "anomaly.suspicious_changes",
     "anomaly.fw_rule_rot",
     "anomaly.mac_flapping",
@@ -1784,6 +1854,10 @@ NOTIFY_EVENTS: tuple[tuple[str, bool, bool], ...] = (
     ("cert.expiring", True, False),        # 憑證即將到期 / 已過期
     # API 權杖、對外 MCP 金鑰、DSV／機櫃嵌入權杖即將到期（14／7／1 天與當天各一次）
     ("credential.expiring", True, False),
+    ("device.lifecycle", True, False),     # 裝置保固或停止支援即將到期（90／30／7 天與當天，合成一則）
+    ("domain.expiring", True, False),      # 網域即將到期 / 已到期（30／14／7／1 天與當天各一次）
+    ("maintenance.started", True, False),  # 維護排程開始（範圍內告警暫時靜音）
+    ("maintenance.ended", True, False),    # 維護排程結束（附期間靜音幾則、仍未恢復幾則）
     ("cert.deployed", True, False),        # 代理成功部署新憑證
     ("cert.drift", True, False),           # 憑證飄移（某代理未套到最新版）
     ("cert.push_failed", True, False),     # 憑證推送到防火牆失敗或確認不到而換回（0227）
@@ -1798,6 +1872,8 @@ NOTIFY_EVENTS: tuple[tuple[str, bool, bool], ...] = (
     ("identify.done", True, False),            # 自己發起的 IP 探測完成／失敗（只通知發起人）
     ("system.health", True, False),            # 系統檢查未通過／恢復
     ("dhcp.pool_exhausted", True, False),      # DHCP 集區快用完／回到門檻以下
+    ("tunnel.down", True, False),              # Cloudflare Tunnel 中斷／恢復（services/tunnel_alert）
+    ("public_dns.changed", True, False),       # 公開 DNS 的紀錄有異動（services/public_dns_changes，2026-12-23）
     ("external_dns.changed", True, False),     # 對外網域在外部 DNS 的解析變了（外部 DNS 解析，2026-10-19）
     ("jump_host.key_changed", True, True),     # 跳板主機金鑰改變（資安事件，預設連 Email 都開）
     ("cert.fetch_failed", True, False),        # 憑證來源抓取失敗／恢復
@@ -1811,6 +1887,8 @@ NOTIFY_EVENTS: tuple[tuple[str, bool, bool], ...] = (
     ("security.brute_force", True, False),
     # RustDesk 客戶端回報的告警（密碼一分鐘錯 6 次、累計 30 次、允許清單違規…）；同一台同一類 10 分鐘內只發一次
     ("rustdesk.alarm", True, False),
+    ("sunshine.quit_failed", True, False),     # 斷線後結束不了 PC 上的程式，虛擬螢幕可能沒還原（sunshine_sessions）
+    ("relay_node.offline", True, False),       # 啟用中的轉送節點超過 90 秒沒有回報（relay_nodes）
     # IP 變更評估：送審通知審核人（跟 IP 申請一樣預設連 Email）、覆核結果通知建立者
     ("change_impact.submitted", True, True),
     ("change_impact.reviewed", True, False),

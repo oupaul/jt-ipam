@@ -76,6 +76,21 @@
   /* 頂列固定一行：放不下時先把 GitHub、再把語言收進選單（頁尾程式量寬度決定；三種語言的字寬不同）。
      2026-10-10 使用者：topbar 不要換行。選擇器多一層 nav 是為了蓋過各頁 560px 那條換行規則。 */
   .mnav .m-gh,.mnav .m-lang{display:none}
+  /* 寬螢幕也照實際寬度收：英文版連結多，超過收合寬度照樣排不下一行、連 logo 都被擠成兩行（2026-11-04 使用者）。
+     nav-c0 由頁尾的程式量過寬度才加；收合後的樣子跟窄螢幕一樣（連結進「選單」）。 */
+  nav .brand{flex:0 0 auto;white-space:nowrap}
+  /* 頂列可以比內文寬：寬螢幕上英文、日文的連結才放得下一行，不必收進選單 */
+  nav .wrap.nav-in{max-width:1360px}
+  nav.nav-c0 .nav-in{flex-wrap:nowrap}
+  nav.nav-c0 .nav-links{flex-wrap:nowrap;gap:8px}
+  nav.nav-c0 .nav-links > *{flex-shrink:0}
+  nav.nav-c0 .nav-links a:not(.btn){display:none}
+  nav.nav-c0 .btn.nav-menu-btn{display:inline-flex}
+  nav.nav-c0 .mnav.open{display:block;position:absolute;left:0;right:0;top:100%;background:#fff;border-bottom:1px solid var(--line);
+    box-shadow:0 14px 28px rgba(15,23,42,.10);padding:4px 20px 10px;max-height:calc(100vh - 80px);overflow:auto}
+  nav.nav-c0 .mnav a{display:block;padding:12px 2px;border-bottom:1px solid #eef2ef;color:var(--body);font-size:15px;font-weight:500}
+  nav.nav-c0 .mnav a:last-child{border-bottom:0}
+  nav.nav-c0 .mnav a[aria-current="page"]{color:var(--green);font-weight:700}
   @media(max-width:900px){
     nav .nav-in{flex-wrap:nowrap}
     nav .brand{flex:0 0 auto;white-space:nowrap}
@@ -212,8 +227,8 @@
     <div class="nav-links">
       <button type="button" class="btn btn-ghost btn-sm nav-menu-btn" aria-expanded="false" aria-controls="mnav"><svg class="i-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg><span class="zh">選單</span><span class="en">Menu</span><span class="ja">メニュー</span></button>
       <a href="index.html#install"><span class="zh">安裝</span><span class="en">Install</span><span class="ja">インストール</span></a>
-      <a href="adoption.html"><span class="zh">導入流程</span><span class="en">Adoption roadmap</span><span class="ja">導入ガイド</span></a>
-      <a href="integrations.html"><span class="zh">整合導入</span><span class="en">Integrations guide</span><span class="ja">連携ガイド</span></a>
+      <a href="adoption.html"><span class="zh">導入流程</span><span class="en">Roadmap</span><span class="ja">導入ガイド</span></a>
+      <a href="integrations.html"><span class="zh">整合導入</span><span class="en">Integ. guide</span><span class="ja">連携ガイド</span></a>
       <a href="features.html"><span class="zh">功能地圖</span><span class="en">Feature map</span><span class="ja">機能マップ</span></a>
       <a href="api.html">API</a>
       <a class="btn btn-ghost btn-sm" href="index.html"><span class="zh">回首頁</span><span class="en">Home</span><span class="ja">ホーム</span></a>
@@ -347,7 +362,7 @@ fatal: refusing to merge unrelated histories</code>
         </p>
         <pre><code>cd /opt/jt-ipam
 sudo -u jtipam git fetch origin
-# 只在本機的提交先留成分支（沒有就跳過這行） / keep local-only commits / ローカル限定のコミットを退避
+# <span class="zh">只在本機的提交先留成分支（沒有就跳過這行）</span><span class="en">keep local-only commits on a branch (skip this line if there are none)</span><span class="ja">ローカル限定のコミットをブランチに退避（無ければこの行は不要）</span>
 sudo -u jtipam git branch pre-upgrade-$(date +%Y%m%d) HEAD
 sudo -u jtipam git reset --hard origin/main
 sudo bash scripts/jt-ipam.sh upgrade</code></pre>
@@ -390,7 +405,7 @@ sudo bash scripts/jt-ipam.sh upgrade</code></pre>
           <span class="ja">まず外部へ出られるかを確認し、次にプロキシ設定を確認します。</span>
         </p>
         <pre><code>sudo -u jtipam git -C /opt/jt-ipam ls-remote origin
-# proxy が要る場合（git は apt のプロキシ設定を引き継ぎません）
+# <span class="zh">需要 proxy 時（git 不會沿用 apt 的 proxy 設定）</span><span class="en">if you need a proxy (git does not use apt's proxy settings)</span><span class="ja">proxy が要る場合（git は apt のプロキシ設定を引き継ぎません）</span>
 sudo -u jtipam git config --global http.proxy http://proxy.example.com:3128</code></pre>
         <p>
           <span class="zh">離線環境：把新版原始碼自行複製到 <code>/opt/jt-ipam</code>，再用 <code>upgrade --no-pull</code> 跑後面的備份/遷移/建置/重啟。</span>
@@ -448,9 +463,9 @@ sudo -u jtipam bash -c 'set -a; source /etc/jt-ipam/backend.env; set +a; .venv/b
           <span class="en">Three usual causes: Node too old, pnpm missing, or not enough memory.</span>
           <span class="ja">よくある原因は三つです。Node が古い、pnpm が無い、メモリが足りない。</span>
         </p>
-        <pre><code>node -v          # >= 18 が必要（推奨は 20）
-pnpm -v          # 無ければ: sudo npm install -g pnpm@9
-free -m          # ビルドには 1 GB 程度の空きメモリが必要</code></pre>
+        <pre><code>node -v          # <span class="zh">需要 18 以上（建議 20）</span><span class="en">18 or later required (20 recommended)</span><span class="ja">&gt;= 18 が必要（推奨は 20）</span>
+pnpm -v          # <span class="zh">沒有的話：sudo npm install -g pnpm@9</span><span class="en">if missing: sudo npm install -g pnpm@9</span><span class="ja">無ければ: sudo npm install -g pnpm@9</span>
+free -m          # <span class="zh">建置需要約 1 GB 可用記憶體</span><span class="en">the build needs about 1 GB of free memory</span><span class="ja">ビルドには 1 GB 程度の空きメモリが必要</span></code></pre>
         <p>
           <span class="zh">記憶體吃緊的機器可以先開一個暫時的 swap 再重跑升級；或手動建置後再重跑 <code>upgrade --no-pull</code>：</span>
           <span class="en">On a memory-tight box, add temporary swap and re-run; or build by hand and then re-run <code>upgrade --no-pull</code>:</span>
@@ -502,15 +517,15 @@ free -m          # ビルドには 1 GB 程度の空きメモリが必要</code>
           <span class="en">The script prints these three steps when an upgrade aborts; here they are in full:</span>
           <span class="ja">アップグレードが中断すると、スクリプトはこの三つの手順を表示します。以下はその完全版です。</span>
         </p>
-        <pre><code># 1) ソースをアップグレード前のコミットへ戻す（開始時に表示されています）
+        <pre><code># <span class="zh">1) 把原始碼退回升級前的 commit（升級開始時有顯示）</span><span class="en">1) put the source back to the pre-upgrade commit (shown when the upgrade started)</span><span class="ja">1) ソースをアップグレード前のコミットへ戻す（開始時に表示されています）</span>
 sudo -u jtipam git -C /opt/jt-ipam reset --hard &lt;old commit&gt;
 
-# 2) データベースを戻す（マイグレーションが完了した場合のみ必要）
+# <span class="zh">2) 還原資料庫（只有遷移已經跑完時才需要）</span><span class="en">2) restore the database (only needed if the migration completed)</span><span class="ja">2) データベースを戻す（マイグレーションが完了した場合のみ必要）</span>
 sudo systemctl stop jt-ipam-backend
 sudo -u postgres pg_restore --clean --no-owner -d jt_ipam \
      /var/backups/jt-ipam/&lt;date&gt;/jt-ipam-&lt;date&gt;.dump
 
-# 3) フロントエンドを再ビルドして起動
+# <span class="zh">3) 重新建置前端並啟動</span><span class="en">3) rebuild the front end and start</span><span class="ja">3) フロントエンドを再ビルドして起動</span>
 cd /opt/jt-ipam/frontend &amp;&amp; sudo -u jtipam pnpm install &amp;&amp; sudo -u jtipam pnpm build
 sudo systemctl start jt-ipam-backend</code></pre>
         <p class="note">
@@ -538,15 +553,74 @@ FATAL: Failed to create the required PostgreSQL extensions</code>
           <span class="en">This host almost certainly <strong>already runs a PostgreSQL cluster</strong> (from SonarQube, GitLab, …). jt-ipam connects to <code>127.0.0.1:5432</code> (that cluster), so pgvector has to be installed for <strong>its</strong> major version; installing it for another version does nothing.</span>
           <span class="ja">このホストにはほぼ確実に<strong>既存の PostgreSQL クラスタ</strong>があります（SonarQube や GitLab などが入れたもの）。jt-ipam は <code>127.0.0.1:5432</code>、つまりその既存クラスタに接続するため、pgvector は<strong>そのクラスタの</strong>メジャーバージョン向けに入れる必要があります。別のバージョン向けに入れても効果はありません。</span>
         </p>
-        <pre><code>sudo -u postgres psql -tAc 'SHOW server_version_num'   # 例: 180004 → メジャー 18
+        <pre><code>sudo -u postgres psql -tAc 'SHOW server_version_num'   # <span class="zh">例：180004 → 主版本 18</span><span class="en">e.g. 180004 → major version 18</span><span class="ja">例: 180004 → メジャー 18</span>
 sudo apt install -y postgresql-18-pgvector
 sudo -u postgres psql -d jt_ipam -c 'CREATE EXTENSION IF NOT EXISTS vector;'
-sudo bash /opt/jt-ipam/scripts/jt-ipam.sh install …     # 同じコマンドを再実行</code></pre>
+sudo bash /opt/jt-ipam/scripts/jt-ipam.sh install …     # <span class="zh">重新執行同一個指令</span><span class="en">run the same command again</span><span class="ja">同じコマンドを再実行</span></code></pre>
         <p class="note">
           <span class="zh">v0.5.161 起安裝腳本會自己偵測執行中叢集的版本、裝對應的 pgvector，也不會再多裝一個 server 套件（那會生出第二個叢集）。</span>
           <span class="en">Since v0.5.161 the installer detects the running cluster's version, installs the matching pgvector, and no longer pulls a second server package (which would create a second cluster).</span>
           <span class="ja">v0.5.161 以降、インストーラは稼働中クラスタのバージョンを検出して対応する pgvector を入れます。サーバーパッケージを重ねて入れること（＝二つ目のクラスタができてしまう）もありません。</span>
         </p>
+      </article>
+
+      <article class="qa" id="qa-pg-socket">
+        <h3>
+          <span class="zh">Configuring PostgreSQL 之後：connection to server on socket ".s.PGSQL.5432" failed</span>
+          <span class="en">After "Configuring PostgreSQL": connection to server on socket ".s.PGSQL.5432" failed</span>
+          <span class="ja">Configuring PostgreSQL の後：connection to server on socket ".s.PGSQL.5432" failed</span>
+        </h3>
+        <code class="sym">psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: No such file or directory
+        Is the server running locally and accepting connections on that socket?</code>
+        <p>
+          <span class="zh">PostgreSQL 套件裝好了，卻<strong>沒有任何叢集在 5432 上跑</strong>。Debian / Ubuntu 的 <code>postgresql</code> 服務只是個空殼，啟動成功不代表叢集有起來。常見的情況：套件安裝時沒有建立叢集（重跑安裝時套件都顯示 already the newest version 就是這種）、叢集停著，或 5432 被另一個版本的叢集佔著、新裝的被分到 5433。</span>
+          <span class="en">The PostgreSQL packages are installed but <strong>no cluster is running on 5432</strong>. On Debian / Ubuntu the <code>postgresql</code> service is an empty umbrella, so it starting says nothing about a cluster. Usual causes: the package install never created a cluster (re-running install shows every package as already the newest version), the cluster is stopped, or another version's cluster holds 5432 and the new one got 5433.</span>
+          <span class="ja">PostgreSQL のパッケージは入っているのに、<strong>5432 で動いているクラスタがありません</strong>。Debian / Ubuntu の <code>postgresql</code> サービスは中身のない親ユニットなので、それが起動してもクラスタが動いているとは限りません。よくある原因：パッケージのインストール時にクラスタが作られなかった（インストールをやり直すと全パッケージが already the newest version と表示される）、クラスタが停止している、5432 を別バージョンのクラスタが使っていて新しいクラスタが 5433 になった。</span>
+        </p>
+        <p>
+          <span class="zh">2026-12-04 之後的安裝腳本會自己處理：沒有叢集就建立（用 C.UTF-8）、停著就啟動、等它就緒；被分到別的埠時會直接指出是哪個叢集佔著 5432。<strong>直接重跑同一個安裝指令</strong>即可（安裝會先更新到最新的 main）。若仍失敗，畫面會印出叢集清單與它的日誌；也可以自己看：</span>
+          <span class="en">Since 2026-12-04 the installer handles it: it creates a cluster if there is none (with C.UTF-8), starts a stopped one and waits until it is ready; if the cluster got another port it names the cluster that holds 5432. <strong>Just re-run the same install command</strong> (install updates to the latest main first). If it still fails it prints the cluster list and the cluster's log; to look yourself:</span>
+          <span class="ja">2026-12-04 以降のインストーラは自動で対処します。クラスタがなければ作成し（C.UTF-8）、停止していれば起動して準備完了まで待ちます。別のポートになった場合は 5432 を使っているクラスタを示します。<strong>同じインストールコマンドをそのまま再実行</strong>してください（インストールは最初に最新の main に更新します）。それでも失敗した場合はクラスタ一覧とそのログが表示されます。自分で確認する場合：</span>
+        </p>
+        <pre><code>pg_lsclusters
+systemctl status 'postgresql@*'
+journalctl -u 'postgresql@*' -n 50 --no-pager</code></pre>
+      </article>
+
+      <article class="qa" id="qa-redis-locale">
+        <h3>
+          <span class="zh">Redis 起不來：Failed to configure LOCALE for invalid locale name</span>
+          <span class="en">Redis does not start: Failed to configure LOCALE for invalid locale name</span>
+          <span class="ja">Redis が起動しない：Failed to configure LOCALE for invalid locale name</span>
+        </h3>
+        <code class="sym"># /var/log/redis/redis-server.log
+Failed to configure LOCALE for invalid locale name.</code>
+        <p>
+          <span class="zh">主機的預設語系（<code>/etc/default/locale</code> 的 <code>LANG</code>、<code>LC_*</code>）指向<strong>沒有產生</strong>的語系，例如只執行過 <code>locale-gen zh_TW.UTF-8</code>，<code>LANG</code> 卻設成 <code>en_US.UTF-8</code>。Redis 8 啟動時套用系統語系失敗就直接結束；從 SSH 手動啟動卻正常，因為那個連線的語系是有效的。1.0.28 起安裝與升級會讓 Redis / Valkey 服務固定用 C 語系（jt-ipam 用不到 Redis 的語系排序），不用改主機設定。要讓主機的語系本身正確，可以產生缺少的語系（<code>sudo locale-gen en_US.UTF-8</code>）。</span>
+          <span class="en">The host's default locale (<code>LANG</code> / <code>LC_*</code> in <code>/etc/default/locale</code>) names a locale that <strong>was never generated</strong>, for example only <code>locale-gen zh_TW.UTF-8</code> was run while <code>LANG</code> is <code>en_US.UTF-8</code>. Redis 8 applies the system locale at start and exits when that fails; a manual start from an SSH session works because that session's locale is valid. Since 1.0.28 install and upgrade pin the Redis / Valkey service to the C locale (jt-ipam does not use Redis collation), so the host needs no change. To fix the host's locale itself, generate the missing one (<code>sudo locale-gen en_US.UTF-8</code>).</span>
+          <span class="ja">ホストの既定ロケール（<code>/etc/default/locale</code> の <code>LANG</code> / <code>LC_*</code>）が<strong>生成されていない</strong>ロケールを指しています。たとえば <code>locale-gen zh_TW.UTF-8</code> だけを実行し、<code>LANG</code> は <code>en_US.UTF-8</code> になっている場合です。Redis 8 は起動時にシステムのロケールを適用し、失敗するとそのまま終了します。SSH から手動で起動すると動くのは、そのセッションのロケールが有効だからです。1.0.28 以降、インストールとアップグレードで Redis / Valkey のサービスを C ロケールに固定します（jt-ipam は Redis の照合順序を使いません）。ホストの設定は変更不要です。ホスト側のロケールを直すなら、足りないロケールを生成してください（<code>sudo locale-gen en_US.UTF-8</code>）。</span>
+        </p>
+        <pre><code>cat /etc/default/locale     # <span class="zh">預設語系</span><span class="en">default locale</span><span class="ja">既定ロケール</span>
+locale -a                   # <span class="zh">已產生的語系</span><span class="en">generated locales</span><span class="ja">生成済みロケール</span>
+sudo tail -n 20 /var/log/redis/redis-server.log</code></pre>
+      </article>
+
+      <article class="qa" id="qa-redis-ipv6">
+        <h3>
+          <span class="zh">Configuring Redis 之後：Job for redis-server.service failed</span>
+          <span class="en">After "Configuring Redis": Job for redis-server.service failed</span>
+          <span class="ja">Configuring Redis の後：Job for redis-server.service failed</span>
+        </h3>
+        <code class="sym">Job for redis-server.service failed because the control process exited with error code.
+# journalctl -u redis-server
+Could not create server TCP listening socket ::1:6379: bind: Cannot assign requested address</code>
+        <p>
+          <span class="zh">這台主機<strong>沒有 IPv6</strong>（關閉了 IPv6，或 LXC 之類的環境沒有 <code>::1</code>），而舊版安裝腳本讓 Redis 一定要綁在 <code>::1</code>，綁不上就拒絕啟動。2026-12-07 之後的安裝腳本改成 <code>bind 127.0.0.1 -::1</code>（沒有 IPv6 就略過），完全停用 IPv6 的主機也會把 nginx 的 <code>listen [::]</code> 拿掉。<strong>直接重跑同一個安裝指令</strong>即可（安裝會先更新到最新的 main）。</span>
+          <span class="en">This host <strong>has no IPv6</strong> (IPv6 turned off, or an environment such as LXC without <code>::1</code>), and older installers made Redis bind <code>::1</code>, so it refused to start. Since 2026-12-07 the installer writes <code>bind 127.0.0.1 -::1</code> (skip ::1 when there is no IPv6), and on a host with IPv6 disabled entirely it also drops nginx's <code>listen [::]</code> lines. <strong>Just re-run the same install command</strong> (install updates to the latest main first).</span>
+          <span class="ja">このホストには <strong>IPv6 がありません</strong>（IPv6 を無効にしている、または LXC などで <code>::1</code> がない）。古いインストーラは Redis を必ず <code>::1</code> にバインドさせていたため、起動できませんでした。2026-12-07 以降のインストーラは <code>bind 127.0.0.1 -::1</code>（IPv6 がなければ省略）と書き、IPv6 を完全に無効にしたホストでは nginx の <code>listen [::]</code> も取り除きます。<strong>同じインストールコマンドをそのまま再実行</strong>してください（インストールは最初に最新の main に更新します）。</span>
+        </p>
+        <pre><code>journalctl -u redis-server -n 30 --no-pager
+grep -n '^bind' /etc/redis/redis.conf      # <span class="zh">應該是 bind 127.0.0.1 -::1</span><span class="en">should be bind 127.0.0.1 -::1</span><span class="ja">bind 127.0.0.1 -::1 になっているはず</span></code></pre>
       </article>
 
       <article class="qa" id="qa-pg16">
@@ -606,9 +680,9 @@ sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade      # (or: install)</code></p
           <span class="en">pnpm is required to build the frontend</span>
           <span class="ja">pnpm is required to build the frontend / <code>/usr/local/bin/pnpm: No such file or directory</code></span>
         </h3>
-        <pre><code>sudo npm install -g pnpm@9        # または: curl -fsSL https://get.pnpm.io/install.sh | sh -
+        <pre><code>sudo npm install -g pnpm@9        # <span class="zh">或：</span><span class="en">or: </span><span class="ja">または: </span>curl -fsSL https://get.pnpm.io/install.sh | sh -
 pnpm --version
-sudo bash /opt/jt-ipam/scripts/jt-ipam.sh install …   # 同じコマンドを再実行</code></pre>
+sudo bash /opt/jt-ipam/scripts/jt-ipam.sh install …   # <span class="zh">重新執行同一個指令</span><span class="en">run the same command again</span><span class="ja">同じコマンドを再実行</span></code></pre>
       </article>
 
       <article class="qa" id="qa-ping">
@@ -623,7 +697,7 @@ sudo bash /opt/jt-ipam/scripts/jt-ipam.sh install …   # 同じコマンドを�
           <span class="ja">コンテナ内では <code>net.ipv4.ping_group_range</code> は読み取り専用です（カーネルはホストのもの）。したがって <code>/etc/sysctl.d/</code> に書いても効きません。<code>setcap</code> を使う方法も、ユニットの <code>NoNewPrivileges=yes</code> によって黙って無効化されます。有効なのは systemd の drop-in で ambient capability を与える方法で、インストール時もアップグレード時も自動的に適用し、実際に付いたかを読み戻して確認します。</span>
         </p>
         <pre><code>sudo systemctl show jt-ipam-backend -p AmbientCapabilities
-# cap_net_raw が含まれていれば OK。無ければ upgrade を一度流せば付きます
+# <span class="zh">有 cap_net_raw 就沒問題；沒有的話跑一次 upgrade 就會加上</span><span class="en">cap_net_raw listed means OK; if not, running upgrade once adds it</span><span class="ja">cap_net_raw が含まれていれば OK。無ければ upgrade を一度流せば付きます</span>
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull</code></pre>
         <p>
           <span class="zh">不需要動 Proxmox 宿主，非特權容器也適用。</span>
@@ -645,6 +719,28 @@ sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull</code></pre>
         </p>
       </article>
 
+      <article class="qa" id="qa-endpoint-protection">
+        <h3>
+          <span class="zh">端點防護（Symantec、Defender、CrowdStrike…）把掃描代理當成攻擊、跳出通知或封鎖</span>
+          <span class="en">Endpoint protection (Symantec, Defender, CrowdStrike…) treats the scan agent as an attack, pops up a warning or blocks it</span>
+          <span class="ja">エンドポイント保護（Symantec、Defender、CrowdStrike など）がスキャンエージェントを攻撃とみなし、通知や遮断をする</span>
+        </h3>
+        <p>
+          <span class="zh">子網路勾了「作業系統」或「連接埠」偵測時，掃描代理用 nmap 做作業系統指紋、快速掃前 100 個常用埠並做 SMB 探測。端點的入侵防護常把這些判成埠掃描或作業系統探測，於是跳通知、把掃描代理的 IP 封鎖一段時間（例如 Symantec Endpoint Protection 預設 600 秒），封鎖期間那台主機看起來就像離線。兩種處理方式，擇一即可：</span>
+          <span class="en">When a subnet has "OS" or "Ports" detection ticked, the scan agent uses nmap OS fingerprinting, a fast scan of the top 100 ports and an SMB probe. Endpoint intrusion prevention often sees this as a port scan or OS probe, shows a warning and blocks the scan agent's IP for a while (600 seconds by default in Symantec Endpoint Protection), so the host looks offline in the meantime. Either of these fixes it:</span>
+          <span class="ja">サブネットで「OS」または「ポート」の検出を有効にすると、スキャンエージェントは nmap で OS フィンガープリント、上位 100 ポートの高速スキャン、SMB プローブを行います。エンドポイントの侵入防止機能はこれをポートスキャンや OS 探査と判定して通知を出し、スキャンエージェントの IP を一定時間遮断することがよくあります（Symantec Endpoint Protection の既定は 600 秒）。遮断中はそのホストがオフラインに見えます。次のどちらかで解決できます。</span>
+        </p>
+        <ol>
+          <li><span class="zh">在端點防護的管理主控台，把掃描代理的 IP 加進排除清單。以 Symantec Endpoint Protection 為例：入侵防護政策的「排除的主機」（Excluded Hosts）加入掃描代理的 IP，必要時在防火牆政策關掉對它的埠掃描偵測。這是允許內部授權掃描器的標準做法，判讀最準。</span><span class="en">Add the scan agent's IP to the endpoint protection exclusions in its management console. In Symantec Endpoint Protection, add it to Excluded Hosts in the Intrusion Prevention policy and, if needed, turn off port scan detection for it in the Firewall policy. This is the usual way to allow an authorised internal scanner, and keeps detection fully accurate.</span><span class="ja">エンドポイント保護の管理コンソールで、スキャンエージェントの IP を除外リストに追加します。Symantec Endpoint Protection の場合は、侵入防止ポリシーの「除外ホスト」（Excluded Hosts）に追加し、必要に応じてファイアウォールポリシーでポートスキャン検出の対象から外します。社内で許可したスキャナーを通す標準的な方法で、判定の精度も落ちません。</span></li>
+          <li><span class="zh">無法加排除時，把子網路的「偵測強度」改成「對端點防護友善」：不做作業系統指紋、放慢速度、只看判斷設備類型用的十幾個埠、不做 SMB 探測，只讀服務自己送出的 banner、網頁標題與憑證。比較不會被擋，但作業系統與設備類型的判讀會比較不準。需要掃描代理 1.23.0 以上（代理會自動更新）。</span><span class="en">If you cannot add an exclusion, set the subnet's "Detection intensity" to "Endpoint-protection friendly": no OS fingerprinting, a slower pace, only the dozen or so ports that tell the device type, and no SMB probe; it only reads the banners, page titles and certificates the services send themselves. It is much less likely to be blocked, but OS and device type detection is less accurate. Needs scan agent 1.23.0 or later (agents update themselves).</span><span class="ja">除外を追加できない場合は、サブネットの「検出の強度」を「エンドポイント保護に配慮」にします。OS フィンガープリントを行わず、速度を落とし、装置の種類の判定に使う十数個のポートだけを確認し、SMB プローブも行わず、サービス自身が送るバナー、ページタイトル、証明書だけを読みます。遮断されにくくなりますが、OS と装置の種類の判定精度は下がります。スキャンエージェント 1.23.0 以降が必要です（エージェントは自動更新されます）。</span></li>
+        </ol>
+        <p>
+          <span class="zh">只開 Ping、ARP、NetBIOS、mDNS、反解這類輕量偵測時不會有這個問題。要確認是哪一項觸發，看端點防護的記錄裡的攻擊名稱（例如埠掃描、作業系統指紋、SMB）。</span>
+          <span class="en">Light detection only (Ping, ARP, NetBIOS, mDNS, reverse DNS) does not cause this. To see which probe triggered it, look at the attack name in the endpoint protection log (for example port scan, OS fingerprint or SMB).</span>
+          <span class="ja">Ping、ARP、NetBIOS、mDNS、逆引きなどの軽い検出だけなら、この問題は起きません。どの検出が原因かは、エンドポイント保護のログに記録された攻撃名（ポートスキャン、OS フィンガープリント、SMB など）で確認できます。</span>
+        </p>
+      </article>
+
       <article class="qa" id="qa-hostname-source">
         <h3>
           <span class="zh">主機名稱是哪裡來的？NetBIOS 名稱和主機名稱不一樣</span>
@@ -652,9 +748,9 @@ sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull</code></pre>
           <span class="ja">このホスト名はどこから来たのか？NetBIOS 名とホスト名が違う</span>
         </h3>
         <p>
-          <span class="zh">IP 頁的「主機名稱來源」把每個來源分開列出，滑過標籤看得到是哪一台掃描代理或哪個整合回報的、最後一次什麼時候看到；超過一天沒人回報的會標出幾天前，和目前採用的名稱不同的標成黃色。實際顯示哪一個由「管理 → 名稱/ARP 來源順序」決定，也可以在 IP 上固定某個來源。掃描代理只有勾了 rdns、netbios、mdns 才會查名字（只開 ICMP、ARP 時名字一定來自整合）；NetBIOS 名稱最多 15 字而且全大寫，和 DNS 名稱可以不同；mDNS 只在同一個二層網段有效，Windows 要 Server 2019、Windows 10 1703 之後才會回應；NetBIOS 是 UDP 137，Windows 防火牆的「檔案及印表機共用（NB-Name-In）」預設只允許本機子網路。</span>
-          <span class="en">The IP page's hostname sources list every source separately; hover a tag to see which scan agent or integration reported it and when it was last seen. Names nobody has reported for a day or more show how many days ago, and names that differ from the one in use are highlighted. Which one is shown is decided by Admin → Name / ARP source order, and you can pin a source on an IP. Scan agents only look up names when rdns, netbios or mdns is ticked (with only ICMP and ARP, names come from integrations). A NetBIOS name is at most 15 characters, upper case, and can differ from the DNS name; mDNS only works within one layer-2 segment and Windows answers it from Server 2019 and Windows 10 1703 on; NetBIOS uses UDP 137, which the Windows Firewall rule "File and Printer Sharing (NB-Name-In)" allows only from the local subnet by default.</span>
-          <span class="ja">IP ページの「ホスト名のソース」はソースごとに分けて表示します。タグにカーソルを合わせると、どのスキャンエージェントまたは連携が報告したか、最後に確認した日時が分かります。1 日以上報告のない名前は何日前かを表示し、使用中の名前と異なるものは黄色で示します。表示される名前は「管理 → 名称/ARP のソース順」で決まり、IP ごとにソースを固定することもできます。スキャンエージェントが名前を調べるのは rdns・netbios・mdns を選んだときだけです（ICMP と ARP のみなら名前は連携から来ています）。NetBIOS 名は最大 15 文字・大文字で、DNS 名と異なることがあります。mDNS は同じレイヤー 2 セグメント内でのみ有効で、Windows は Server 2019・Windows 10 1703 以降で応答します。NetBIOS は UDP 137 を使い、Windows ファイアウォールの「ファイルとプリンターの共有（NB-Name-In）」は既定でローカルサブネットからのみ許可します。</span>
+          <span class="zh">IP 頁的「主機名稱來源」把每個來源分開列出，滑過標籤看得到是哪一台掃描代理或哪個整合回報的、最後一次什麼時候看到；超過一天沒人回報的會標出幾天前，和目前採用的名稱不同的標成黃色。實際顯示哪一個由「管理 → 名稱/ARP 來源順序」決定，也可以在 IP 上固定某個來源。「DNS 反解（掃描代理）」是查 PTR 紀錄得到的，不是主機自己回報的：主機改名後 PTR 沒改，這裡就還是舊名字。名稱對不上時，標籤下方會寫出是哪一筆 PTR、在哪台 DNS、那個名稱的正解指到哪裡（需要已整合 DNS，而且帳號有全域讀取權限）；掃描代理只有勾了 rdns、netbios、mdns 才會查名字（只開 ICMP、ARP 時名字一定來自整合）；NetBIOS 名稱最多 15 字而且全大寫，和 DNS 名稱可以不同；mDNS 只在同一個二層網段有效，Windows 要 Server 2019、Windows 10 1703 之後才會回應；NetBIOS 是 UDP 137，Windows 防火牆的「檔案及印表機共用（NB-Name-In）」預設只允許本機子網路。</span>
+          <span class="en">The IP page's hostname sources list every source separately; hover a tag to see which scan agent or integration reported it and when it was last seen. Names nobody has reported for a day or more show how many days ago, and names that differ from the one in use are highlighted. Which one is shown is decided by Admin → Name / ARP source order, and you can pin a source on an IP. "Reverse DNS (scan agent)" comes from a PTR record, not from the host itself: if a host was renamed and the PTR was not, the old name stays. When the name does not match, the line below the tags says which PTR record it is, on which DNS server, and where that name resolves to (this needs a DNS integration and an account with global read access). Scan agents only look up names when rdns, netbios or mdns is ticked (with only ICMP and ARP, names come from integrations). A NetBIOS name is at most 15 characters, upper case, and can differ from the DNS name; mDNS only works within one layer-2 segment and Windows answers it from Server 2019 and Windows 10 1703 on; NetBIOS uses UDP 137, which the Windows Firewall rule "File and Printer Sharing (NB-Name-In)" allows only from the local subnet by default.</span>
+          <span class="ja">IP ページの「ホスト名のソース」はソースごとに分けて表示します。タグにカーソルを合わせると、どのスキャンエージェントまたは連携が報告したか、最後に確認した日時が分かります。1 日以上報告のない名前は何日前かを表示し、使用中の名前と異なるものは黄色で示します。表示される名前は「管理 → 名称/ARP のソース順」で決まり、IP ごとにソースを固定することもできます。「DNS 逆引き（スキャンエージェント）」は PTR レコードから得た名前で、ホスト自身の報告ではありません。ホスト名を変えても PTR を直さなければ古い名前のままです。名前が合わないときは、タグの下にどの PTR レコードか、どの DNS サーバーにあるか、その名前の正引き先を表示します（DNS 連携と、全体の読み取り権限を持つアカウントが必要です）。スキャンエージェントが名前を調べるのは rdns・netbios・mdns を選んだときだけです（ICMP と ARP のみなら名前は連携から来ています）。NetBIOS 名は最大 15 文字・大文字で、DNS 名と異なることがあります。mDNS は同じレイヤー 2 セグメント内でのみ有効で、Windows は Server 2019・Windows 10 1703 以降で応答します。NetBIOS は UDP 137 を使い、Windows ファイアウォールの「ファイルとプリンターの共有（NB-Name-In）」は既定でローカルサブネットからのみ許可します。</span>
         </p>
       </article>
 
@@ -697,8 +793,8 @@ sudo journalctl -u jt-ipam-ai-audit -n 100 --no-pager</code></pre>
           <span class="en">Run <code>doctor</code> first (top of this page). By hand:</span>
           <span class="ja">まず <code>doctor</code>（このページの冒頭）を実行します。手作業で確認するなら次のとおりです。</span>
         </p>
-        <pre><code>ls -l /etc/jt-ipam/backend.env                 # 設定ファイルはあるか
-ls -l /opt/jt-ipam/frontend/dist/index.html    # フロントエンドはビルドされたか
+        <pre><code>ls -l /etc/jt-ipam/backend.env                 # <span class="zh">設定檔在不在</span><span class="en">is the config file there</span><span class="ja">設定ファイルはあるか</span>
+ls -l /opt/jt-ipam/frontend/dist/index.html    # <span class="zh">前端建置了沒</span><span class="en">was the front end built</span><span class="ja">フロントエンドはビルドされたか</span>
 sudo systemctl status jt-ipam-backend
 sudo ss -ltnp | grep -E '8000|8443|443'</code></pre>
       </article>
@@ -720,12 +816,32 @@ sudo ss -ltnp | grep -E '8000|8443|443'</code></pre>
           <span class="ja"><code>--tls-mode self-signed</code> / <code>direct</code> では uvicorn 自身が TLS を終端し、URL は <code>https://&lt;FQDN&gt;:8443/</code> になります。このモードでは nginx も apache も<strong>不要</strong>です。</span>
         </p>
         <pre><code>sudo ss -ltnp | grep 8443
-curl -kI https://127.0.0.1:8443/     # HTTP/1.1 200 が返れば OK</code></pre>
+curl -kI https://127.0.0.1:8443/     # <span class="zh">回 HTTP/1.1 200 就正常</span><span class="en">HTTP/1.1 200 means OK</span><span class="ja">HTTP/1.1 200 が返れば OK</span></code></pre>
         <p>
           <span class="zh">要改用 443，安裝時加 <code>--bind-port 443</code>（安裝腳本會一併授予特權埠所需的能力）。</span>
           <span class="en">To use 443, pass <code>--bind-port 443</code> at install time (the installer also grants the capability a privileged port needs).</span>
           <span class="ja">443 を使うにはインストール時に <code>--bind-port 443</code> を指定します（特権ポートに必要な capability もインストーラが付与します）。</span>
         </p>
+      </article>
+
+      <article class="qa" id="qa-server-cert">
+        <h3>
+          <span class="zh">怎麼換 jt-ipam 本身的 SSL 憑證</span>
+          <span class="en">How to replace jt-ipam's own SSL certificate</span>
+          <span class="ja">jt-ipam 自身の SSL 証明書を交換するには</span>
+        </h3>
+        <p>
+          <span class="zh"><strong>直接模式</strong>（uvicorn 自己處理 HTTPS）：到「管理 → 系統設定 → 本站 SSL 憑證」按「更換憑證」，上傳 PEM 憑證＋私鑰、PFX，或從「憑證管理」選一張。檢查通過後按「套用」：會備份舊憑證、換上新憑證、重新啟動服務，並實際連線確認已換上；任何一步失敗都會自動換回。換上後請在時限內按「確認保留」，沒有確認（例如瀏覽器不信任新憑證、頁面連不上）也會自動換回，不會把自己鎖在外面。之後要退回，可以按「還原上一張憑證」。掃描、派送等代理會用這台的身分金鑰確認還是同一台，自動跟上新憑證，不必逐台處理。</span>
+          <span class="en"><strong>Direct mode</strong> (uvicorn serves HTTPS itself): open Admin, System settings, Server SSL certificate and click Replace certificate. Upload a PEM certificate and key, a PFX, or pick one from Certificates. Once the checks pass, Apply backs up the current certificate, installs the new one, restarts the service and connects to it to confirm; any failure puts the old one back automatically. Then click Keep within the time limit: without a confirmation (for example the browser does not trust the new certificate and the page cannot connect) it is rolled back as well, so you cannot lock yourself out. Restore previous certificate takes you back later. Scan, distribution and other agents check this server's identity key and follow the new certificate on their own; nothing has to be done per agent.</span>
+          <span class="ja"><strong>ダイレクトモード</strong>（uvicorn が直接 HTTPS を提供）：「管理 → システム設定 → 本サーバーの SSL 証明書」で「証明書を交換」を押し、PEM 証明書と秘密鍵、PFX をアップロードするか、「証明書管理」から選びます。検査に合格したら「適用」を押すと、現在の証明書をバックアップして新しい証明書に入れ替え、サービスを再起動し、実際に接続して確認します。どこかで失敗すれば自動的に元に戻します。その後制限時間内に「保持する」を押してください。確認がない場合（ブラウザーが新しい証明書を信頼せず接続できない場合など）も元に戻るため、締め出されることはありません。後から戻すには「前の証明書に戻す」を使います。スキャン・配布などのエージェントはこのサーバーの ID 鍵で同一サーバーであることを確認し、新しい証明書に自動で追従するため、個別の作業は不要です。</span>
+        </p>
+        <p>
+          <span class="zh"><strong>nginx 模式</strong>：憑證屬於 nginx 的設定，這個頁面不會更動。請在「憑證管理」新增派送代理並裝到這台主機（設定檔選 nginx），之後換新版本會自動派送並重新載入 nginx。</span>
+          <span class="en"><strong>nginx mode</strong>: the certificate belongs to nginx's configuration and this page does not change it. Add a distribution agent under Certificates and install it on this host with the nginx profile; new versions are then deployed and nginx is reloaded automatically.</span>
+          <span class="ja"><strong>nginx モード</strong>：証明書は nginx の設定に属し、このページでは変更しません。「証明書管理」で配布エージェントを追加してこのホストにインストールしてください（プロファイルは nginx）。新しいバージョンが自動配布され、nginx が再読み込みされます。</span>
+        </p>
+        <pre><code>sudo journalctl -u jt-ipam-tls-apply -n 80      # <span class="zh">每一步的紀錄</span><span class="en">every step</span><span class="ja">各手順のログ</span>
+sudo ls /var/lib/jt-ipam-tls/backup/             # <span class="zh">舊憑證備份（保留 5 份）</span><span class="en">earlier certificates (5 kept)</span><span class="ja">以前の証明書（5 件保持）</span></code></pre>
       </article>
 
       <article class="qa" id="qa-nginxdefault">
@@ -740,7 +856,7 @@ curl -kI https://127.0.0.1:8443/     # HTTP/1.1 200 が返れば OK</code></pre>
           <span class="ja">apt は nginx の <code>default</code> サイトを有効にするため、IP でのアクセスがそちらに吸われます。0.3.1 以降は自動で処理しますが、古い環境では手動で直します。</span>
         </p>
         <pre><code>sudo rm /etc/nginx/sites-enabled/default
-sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|' \
+sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|; s|listen 443 ssl;|listen 443 ssl default_server;|' \
      /etc/nginx/sites-available/jt-ipam
 sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></pre>
       </article>
@@ -758,6 +874,41 @@ sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></pre>
         </p>
         <pre><code>sudo systemctl status jt-ipam-backend --no-pager
 grep -n proxy_pass /etc/nginx/sites-available/jt-ipam</code></pre>
+      </article>
+
+      <article class="qa" id="qa-selinux">
+        <h3>
+          <span class="zh">RHEL / Rocky / AlmaLinux：後端在跑，網頁卻是 502 或 403</span>
+          <span class="en">RHEL / Rocky / AlmaLinux: the backend runs, yet the site answers 502 or 403</span>
+          <span class="ja">RHEL / Rocky / AlmaLinux：バックエンドは動いているのに、サイトが 502 や 403 を返す</span>
+        </h3>
+        <p>
+          <span class="zh">多半是 SELinux 擋了 nginx：502 是不准連後端（<code>httpd_can_network_connect</code> 沒開），403 是網頁檔案的標籤不對。安裝與升級都會設好；手動搬過檔案、或關掉 SELinux 裝完再打開時會發生。<code>doctor</code> 會檢查這兩項，照它給的指令做，或直接跑一次升級。</span>
+          <span class="en">Usually SELinux blocking nginx: 502 means it may not connect to the backend (<code>httpd_can_network_connect</code> is off), 403 means the UI files have the wrong label. Install and upgrade set both; it happens after files were copied by hand, or when SELinux was off during the install and turned on later. <code>doctor</code> checks both and prints the fix; running an upgrade also sets them.</span>
+          <span class="ja">たいていは SELinux が nginx を止めています。502 はバックエンドへの接続が許可されていない（<code>httpd_can_network_connect</code> がオフ）、403 は UI ファイルのラベルが違うことを示します。インストールとアップグレードで両方とも設定されますが、ファイルを手で移した場合や、SELinux をオフにしてインストールしたあとでオンにした場合に起こります。<code>doctor</code> が両方を確認して修正コマンドを出します。アップグレードを一度実行しても設定されます。</span>
+        </p>
+        <pre><code>sudo ausearch -m avc -ts recent | grep nginx
+sudo setsebool -P httpd_can_network_connect 1
+sudo restorecon -R /opt/jt-ipam/frontend/dist</code></pre>
+      </article>
+
+      <article class="qa" id="qa-http2">
+        <h3>
+          <span class="zh">nginx 警告 the "listen ... http2" directive is deprecated</span>
+          <span class="en">nginx warns: the "listen ... http2" directive is deprecated</span>
+          <span class="ja">nginx が the "listen ... http2" directive is deprecated と警告する</span>
+        </h3>
+        <p>
+          <span class="zh">只是提醒寫法過時，只要最後是「test is successful」，設定就有效，HTTP/2 也照常運作。nginx 1.25.1 起改用獨立一行 <code>http2 on;</code>；更舊的 nginx 不認得這一行，會無法啟動。升級 jt-ipam 時會依 nginx 版本自動改好。要手動改的話：</span>
+          <span class="en">It only says the notation is old. As long as the output ends with "test is successful" the configuration is valid and HTTP/2 works. Since nginx 1.25.1 HTTP/2 has its own line, <code>http2 on;</code>; older nginx does not know that line and will not start with it. Upgrading jt-ipam rewrites it according to the nginx version. To do it by hand:</span>
+          <span class="ja">書き方が古いという通知だけです。最後に「test is successful」と出ていれば設定は有効で、HTTP/2 も動作しています。nginx 1.25.1 以降は独立した行 <code>http2 on;</code> を使います。それより古い nginx はこの行を認識できず起動しません。jt-ipam をアップグレードすると nginx のバージョンに応じて自動で書き換えます。手動で直す場合：</span>
+        </p>
+        <pre><code># /etc/nginx/sites-available/jt-ipam  (nginx 1.25.1+)
+listen 443 ssl default_server;
+listen [::]:443 ssl default_server;
+http2 on;
+
+sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></pre>
       </article>
 
       <article class="qa" id="qa-stapling">
@@ -937,6 +1088,33 @@ sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart jt-ipam-backend</
         </p>
       </article>
 
+      <article class="qa" id="qa-llm-internal-ca">
+        <h3>
+          <span class="zh">LLM 設定抓不到模型：CERTIFICATE_VERIFY_FAILED（nginx / LiteLLM 用內部 CA 的憑證）</span>
+          <span class="en">LLM settings list no models: CERTIFICATE_VERIFY_FAILED (nginx / LiteLLM with an internal CA certificate)</span>
+          <span class="ja">LLM 設定でモデルが取得できない：CERTIFICATE_VERIFY_FAILED（nginx / LiteLLM が社内 CA の証明書）</span>
+        </h3>
+        <code class="sym">ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate</code>
+        <p>
+          <span class="zh">LLM 伺服器（例如 nginx 後面的 LiteLLM）的憑證是內部 CA 簽的，而 jt-ipam 這台主機不信任那個 CA。jt-ipam 驗證對方憑證時用的是<strong>作業系統的憑證庫</strong>加上內建的公開 CA 清單，所以把內部 CA 裝進這台主機的系統憑證庫即可，不必關閉驗證：Debian / Ubuntu 把 CA 憑證（PEM）放到 <code>/usr/local/share/ca-certificates/</code>（副檔名 <code>.crt</code>）後執行 <code>sudo update-ca-certificates</code>；RHEL / Rocky / AlmaLinux 放到 <code>/etc/pki/ca-trust/source/anchors/</code> 後執行 <code>sudo update-ca-trust</code>。5 分鐘內生效，不用重啟。其他整合（LibreNMS、Wazuh、Proxmox 等）勾選「驗證 TLS」時也一樣適用。另外確認 LLM 伺服器類型選的是「OpenAI 相容」（LiteLLM 沒有 Ollama 的 <code>/api/tags</code>），網址填到 <code>/v1</code> 或不填都可以。</span>
+          <span class="en">The LLM server's certificate (for example LiteLLM behind nginx) is signed by an internal CA that this jt-ipam host does not trust. jt-ipam verifies certificates against the <strong>operating system's trust store</strong> plus its built-in public CA list, so install the internal CA into this host's system store instead of turning verification off: on Debian / Ubuntu put the CA certificate (PEM, <code>.crt</code> extension) in <code>/usr/local/share/ca-certificates/</code> and run <code>sudo update-ca-certificates</code>; on RHEL / Rocky / AlmaLinux put it in <code>/etc/pki/ca-trust/source/anchors/</code> and run <code>sudo update-ca-trust</code>. It takes effect within 5 minutes, no restart needed. The same applies to other integrations (LibreNMS, Wazuh, Proxmox and so on) with "Verify TLS" on. Also check that the LLM server type is "OpenAI compatible" (LiteLLM has no Ollama <code>/api/tags</code>); the URL works with or without <code>/v1</code>.</span>
+          <span class="ja">LLM サーバー（たとえば nginx の後ろの LiteLLM）の証明書が社内 CA で署名されており、この jt-ipam ホストがその CA を信頼していません。jt-ipam は相手の証明書を<strong>OS の証明書ストア</strong>と内蔵の公開 CA リストで検証するので、検証をオフにせず、社内 CA をこのホストのシステムストアに追加してください：Debian / Ubuntu は CA 証明書（PEM、拡張子 <code>.crt</code>）を <code>/usr/local/share/ca-certificates/</code> に置いて <code>sudo update-ca-certificates</code>、RHEL / Rocky / AlmaLinux は <code>/etc/pki/ca-trust/source/anchors/</code> に置いて <code>sudo update-ca-trust</code> を実行します。5 分以内に反映され、再起動は不要です。「TLS を検証」をオンにした他の連携（LibreNMS、Wazuh、Proxmox など）も同様です。また LLM サーバーの種類が「OpenAI 互換」になっているか確認してください（LiteLLM には Ollama の <code>/api/tags</code> がありません）。URL は <code>/v1</code> まで入れても入れなくても構いません。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-llm-wrong-provider">
+        <h3>
+          <span class="zh">LLM 伺服器回 404，或 AI 功能說供應商設錯了</span>
+          <span class="en">The LLM server answers 404, or AI features say the provider is wrong</span>
+          <span class="ja">LLM サーバーが 404 を返す、または AI 機能が提供元の誤りを示す</span>
+        </h3>
+        <p>
+          <span class="zh">Ollama 與 OpenAI 相容服務（LiteLLM、vLLM、llama.cpp、LM Studio 等）的 API 路徑不同，「LLM 供應商」選錯時，每個功能都會得到 404。jt-ipam 收到 404 時會確認對方其實是哪一種，並直接說要改成哪個選項：到「管理 → LLM / AI」改「LLM 供應商」，接 OpenAI 相容端點時需要的話一起填 API 金鑰。嵌入模型接在另一台時，那台要跟「LLM 供應商」是同一種。如果供應商沒有選錯，訊息會維持伺服器的原文，通常是模型名稱不存在，請重新載入模型清單後再選一次。</span>
+          <span class="en">Ollama and OpenAI-compatible services (LiteLLM, vLLM, llama.cpp, LM Studio and others) use different API paths, so with the wrong "LLM provider" every feature gets a 404. On a 404 jt-ipam checks what the server really is and says which option to choose: change "LLM provider" under Admin → LLM / AI, and enter the API key if an OpenAI-compatible server needs one. When the embedding model runs on another server, that server must be the kind set under "LLM provider". If the provider is right, the message keeps the server's own words; usually the model name does not exist, so reload the model list and choose again.</span>
+          <span class="ja">Ollama と OpenAI 互換サービス（LiteLLM、vLLM、llama.cpp、LM Studio など）は API のパスが異なるため、「LLM の提供元」を間違えるとすべての機能が 404 になります。jt-ipam は 404 を受けると相手が実際にどちらかを確認し、選ぶべき項目を表示します。「管理 → LLM / AI」で「LLM の提供元」を変更し、OpenAI 互換サーバーで必要なら API キーも入力してください。埋め込みモデルを別のサーバーで動かす場合、そのサーバーも「LLM の提供元」と同じ種類にします。提供元が正しければサーバーの原文がそのまま表示されます。多くはモデル名が存在しないためなので、モデル一覧を再読み込みして選び直してください。</span>
+        </p>
+      </article>
+
       <article class="qa" id="qa-arp-flux">
         <h3>
           <span class="zh">路由器日誌一直出現 <code>arp: ... moved from ... to ...</code>，異常偵測說 IP 衝突，其實是同一台主機</span>
@@ -968,6 +1146,71 @@ sudo sysctl --system</code></pre>
           <span class="zh">jt-ipam 不會在伺服器之間同步紀錄，比對只用它已經拉回來的紀錄，所以每台成員都要拉取成功過。「資料不完整」的說明會寫出是哪一台：那台最近一次拉取失敗（到 DNS 頁看它的錯誤訊息）或從沒拉取過，修好後按它的「拉取」，群組會跟著重新比對。剛升級到這一版時，既有的紀錄要等下一輪拉取才有比對用的正規化欄位，在那之前也會顯示「資料不完整」，對每台成員按一次「拉取」即可。一整個 zone 只在部分成員上，最常見的原因是那幾台的帳號讀不到那個 zone：Technitium 逐個 zone 給權限，沒有權限的 zone 根本不會列出來（測試連線會列出讀不到的 zone）；BIND 9 要讀哪些 zone 是在伺服器設定的「Zone 清單（BIND9）」逐一列出，同一組的每台要列一樣的 zone。成員之間本來就只複寫部分 zone、或某台另外放了自己的 zone 時，在差異清單那一列按「不比對這個 zone」，或在群組設定的「不比對的 zone」列出來即可，存檔後馬上重新比對。「無法比對」表示 Unbound（OPNsense）和其他類型的伺服器在同一組：Unbound 只存主機覆寫、不是完整的 zone，只能和 Unbound 同組（其他軟體可以互相混搭，例如 Windows DNS 與 UCS）。差異一直停在「待確認」，表示沒有那筆的伺服器在寬限時間之後還沒重新拉取過：確認要等它下一次拉取（看它的拉取間隔），或直接按它的「拉取」。</span>
           <span class="en">jt-ipam does not sync records between the servers; the comparison uses only the records it has already pulled, so every member must have been pulled successfully. The "Incomplete data" hint names the server: its last pull failed (see its error on the DNS page) or it has never been pulled; fix it and click its Pull, and the group is compared again. Right after upgrading to this version, existing records get the normalized columns used for comparison only on the next pull, so groups show "Incomplete data" until then; click Pull once on each member. A whole zone present on only some members usually means the other members' accounts cannot read it: Technitium grants access per zone and does not list zones without permission at all (the connection test lists unreadable zones); for BIND 9 the zones to read are listed one by one under "Zones (BIND9)" in the server settings, so every member of a group needs the same list. When the servers replicate only some zones, or one of them also holds zones of its own, click "Stop comparing this zone" on that row of the difference list, or list them under "Zones not compared" in the group settings; the group is compared again when you save. A difference that stays "Pending" means the server missing it has not been pulled since the grace period ended: it is confirmed at that server's next pull (see its pull interval), or click its Pull. "Cannot compare" means Unbound (OPNsense) shares a group with another type: Unbound holds host overrides rather than full zones, so it can only be grouped with Unbound (other products can be mixed, for example Windows DNS and UCS).</span>
           <span class="ja">jt-ipam はサーバー間でレコードを同期せず、比較には取得済みのレコードだけを使うため、すべてのメンバーが一度は取得に成功している必要があります。「データ不足」の説明に該当サーバーが表示されます。直近の取得に失敗した（DNS ページでエラーを確認）か、まだ取得していないサーバーです。直して「取得」を押せばグループも再比較されます。このバージョンへアップグレードした直後は、既存レコードの比較用の正規化列が次の取得まで埋まらないため「データ不足」と表示されます。各メンバーで一度「取得」を押してください。ゾーン全体が一部のメンバーにしかない場合、多くはほかのメンバーのアカウントがそのゾーンを読めないことが原因です。Technitium はゾーンごとに権限を与え、権限のないゾーンは一覧にすら出ません（接続テストで読めないゾーンを表示します）。BIND 9 は読み取るゾーンをサーバー設定の「ゾーン（BIND9）」に 1 つずつ列挙するため、同じグループのサーバーには同じゾーンを列挙してください。一部のゾーンだけを複製している場合や、あるサーバーに独自のゾーンがある場合は、違いの一覧のその行で「このゾーンを比較しない」を押すか、グループ設定の「比較しないゾーン」に入れてください。保存するとすぐに再比較します。違いが「確認待ち」のままの場合、ないサーバーが猶予時間後にまだ取得し直されていません。そのサーバーの次の取得で確定します（取得間隔を確認）。すぐ確認したいときはそのサーバーの「取得」を押してください。「比較できません」は Unbound（OPNsense）とほかの種類のサーバーが同じグループにあることを示します。Unbound はホストオーバーライドのみで完全なゾーンではないため、Unbound 同士でしかグループにできません（ほかの製品は混在できます。例：Windows DNS と UCS）。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-cloudflare-token">
+        <h3>
+          <span class="zh">Cloudflare 測試連線失敗，或網域比預期少</span>
+          <span class="en">The Cloudflare connection test fails, or lists fewer zones than expected</span>
+          <span class="ja">Cloudflare の接続テストが失敗する、またはドメインが想定より少ない</span>
+        </h3>
+        <p>
+          <span class="zh">訊息是「token 不對」時，token 貼錯、過期或已撤銷；貼的如果是 Global API Key 也會這樣，jt-ipam 只接受 API token。「看不到任何網域」表示建立 token 時沒有給 Zone / Zone / Read，或Zone policy 的範圍沒有選到網域。「讀不到 DNS 紀錄」表示少了 Zone / DNS / Read。測試結果另外列出兩種網域：看得到但讀不到紀錄的（補權限），以及名稱伺服器還沒指到 Cloudflare、或已經移走的（不同步，因為外面實際使用的不是這裡的紀錄）。權限改好後不用換 token，按「拉取」就會補上。</span>
+          <span class="en">"Invalid token" means the token was pasted wrongly, has expired or was revoked; a Global API Key gives the same result, because jt-ipam accepts API tokens only. "Cannot see any zone" means the token lacks Zone / Zone / Read, or its Zone policy covers no zone. "Cannot read DNS records" means Zone / DNS / Read is missing. The test also lists two kinds of zones: visible but unreadable ones (add the permission), and ones whose nameservers do not point to Cloudflare yet or no longer do (not synced, because the internet does not use these records). After fixing the permissions the token stays the same; click Pull.</span>
+          <span class="ja">「トークンが正しくない」は、貼り付けの誤り、期限切れ、取り消し済みのいずれかです。Global API Key を貼った場合も同じで、jt-ipam は API トークンだけを受け付けます。「ゾーンが 1 つも見えない」は、Zone / Zone / Read がないか、Zone policy の範囲にゾーンが含まれていない場合です。「DNS レコードを読めない」は Zone / DNS / Read の不足です。テスト結果には 2 種類のドメインも表示します。見えるがレコードを読めないもの（権限を追加）と、ネームサーバーがまだ Cloudflare を指していない、または移転済みのもの（外部で実際に使われるレコードではないため同期しません）です。権限を直した後もトークンはそのままで、「取得」を押せば反映されます。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-public-names-missing">
+        <h3>
+          <span class="zh">Cloudflare 上有這個名稱，「對外開放服務」的開口卻沒有列出它</span>
+          <span class="en">A name exists on Cloudflare, but the opening in "Exposed services" does not list it</span>
+          <span class="ja">Cloudflare に名前があるのに「公開されているサービス」の公開口に表示されない</span>
+        </h3>
+        <p>
+          <span class="zh">公開 DNS 指向的是防火牆的公網位址，要經過 NAT 才對得到主機，所以需要三件事：防火牆整合有同步 NAT 規則；jt-ipam 知道那個公網位址是哪台防火牆的哪個介面（防火牆整合下一次同步後才有介面資訊，剛升級時先按一次同步）；名稱在那個埠上連得到。經過代理的名稱只走 Cloudflare 支援的 HTTP 與 HTTPS 埠（例如 80、443、8080、8443），其他埠與 UDP 的開口不會列出它，這是正確的結果。防火牆前面還有一層 NAT（公網位址在電信業者的數據機上）時對不起來：到「管理 → 系統設定」的「DNS 解析器」卡片，在公網網段登記那個位址，外部解析的歸屬就會正確，但對到哪一條轉發規則仍要自行判斷。</span>
+          <span class="en">Public DNS points at the public address of the firewall, and the host is only known through NAT, so three things are needed: the firewall integration syncs its NAT rules; jt-ipam knows which firewall and interface own that public address (interfaces are recorded from the next firewall sync, so run one sync right after upgrading); and the name can be reached on that port. Proxied names only use the HTTP and HTTPS ports Cloudflare supports (such as 80, 443, 8080 and 8443), so openings on other ports or UDP do not list them, which is correct. When another NAT sits in front of the firewall (the public address is on the ISP's modem), the match is not possible: add the address to the public ranges in the "DNS resolvers" card under Admin → System Settings so that ownership is right, but which forwarding rule is used still has to be judged by hand.</span>
+          <span class="ja">公開 DNS が指すのはファイアウォールの公開アドレスで、ホストは NAT を経て初めて分かるため、次の 3 つが必要です。ファイアウォール連携が NAT ルールを同期していること、その公開アドレスがどのファイアウォールのどのインターフェースかを jt-ipam が把握していること（インターフェースは次のファイアウォール同期で記録されるので、アップグレード直後は一度同期してください）、その名前がそのポートで届くことです。プロキシ経由の名前は Cloudflare が対応する HTTP と HTTPS のポート（80、443、8080、8443 など）だけを使うため、ほかのポートや UDP の公開口には表示されません。これは正しい結果です。ファイアウォールの前にもう 1 段 NAT がある（公開アドレスが通信事業者のモデムにある）場合は対応付けできません。「管理 → システム設定」の「DNS リゾルバー」カードの公開範囲にそのアドレスを登録すると帰属は正しくなりますが、どの転送ルールを通るかは手動で判断してください。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-cloudflare-tunnel">
+        <h3>
+          <span class="zh">Cloudflare Tunnel 沒有出現，或服務對不到內部主機</span>
+          <span class="en">Cloudflare tunnels do not appear, or their services have no internal host</span>
+          <span class="ja">Cloudflare Tunnel が表示されない、またはサービスの内部ホストが分からない</span>
+        </h3>
+        <p>
+          <span class="zh">Tunnel 沒有出現時，先到「管理 → 外部系統整合 → DNS」編輯 Cloudflare 那台，按「測試連線」：寫著「這個 token 讀不到」就到 Cloudflare 編輯同一個 token，加上 Account / Cloudflare Tunnel / Read，再同步一次，token 不用換。服務寫成 <code>localhost</code> 或容器名稱時，要知道 cloudflared 跑在哪台：在「對外開放服務」的 Cloudflare Tunnel 頁籤按那條 Tunnel 的「指定 cloudflared 所在主機」。服務寫的是內部名稱時，用已經同步的內部 DNS 與 IP 記錄的主機名稱去對，兩邊都沒有就對不到。「讀不到服務清單」表示設定寫在 cloudflared 那台的 <code>config.yml</code>，要等它連線才讀得到。出現「不認得的連線位址」時，先確認那是不是自己的線路：是的話到「管理 → 系統設定」的「DNS 解析器」卡片把它登記成公網網段；不是的話，Tunnel 的 token 可能已經外流，請到 Cloudflare 重新產生。</span>
+          <span class="en">If no tunnels appear, edit the Cloudflare server under "Admin → External integrations → DNS" and click "Test connection": when it says this token cannot read them, edit the same token on Cloudflare, add Account / Cloudflare Tunnel / Read and sync again; the token itself does not change. When a service is written as <code>localhost</code> or a container name, jt-ipam has to know where cloudflared runs: on the Cloudflare Tunnel tab of "Exposed services", use "Set the host running cloudflared" for that tunnel. Services written with an internal name are looked up in the synced internal DNS and in the host names of IP records; with neither there is no match. "The services of this tunnel cannot be read" means the settings are in <code>config.yml</code> on the cloudflared host and can only be read while it is connected. When "Unknown origin address" appears, first check whether it is one of your lines: if so, register it as a public range in the "DNS resolvers" card under "Admin → System Settings"; if not, the tunnel token may have leaked, so generate a new one on Cloudflare.</span>
+          <span class="ja">Tunnel が表示されないときは、「管理 → 外部システム連携 → DNS」で Cloudflare のサーバーを編集し、「接続テスト」を押します。「このトークンでは読み取れません」と出たら、Cloudflare で同じトークンを編集して Account / Cloudflare Tunnel / Read を追加し、同期し直してください。トークン自体は変わりません。サービスが <code>localhost</code> やコンテナー名で書かれている場合は、cloudflared のホストが必要です。「公開されているサービス」の Cloudflare Tunnel タブで、その Tunnel の「cloudflared のホストを指定」を使います。内部の名前で書かれたサービスは、同期済みの内部 DNS と IP レコードのホスト名で照合し、どちらにもなければ特定できません。「サービス一覧は読めません」は、設定が cloudflared のホストの <code>config.yml</code> にあり、接続中しか読めないという意味です。「不明な接続元」が出たら、まず自社の回線か確認します。自社のものなら「管理 → システム設定」の「DNS リゾルバー」カードに公開範囲として登録し、違う場合は Tunnel のトークンが漏れた可能性があるので、Cloudflare で作り直してください。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-cloudflare-optional">
+        <h3>
+          <span class="zh">Cloudflare 的登入、加密或憑證寫著「讀不到」</span>
+          <span class="en">Cloudflare sign-in, encryption or certificates say they cannot be read</span>
+          <span class="ja">Cloudflare のログイン、暗号化、証明書が「読み取り不可」と表示される</span>
+        </h3>
+        <p>
+          <span class="zh">這幾項各需要一個選用的權限：登入是 Account / Access: Apps and Policies / Read，加密設定是 Zone / Zone Settings / Read，憑證是 Zone / SSL and Certificates / Read。到 Cloudflare 的「Settings → User settings → API credentials → API tokens」編輯同一個 token 加上去，再按一次「拉取」，token 不用換。加了還是讀不到時，檢查 token 的 Account policy 與 Zone policy 範圍有沒有包含那個帳號與網域。網域超過 60 個時分幾輪讀完，剛接上的站台要多等幾次同步。</span>
+          <span class="en">Each of these needs an optional permission: Account / Access: Apps and Policies / Read for sign-in, Zone / Zone Settings / Read for encryption and Zone / SSL and Certificates / Read for certificates. Edit the same token under "Settings → User settings → API credentials → API tokens" on Cloudflare, add them and click Pull again; the token does not change. If it still cannot be read, check that the scopes of the Account policy and the Zone policy of the token include that account and zone. With more than 60 zones the data is read over several syncs, so a new site has to wait for a few of them.</span>
+          <span class="ja">それぞれに任意の権限が 1 つ必要です。ログインは Account / Access: Apps and Policies / Read、暗号化の設定は Zone / Zone Settings / Read、証明書は Zone / SSL and Certificates / Read です。Cloudflare の「Settings → User settings → API credentials → API tokens」で同じトークンを編集して追加し、もう一度「取得」を押してください。トークンは変わりません。それでも読めない場合は、トークンの Account policy と Zone policy の範囲にそのアカウントとドメインが含まれているか確認します。ドメインが 60 を超えると数回の同期に分けて読み取るため、接続した直後は少し待つ必要があります。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-cloudflare-access-ineffective">
+        <h3>
+          <span class="zh">已經設定 Cloudflare Access，jt-ipam 卻說「有設定但擋不到」或「設定成略過登入」</span>
+          <span class="en">Cloudflare Access is set up, but jt-ipam says "Set but not effective" or "Sign-in bypassed"</span>
+          <span class="ja">Cloudflare Access を設定したのに「設定済みだが無効」や「ログインを省略」と表示される</span>
+        </h3>
+        <p>
+          <span class="zh">「有設定但擋不到」：這個名稱在 Cloudflare 上是灰色雲朵（沒有經過代理），連線直接到來源站，不會經過 Access，把它改成經過代理（橘色雲朵）就會生效。「設定成略過登入」：應用程式裡有一條 Bypass 政策套用在所有人身上，Cloudflare 會先看 Bypass，後面的 Allow 都不會用到；只想讓某些來源略過時，把 Everyone 換成那些來源的 IP 範圍。用無痕視窗打開那個名稱就看得出來：沒有出現 Cloudflare 的登入畫面，就是沒有擋到。改完之後下一次同步狀態就會更新。</span>
+          <span class="en">"Set but not effective": the name has a grey cloud on Cloudflare (it is not proxied), so connections go straight to the origin and never pass through Access; switch it to proxied (orange cloud). "Sign-in bypassed": the application has a Bypass policy that applies to everyone, and Cloudflare evaluates Bypass first, so the Allow policies are never used; to let only some sources through, replace Everyone with their IP ranges. Opening the name in a private window shows it: without the Cloudflare sign-in page nothing is protected. The state is updated at the next sync.</span>
+          <span class="ja">「設定済みだが無効」は、その名前が Cloudflare でグレーの雲（プロキシを通らない）になっており、接続がオリジンへ直接届いて Access を通らない状態です。プロキシ経由（オレンジ色の雲）に変えると有効になります。「ログインを省略」は、アプリケーションに全員が対象の Bypass ポリシーがある状態です。Cloudflare は Bypass を先に評価するため、Allow ポリシーは使われません。一部の接続元だけ省略したい場合は、Everyone をその IP 範囲に置き換えてください。プライベートウィンドウでその名前を開き、Cloudflare のログイン画面が出なければ保護されていません。変更後、次の同期で状態が更新されます。</span>
         </p>
       </article>
 
@@ -1187,6 +1430,60 @@ sudo loginctl terminate-user &lt;username&gt;</code></pre>
           <span class="ja">コンソールを開いている間は 30 秒ごとに、アカウントが有効であること、そのコンソールを開いたログインがログアウトされていないこと、その IP への接続権限がまだあることを確認します。アカウントの無効化、強制ログアウト（二要素認証のリセットを含む）、別の場所でのそのログインのログアウト、IP の削除や接続権限の取り消しがあると、30 秒以内に接続を終了し、どの理由かを画面に表示して <code>console_revoked</code> の監査記録を残します。ログアウトが理由ならログインし直して開き直してください。権限が理由なら管理者に設定を確認してもらってください。</span>
         </p>
       </article>
+
+      <article class="qa" id="qa-sunshine-pair">
+        <h3>
+          <span class="zh">Sunshine 配對不成功，或顯示連不到 PC</span>
+          <span class="en">Sunshine pairing fails, or the PC cannot be reached</span>
+          <span class="ja">Sunshine のペアリングが失敗する、または PC に届かない</span>
+        </h3>
+        <p>
+          <span class="zh">先確認 PC 上的 Sunshine 正在執行，再從 jt-ipam 主機測連接埠：<code>nc -vz &lt;PC&gt; 47989</code>。連不到時檢查 PC 的防火牆與中間的防火牆，要開放的埠列在 INSTALL 的 Sunshine 一節（TCP 47984、47989、48010，UDP 47998 到 48000），來源是 <strong>jt-ipam 主機</strong>，不是使用者的電腦。</span>
+          <span class="en">Make sure Sunshine is running on the PC, then test the port from the jt-ipam host: <code>nc -vz &lt;PC&gt; 47989</code>. When it cannot connect, check the firewall on the PC and those in between. The ports are listed in the Sunshine section of INSTALL (TCP 47984, 47989, 48010 and UDP 47998 to 48000); the source is the <strong>jt-ipam host</strong>, not the user's computer.</span>
+          <span class="ja">まず PC で Sunshine が動いていることを確認し、jt-ipam ホストからポートを試します：<code>nc -vz &lt;PC&gt; 47989</code>。届かないときは PC と途中のファイアウォールを確認してください。必要なポートは INSTALL の Sunshine の節にあります（TCP 47984・47989・48010、UDP 47998 から 48000）。送信元は利用者のパソコンではなく <strong>jt-ipam ホスト</strong>です。</span>
+        </p>
+        <p>
+          <span class="zh">顯示「這台 PC 有回應，但 Sunshine 沒有在執行」時，PC 是開著的。Linux 桌面會先問 PC 前面的人要不要分享畫面，沒有人按「允許」，Sunshine 就不會開始接受連線；2026.1106 之前的版本即使允許了也偶爾會卡住。到那個 IP 的「Sunshine 設定」打開「PC 是 Linux：自動設定」，把指令拿到 PC 上執行一次，兩個問題都會處理好。Windows 的 PC 請確認 Sunshine 服務有啟動。</span>
+          <span class="en">"The PC answers, but Sunshine is not running" means the PC is on. A Linux desktop first asks the person at the PC whether the screen may be shared, and Sunshine accepts no connections until somebody chooses "Allow"; versions before 2026.1106 sometimes hang even when it is allowed. Open "Linux PC: automatic setup" in the "Sunshine settings" of that IP and run the command once on the PC; it takes care of both. On a Windows PC, check that the Sunshine service is started.</span>
+          <span class="ja">「PC は応答していますが、Sunshine が動いていません」と表示されるときは、PC の電源は入っています。Linux のデスクトップは画面を共有してよいか PC の前の人に確認し、誰かが「許可」を押すまで Sunshine は接続を受け付けません。2026.1106 より前の版は、許可されていても止まることがあります。その IP の「Sunshine 設定」で「Linux の PC：自動設定」を開き、コマンドを PC で一度実行すると、どちらも解決します。Windows の PC では Sunshine サービスが起動しているか確認してください。</span>
+        </p>
+        <p>
+          <span class="zh">連得到但配對失敗，多半是 PIN 打錯或時間到了：重新按一次「開始配對」，用新的 PIN。PIN 要輸入在 <strong>PC 上的 Sunshine 管理頁</strong>，不是在 jt-ipam。</span>
+          <span class="en">If it connects but pairing fails, the PIN was usually mistyped or timed out: choose "Pair" again and use the new PIN. The PIN is entered on the <strong>Sunshine admin page of the PC</strong>, not in jt-ipam.</span>
+          <span class="ja">届くのにペアリングに失敗する場合は、PIN の打ち間違いか時間切れがほとんどです。もう一度「ペアリング」を押し、新しい PIN を使ってください。PIN を入力するのは jt-ipam ではなく、<strong>PC の Sunshine 管理ページ</strong>です。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-sunshine-black">
+        <h3>
+          <span class="zh">Sunshine 連上了卻沒有畫面</span>
+          <span class="en">Sunshine connects but there is no picture</span>
+          <span class="ja">Sunshine に接続できるが映像が出ない</span>
+        </h3>
+        <p>
+          <span class="zh">常見原因有三個。(1) 建立連線的 TCP 埠通了，但 <strong>UDP 47998 到 48000 被擋</strong>。(2) PC 沒有接螢幕或螢幕已經關閉，Sunshine 沒有東西可以擷取：接上螢幕、喚醒它，或使用虛擬螢幕的項目。(3) Linux 上執行 Sunshine 的帳號沒有擷取螢幕的權限，或還沒有登入桌面。PC 上 Sunshine 管理頁的疑難排解頁有它自己的記錄。</span>
+          <span class="en">There are three common causes. (1) The TCP ports are open but <strong>UDP 47998 to 48000 is blocked</strong>. (2) The PC has no monitor, or it is turned off, so Sunshine has nothing to capture: connect or wake a monitor, or use an application with a virtual monitor. (3) On Linux, the account running Sunshine may not capture the screen, or nobody is signed in to the desktop. The troubleshooting page of Sunshine on the PC shows its own log.</span>
+          <span class="ja">よくある原因は 3 つです。(1) TCP は通るが <strong>UDP 47998 から 48000 が遮断</strong>されている。(2) PC にモニターがない、または消えていて、Sunshine が取り込むものがない：モニターを接続するか起こす、または仮想モニターの項目を使う。(3) Linux で Sunshine を動かすアカウントに画面を取り込む権限がない、またはデスクトップにサインインしていない。PC の Sunshine 管理ページにあるトラブルシューティングで Sunshine 自身のログを確認できます。</span>
+        </p>
+        <p>
+          <span class="zh">畫面說瀏覽器無法解碼時，換用新版的 Chrome、Edge、Safari 或 Firefox，或把編碼改成 H.264。jt-ipam 必須用 HTTPS 開啟，瀏覽器才會開放解碼與遊戲控制器功能。</span>
+          <span class="en">When the page says the browser cannot decode the picture, use a recent Chrome, Edge, Safari or Firefox, or change the codec to H.264. jt-ipam must be opened over HTTPS, otherwise browsers do not offer decoding and gamepads.</span>
+          <span class="ja">ブラウザーがデコードできないと表示されたら、新しい Chrome・Edge・Safari・Firefox を使うか、コーデックを H.264 に変えてください。jt-ipam は HTTPS で開く必要があります。そうでないとブラウザーはデコードとゲームパッドの機能を提供しません。</span>
+        </p>
+      </article>
+
+      <article class="qa" id="qa-sunshine-pad">
+        <h3>
+          <span class="zh">在 Sunshine 連線裡遊戲控制器沒有反應</span>
+          <span class="en">The gamepad does nothing in a Sunshine connection</span>
+          <span class="ja">Sunshine の接続でゲームパッドが反応しない</span>
+        </h3>
+        <p>
+          <span class="zh">先按一下遊戲控制器上的任一按鍵，瀏覽器要等到這時才會告訴網頁有遊戲控制器，工具列的「控制器」會顯示它。顯示了卻沒反應，問題在 PC：Windows 要裝 <strong>ViGEmBus</strong>（Sunshine 管理頁會提示有沒有裝）；Linux 上執行 Sunshine 的帳號要能寫入 <code>/dev/uinput</code>，遊戲也要設定成接受遊戲控制器。</span>
+          <span class="en">Press any button on the gamepad first; browsers only report it after that, and "Gamepads" in the toolbar then shows it. When it is shown but nothing happens, the cause is on the PC: Windows needs <strong>ViGEmBus</strong> (the Sunshine admin page says whether it is installed); on Linux the account running Sunshine must be able to write to <code>/dev/uinput</code>. The game must also accept a gamepad.</span>
+          <span class="ja">まずゲームパッドのどれかのボタンを押してください。ブラウザーはそこで初めてゲームパッドを知らせ、ツールバーの「ゲームパッド」に表示されます。表示されるのに反応しない場合は PC 側の問題です。Windows には <strong>ViGEmBus</strong> が必要です（入っているかどうかは Sunshine の管理ページで分かります）。Linux では Sunshine を動かすアカウントが <code>/dev/uinput</code> に書き込める必要があります。ゲーム側でもゲームパッドを有効にしてください。</span>
+        </p>
+      </article>
     </section>
 
     <!-- ══════════════ 還是不行 ══════════════ -->
@@ -1243,6 +1540,7 @@ sudo journalctl -u jt-ipam-backend -n 100 --no-pager
 <footer>
   <span class="zh">完整原始碼與文件見 </span><span class="en">Full source &amp; docs at </span><span class="ja">ソースとドキュメントは </span>
   <a href="https://github.com/jasoncheng7115/jt-ipam" target="_blank" rel="noopener">GitHub</a>
+  <div style="margin-top:6px;opacity:.75"><span class="zh">資安問題請依 <a href="https://github.com/jasoncheng7115/jt-ipam/blob/main/SECURITY_zh-TW.md" target="_blank" rel="noopener">SECURITY.md</a> 私下通報，不要開公開 issue。</span><span class="en">Please report security issues privately as described in <a href="https://github.com/jasoncheng7115/jt-ipam/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>, not in a public issue.</span><span class="ja">セキュリティの問題は <a href="https://github.com/jasoncheng7115/jt-ipam/blob/main/SECURITY_ja.md" target="_blank" rel="noopener">SECURITY.md</a> に従って非公開で報告してください（公開の issue には書かないでください）。</span></div>
 </footer>
 
 <script>
@@ -1421,9 +1719,19 @@ sudo journalctl -u jt-ipam-backend -n 100 --no-pager
     function mark(){ Array.prototype.forEach.call(panel.querySelectorAll('.m-lang button'), function(b){
       b.setAttribute('aria-pressed', String(b.dataset.lang === cur())); }); }
     function over(){ return inner.scrollWidth > inner.clientWidth + 1; }
-    function fit(){
-      nav.classList.remove('nav-c1', 'nav-c2');
-      if (getComputedStyle(btn).display === 'none') return;   // 寬螢幕：導覽連結都在頂列，不收
+function wrapped(){
+  var kids = Array.prototype.filter.call(document.querySelectorAll('.nav-links > *'), function(k){ return k.offsetParent !== null; });
+  if (!kids.length) return over();
+  // 比整排的高度：同一行裡按鈕比文字連結高、置中後頂端不齊，比頂端位置會誤判成換行
+  var tallest = Math.max.apply(null, kids.map(function(k){ return k.offsetHeight; }));
+  return over() || document.querySelector('.nav-links').offsetHeight > tallest + 4;
+}
+function fit(){
+      nav.classList.remove('nav-c0', 'nav-c1', 'nav-c2');
+      if (getComputedStyle(btn).display === 'none'){                // 寬螢幕：連結都在頂列
+        if (!wrapped()) return;
+        nav.classList.add('nav-c0');                               // 排不下一行：連結收進選單
+      }
       if (over()) nav.classList.add('nav-c1');                 // 先收 GitHub
       if (over()) nav.classList.add('nav-c2');                 // 還是放不下：再收語言
     }

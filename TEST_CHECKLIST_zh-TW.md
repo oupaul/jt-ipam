@@ -18,7 +18,7 @@
 - [ ] i18n：這次新增的 key 在 `zh-TW.json` 與 `en-US.json` 都有；無寫死中文漏網
 - [ ] **套件弱點用跟 CI 一模一樣的指令**：`cd frontend && pnpm audit --audit-level moderate`（含開發套件；只跑 `--prod` 會漏掉 CI 的
   audit job，v0.6.61 就這樣推上去才轉紅）、`cd backend && .venv/bin/pip-audit`。沒有修補版本的開發用套件弱點，才逐筆寫進
-  `frontend/package.json` 的 `pnpm.auditConfig.ignoreGhsas`，並在提交訊息寫明理由；有修補版本就升級，不可以忽略
+  `frontend/package.json` 的 `pnpm.auditConfig.ignoreGhsas`，並在提交訊息寫明理由；有修補版本就升級，不可以忽略。每次發版逐筆重新確認既有的忽略仍然有效：lock 檔裡還有落在受影響範圍內的版本、而且該則弱點沒有被撤銷，不再適用就刪掉（`package.json` 與 `.github/audit-allowlist.txt` 兩處；GitHub issue #60 指出兩筆早已失效）
 
 ## 2. 資料庫 / Migration（用拋棄式 test DB，勿碰正式資料）
 
@@ -133,6 +133,8 @@ AI 巡檢的發現每跑一次就回來一次、得一再忽略，因為識別�
 
 ## 5b. 部署腳本流程（拋棄式環境，**勿在 dev/prod 跑 install**）
 
+- [ ] **升級資料核對**（`tests/test_upgrade_verify.py`、`scripts/test-upgrade.sh` 搭配 `scripts/upgrade-fixture.sql`）：在載入固定案例（2 配電盤、3 迴路、9 插座、8 纜線、跨機房、雙電源、正背面同一 U、空線標、已除役的線、未知瓦數）的上一版升級，日誌出現「Upgrade data check passed」且每張表都相符；`/var/lib/jt-ipam/upgrade-checks/` 的報告權限 0600；負向案例都會失敗：纜線兩端互換、未知瓦數變 0、刪掉一筆、改了權限、平面圖檔被換、欄位被刪；升級前就有的問題列為 pre 不算失敗，新出現的才算；失敗時後端與排程維持停止並印出還原步驟
+
 客戶回報過的每一個安裝問題，在一台早就能跑的機器上都看不到，因為那些東西在那裡本來就在：另一個大版本的
 PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pnpm install` 安靜地失敗而沒有前端、安裝腳本印出
 「Done」但什麼都沒在跑、備份單元的 `ReadWritePaths` 目錄還不存在，systemd 對此回報 `226/NAMESPACE`，
@@ -143,6 +145,22 @@ PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pn
   **真的有回應**、`jt-ipam-backup` 與 `jt-ipam-sync` 真的跑到 `Result=success`、備份單元的目錄被刪掉後仍撐得住、
   `doctor` 說的與實際情況一致
 - [ ] **最舊與最新**的支援發行版都要跑（`debian:12`、`ubuntu:24.04`）；PG 大版本與 Node 版本的差異就在這裡
+- [ ] **客戶實際遇過的主機狀態（必跑）**：`scripts/test-install-scenarios.sh ubuntu:26.04` 退出 0。乾淨容器「太乾淨」：有 IPv6、語系有效、套件會建好 PostgreSQL 叢集，所以這三個客戶問題一般的全新安裝都抓不到。腳本在安裝前把容器弄成：PostgreSQL 套件在但沒有叢集（`pg-no-cluster`）、沒有 IPv6（`no-ipv6`）、預設語系沒有產生（`bad-locale`：只產生 zh_TW.UTF-8、LANG 是 en_US.UTF-8），每一種都要全部 PASS。之後客戶回報新的「只在他那台壞」的安裝問題，重現方式也加成一種情境
+- [ ] **RHEL 系全新安裝（必跑，EL9 與 EL10 各一）**：`THEN_UPGRADE=1 scripts/test-fresh-install.sh rockylinux/rockylinux:9`、
+  `THEN_UPGRADE=1 PLATFORM=linux/amd64/v2 scripts/test-fresh-install.sh quay.io/almalinuxorg/almalinux:10`（開發機 CPU 沒有 x86-64-v3 時用
+  AlmaLinux 的 v2 版；guacd 還沒發佈時加 `GUACD_TARBALL=dist/guacd/<版本>/…-el9-amd64.tar.gz`）退出 0：全部項目 PASS、
+  `doctor` 綠、裝完再跑一次 `upgrade --no-pull` 仍然綠。記錄裡要看到 EPEL、`postgresql:16`（EL9）、valkey、`pg_hba.conf` 改成 scram-sha-256
+- [ ] **RHEL 系實機（SELinux enforcing＋firewalld）**：容器沒有 SELinux 也沒有 firewalld，這兩條路要在 Rocky 或 AlmaLinux 的虛擬機上走：
+  `getenforce` 是 Enforcing、`firewall-cmd --state` 是 running 的乾淨主機跑 `jt-ipam.sh install`，從**另一台機器**用瀏覽器開
+  `https://<主機>/`：登入、IP 頁、RDP / SSH 主控台都正常；`ausearch -m avc -ts recent` 沒有 nginx 被擋的紀錄；
+  `getsebool httpd_can_network_connect` 是 on、`ls -Zd /opt/jt-ipam/frontend/dist` 是 httpd_sys_content_t；
+  `jt-ipam.sh upgrade` 之後（前端重建）標籤仍在、`doctor` 綠
+- [ ] **RHEL 系內網安裝（Docker Compose）**：外網主機 `deploy/docker/offline-export.sh --rhel 9 --rhel 10` 產生映像壓縮檔與兩份
+  `jt-ipam-docker-rpms-el<N>.tar.gz`（簽章檢查通過、各 5 個 RPM＋docker.gpg＋INSTALL.txt）。乾淨的 Rocky 9 VM（SELinux enforcing）照
+  INSTALL.txt 裝 Docker CE，**拿掉預設路由**（沒有外網）後 `./gen-env.sh && ./offline-import.sh <壓縮檔>`：四個容器都起來、從另一台用瀏覽器
+  登入成功、`ausearch -m avc` 沒有容器被擋；Podman（`JT_IPAM_ENGINE=podman`）同樣載入與啟動
+- [ ] **作業系統識別**：`scripts/tests/test_os_tag.sh` 通過（Debian／Ubuntu 標籤不變；RHEL、Rocky、AlmaLinux、CentOS Stream、Oracle Linux 都是 el<主版號>）；
+  後端提示的套件名稱（版本資訊頁的選用工具、PDF 缺字型）在 RHEL 系顯示 dnf 的名稱（`tests/test_host_os.py`）
 - [ ] **舊版升級（必跑，而且與上面那項是兩回事）**：`scripts/test-upgrade.sh` 退出 0。
   全新安裝與升級幾乎不共用程式碼，通過全新安裝那道關卡對既有站台什麼都沒證明。要把它指向
   **即將發出去的那份**（`JT_IPAM_REPO=/path/to/candidate`），不要指向上一個已發布版本，
@@ -160,7 +178,7 @@ PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pn
 - [ ] **部署後在正式環境跑 `scripts/jt-ipam.sh doctor`**：每一行都是綠的，或那一行 `→ fix` 是客戶不用問我們就照做得來的
 - [ ] **(A) 預設管理員帳密**：全新安裝結尾有印出 `admin` 帳號＋隨機密碼，且密碼存到 `/etc/jt-ipam/.admin-initial-password`（root 0600）；用該密碼能登入
 - [ ] **(A) 重置密碼 CLI**：`python -m app.cli.bootstrap create-admin --username admin --password-stdin --force-update` 能重置既有 admin；README 中英都有此段
-- [ ] **(B) 代理探測工具**：`agent/jt-ipam-agent-installer.sh` 裝完，主機上有 `nmap` / `nmblookup`(samba-common-bin) / `avahi-resolve`(avahi-utils)；代理 `available_probes` 回報含 os/netbios/mdns
+- [ ] **(B) 代理探測工具**：`agent/jt-ipam-agent-installer.sh` 裝完，主機上有 `nmap` / `nmblookup`(samba-common-bin；RHEL 系 samba-client) / `avahi-resolve`(avahi-utils；RHEL 系 avahi-tools)；代理 `available_probes` 回報含 os/netbios/mdns
 - [ ] **(B) 安裝說明 UI**：掃描代理頁與子網路編輯對話框中，不可勾的探測旁有「安裝說明」彈出，內容顯示對應安裝指令
 - [ ] **(C) 參考資料排程**：全新安裝與升級後 `systemctl list-timers` 都有 `jt-ipam-geoip-refresh`/`jt-ipam-oui-refresh`/
   `jt-ipam-recog-refresh` 三個；全新安裝後 OUI 表不是空的（安裝時會立刻抓一次）；`doctor` 三個都列出來
@@ -207,7 +225,7 @@ PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pn
     - 09 關係：每頁一個 IP 的關係鏈；VM 掛在主機上的顯示主機的機櫃與地點；沒有虛擬化整合時 VM 數字是「未設定」；一般帳號看不到別人的子網路
     - 10 可用性：追蹤清單空的時候有說明；斷線的 IP 畫成離線、恢復後顯示中斷多久；設定頁改成 30 天後電視跟著換、歷史不夠時畫面註明退到哪個範圍
     - 11 AI 巡檢：未執行、失敗、執行中、部分未顯示四種狀態都有文字說明而不是 0；暫停時發現不換
-    - 12 AI 情報（`e2e/warroom-ai-intel.spec.ts`、`tests/test_warroom_intel.py`、`src/views/warroom/__tests__/intelType.test.ts`）：三區與專注兩種版面在 1920 與 3840、中英日都不溢出，長 IPv6 與 CIDR 不拆開，來源列不被框裁掉；文字逐字出現，整個戰情室暫停時打字也停並標「播放已暫停」；沒有設定模型時狀態列寫「系統摘要（尚未設定 AI 模型）」；有模型時同一帳號十台電視每個間隔只產生一批（看播報流資料表），一般帳號另有一批且沒有管理員才看得到的事實；把模型弄壞（網址填錯）時保留上一批並標「產生失敗 HH:MM」；異常偵測記錄到 IP 衝突後約 15 秒內只在持續關注那一塊變 WARNING（專注模式是標題下那一列，不超過高度 8%），正文照播，未解除期間持續呼吸燈、內容換了有掃描線掃過，「停止閃動」只停這個畫面、出現新事件會再亮起；異常偵測每天跑一次時，幾小時後仍是「未解除」，超過排程時間還沒跑才變「狀態待確認」；沒有底列，序號、摘要時間、下次更新在現況播報標題列；來源值變了有換字動畫、換頁逐列進場；選電影、掃描線中、雜點低時效果蓋整個畫面（含頁首、頁尾）；按 H 的說明蓋在最上面；按 P 釘選後底線改成來回掃描；第一批產生前指標寫沒有結果（不是「無權限」）；重大事件插播跟一般目前這則一樣是綠字、只多紅色標記；「立即產生」對用別的帳號開著的電視也有效；設定頁的重大事件警示寫出目前異常偵測的排程（每天、每週、每 N 分鐘或只有手動），不是每 N 分鐘時建議改，並可直接前往異常偵測頁；設定卡片列出讓電視停在這個主題的三種做法（按 P、播放清單只開這個主題、固定在這個主題），並提醒更新間隔越短越要看 LLM 伺服器跑不跑得動；主題停留最短 10 秒；新安裝的預設是打字快、電影、掃描線低、雜點低；左側小標是名稱（重大事件、持續追蹤），不會變成有空格的句子；段落從標題下面開始往下長，換下一批不清掉先前的段落，放不下的才從最上面移除；標題列不寫序號與時間；卡片標題有圖示、寫「AI 情報」；模型標籤寫出使用的對話模型（沒設定時提醒）並可前往「管理 > LLM / AI」；每批則數最多 30；新安裝預設觸發十類（IP 衝突、非法 DHCP、ARP flux、未授權 IP、可疑的變更、防火牆規則劣化、IP 頻繁更換 MAC、類型或 OS 突變、失效 DNS、重複的 IP 紀錄）；節奏變化與游標旁邊有一行說明；輪播時 AI 情報每一則播過一輪才換下一個主題（沒有內容時照主題停留秒數），期間底線是掃描光點；區塊沒有 CH 編號、也沒有「停止閃動」按鈕；未授權 IP 的 WARNING 寫出交換器與接入埠（不是上聯埠）或 VM 的節點；設定：預覽不需要 AI，自訂色對比低於 4.5:1（警告 / 重大 3:1）會提示、「一鍵修正」後消失，存檔時沒送的欄位不變，60 秒內按兩次「立即產生」會講明要等幾秒；「固定在這個主題」會停在 AI 情報、P 照常可用
+    - 12 AI 情報（`e2e/warroom-ai-intel.spec.ts`、`tests/test_warroom_intel.py`、`src/views/warroom/__tests__/intelType.test.ts`）：三區與專注兩種版面在 1920 與 3840、中英日都不溢出，長 IPv6 與 CIDR 不拆開，來源列不被框裁掉；文字逐字出現，整個戰情室暫停時打字也停並標「播放已暫停」；沒有設定模型時狀態列寫「系統摘要（尚未設定 AI 模型）」；有模型時同一帳號十台電視每個間隔只產生一批（看播報流資料表），一般帳號另有一批且沒有管理員才看得到的事實；把模型弄壞（網址填錯）時保留上一批並標「產生失敗 HH:MM」；異常偵測記錄到 IP 衝突後約 15 秒內只在持續關注那一塊變 WARNING（專注模式是標題下那一列，不超過高度 8%），正文照播，未解除期間持續呼吸燈、內容換了有掃描線掃過，「停止閃動」只停這個畫面、出現新事件會再亮起；異常偵測每天跑一次時，幾小時後仍是「未解除」，超過排程時間還沒跑才變「狀態待確認」；沒有底列，序號、摘要時間、下次更新在現況播報標題列；來源值變了有換字動畫、換頁逐列進場；選電影、掃描線中、雜點低時效果蓋整個畫面（含頁首、頁尾）；按 H 的說明蓋在最上面；按 P 釘選後底線改成來回掃描；第一批產生前指標寫沒有結果（不是「無權限」）；重大事件插播跟一般目前這則一樣是綠字、只多紅色標記；「立即產生」對用別的帳號開著的電視也有效；設定頁的重大事件警示寫出目前異常偵測的排程（每天、每週、每 N 分鐘或只有手動），不是每 N 分鐘時建議改，並可直接前往異常偵測頁；設定卡片列出讓電視停在這個主題的三種做法（按 P、播放清單只開這個主題、固定在這個主題），並提醒更新間隔越短越要看 LLM 伺服器跑不跑得動；主題停留最短 10 秒；新安裝的預設是打字快、電影、掃描線低、雜點低；左側小標是名稱（重大事件、持續追蹤），不會變成有空格的句子；段落從標題下面開始往下長，換下一批不清掉先前的段落，放不下的才從最上面移除；標題列不寫序號與時間；卡片標題有圖示、寫「AI 情報」；模型標籤寫出使用的對話模型（沒設定時提醒）並可前往「管理 > LLM / AI」；每批則數最多 30；新安裝預設觸發九類（IP 衝突、非法 DHCP、未授權 IP、可疑的變更、防火牆規則劣化、IP 頻繁更換 MAC、類型或 OS 突變、失效 DNS、重複的 IP 紀錄）；節奏變化與游標旁邊有一行說明；讓戰情室超過兩個更新間隔沒人看、再打開 AI 情報：幾秒內就出現最新數字（系統摘要），AI 版本隨後換上，標題列寫「摘要產生中」；播報已經寫到的事件不插播；段落滿了最上面那則往上滑出；空白鍵暫停時 WARNING 與來源狀態停住、閃琥珀色，再按一次閃綠色；輪播時 AI 情報每一則播過一輪才換下一個主題（沒有內容時照主題停留秒數），期間底線是掃描光點；區塊沒有 CH 編號、也沒有「停止閃動」按鈕；未授權 IP 的 WARNING 寫出交換器與接入埠（不是上聯埠）或 VM 的節點；設定：預覽不需要 AI，自訂色對比低於 4.5:1（警告 / 重大 3:1）會提示、「一鍵修正」後消失，存檔時沒送的欄位不變，60 秒內按兩次「立即產生」會講明要等幾秒；「固定在這個主題」會停在 AI 情報、P 照常可用
   - **過場效果與大數字字體**（`e2e/warroom.spec.ts`「大數字字體」「換頁過場」）：戰情室設定逐一選過場效果，看電視換主題的樣子；逐一選大數字字體：選單用該字體顯示範例，電視在下一次換頁（或重新整理）後套用，每一種字體都沒有主題溢出
   - **頁尾只寫名稱、放不下時精簡**（`e2e/warroom.spec.ts`「11 個主題」）：頁尾的主題不加 01、02 編號（10-26 使用者）；播放清單排滿時中英日都不蓋到右邊的按鍵提示，換到有分頁的主題（右邊多出「子網路 01–04 / 8」）也不會；放不下時先縮間距、再縮字級，最後才把沒在播的名稱截短（全名在滑鼠提示）；數字鍵照播放順序跳
   - **區塊標題一行**（`e2e/warroom.spec.ts`「不溢出」）：中英日每個主題的區塊標題（如「DNS 比對群組」）與頁碼（「01 / 04」）都只有一行；服務主題放不下時是圖例換行
@@ -255,6 +273,7 @@ PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pn
 
 - [ ] 手機版側欄（`frontend/e2e/mobile-sidebar.spec.ts`，390×844）：收起時寬度 0、內容從最左邊開始；左上角按鈕叫出來、疊在內容上；
   點選功能後與點暗掉的地方都會收回；桌機維持原樣
+- [ ] 手機寬度的對話框（`frontend/e2e/mobile-dialog-header.spec.ts`）：關閉鈕跟標題同一行、在右邊；有額外按鈕的卡片，按鈕照樣在標題下一行
 - [ ] 手機上的機櫃圖（`frontend/e2e/mobile-rack.spec.ts`）：比螢幕寬時可以左右捲；「正面/背面」等工具列不凸出卡片
 - [ ] **每一個畫面都用手機寬度走一遍**（`frontend/e2e/mobile-all-routes.spec.ts`，390px，路由從 router 現場解析）：
   整頁不可以左右捲、元素不可以被裁掉或跑出畫面（外層能左右捲的不算）、文字不可以被擠成一個字一行。
@@ -323,6 +342,7 @@ PostgreSQL 叢集早就存在（於是 `pgvector` 裝到錯的那一個）、`pn
 
 ## 5k. 文件與網站：**每次發版都要跑**（使用者 2026-10-08：「該更新的都要一併更新到」「以後這些都要檢查，列入發版前作業跟守門」）
 
+- [ ] 新增一種遠端連線方式或主要功能時：在 `tests/test_docs_site_coverage.py` 的 `MAJOR_FEATURES` 登記三種語言的名稱（沒登記就不會檢查；Sunshine 發布後首頁漏寫就是這樣），並核對首頁兩處「瀏覽器連線管理」、導入指南的主控台清單、API 手冊的速率限制表。
 - [ ] `tests/test_docs_site_coverage.py` 綠：網站每頁三語段落數一致、每個整合的產品名稱都在功能清單/首頁/三份 README、主要功能在首頁與 README、文件沒有全形「/」與破折號
 - [ ] **說明裡的選單路徑對得上實際選單**（`tests/test_nav_paths.py`，使用者 2026-10-11：工具頁 GeoIP 提示寫的路徑選單裡根本沒有，實際是「管理 → 系統設定」）：
   三語介面文字、後端給使用者看的訊息、文件網站、README、測試清單裡，以「管理」或「進階」開頭的選單路徑，每一段都要和選單一字不差
@@ -390,9 +410,9 @@ guacd 由我們自己編、每個作業系統版本一份：Debian 已經移除�
 預編檔動態連結各發行版自己的函式庫，所以**出了新版 OS 就要多編一份**，否則客戶升級到新 OS 後 guacd 引擎就不能用。
 使用者交代（2026-09-25）：每次發版都要上網查，有新版就跟著編。
 
-- [ ] `scripts/guacd/check-new-os.sh`：向 endoflife.date 查 Debian（12 以上）與 Ubuntu（22.04 以上，
-  非 LTS 在支援期內也算）目前支援中的版本，跟 `scripts/guacd/targets.txt` 比對。回傳 1 會列出缺哪些：
-  加進 `targets.txt`。已經停止支援的會列成「可以退場」
+- [ ] `scripts/guacd/check-new-os.sh`：向 endoflife.date 查 Debian（12 以上）、Ubuntu（22.04 以上，
+  非 LTS 在支援期內也算）與 RHEL（9 以上，以主版號算）目前支援中的版本，跟 `scripts/guacd/targets.txt` 比對。回傳 1 會列出缺哪些：
+  加進 `targets.txt`（RHEL 系用 Rocky 或 AlmaLinux 的映像；EL10 用 AlmaLinux 的 x86-64-v2 版，`targets.txt` 第二欄寫平台）。已經停止支援的會列成「可以退場」
 - [ ] guacamole-server 上游：`scripts/guacd/source.env` 釘的版本之後有沒有新版或新 CVE？目前釘在
   `staging/1.6.1` 的 commit，因為 1.6.0 在 Ubuntu 26.04 畫第一個畫面就 segfault；
   **1.6.1 正式發版後改用 Apache 官方 tarball，並核對官方公布的檢查碼**
@@ -403,6 +423,7 @@ guacd 由我們自己編、每個作業系統版本一份：Debian 已經移除�
 - [ ] 有任何變動：`scripts/guacd/build.sh` 再 `scripts/guacd/verify.sh`（都要 docker；鏡像站用
   `APT_MIRROR`/`UBUNTU_MIRROR`，同其他關卡）。verify 會在乾淨容器只裝執行期套件，**並且真的連一次 RDP 靶**；
   外掛載得到不算數（1.6.0 在 26.04 上外掛載得到，一畫第一個畫面就當掉）。它存在預編檔旁邊的截圖要看過
+- [ ] 某個目標編譯失敗時，`build.sh` 的輸出（GitHub Actions 畫面）要印出那個目標記錄的最後 30 行；apt 有 `Acquire::Retries 5`，套件庫一時慢不會一次就失敗
 - [ ] configure 要正確偵測 FreeRDP 3：FreeRDP 3 的目標若印出「freerdp structs have a context... no」，
   編譯腳本會刻意失敗（靠 CPPFLAGS 裡的 `-Wno-error` 防止，原因見 `in-container-build.sh` 的註解）
 - [ ] 每個壓縮檔都要有 `LICENSE`、`NOTICE`、`SOURCE`（前兩個是 Apache-2.0 的要求；`SOURCE` 指向確切的原始碼與編譯腳本）。
@@ -589,6 +610,9 @@ GitHub issue #47（一台裝置三萬多個埠 → IN 超過 asyncpg 32767 參�
 - [ ] **儀表板卡片標題只放標題（頂多一個數量）**：沒有按鈕、沒有副標文字；機櫃卡的「設定」與顯示範圍在內文最上方
 - [ ] **儀表板上方的數字卡點下去到對應清單**：區段 → 區段頁、子網路與 IPv4 容量 → 子網路頁、已配發 IP → IP 位址頁、24h 稽核事件 →
   稽核頁並帶「只看最近 24 小時」標籤（按 × 看全部）；鍵盤 Enter 也可以；非管理員的稽核卡不可點、沒有浮起效果。
+- [ ] **儀表板的上線狀態與 IP 清單一致**（`tests/test_live_filter.py`、`tests/test_warroom_stats.py`、`e2e/dashboard-live-links.spec.ts`、`e2e/warroom-stats-availability.spec.ts`）：「IP 指示計」有上線、近期出現、離線、未知四個數字，
+  點進去是 IP 位址清單、已套好燈號篩選，筆數相同、每一筆的燈都是那個狀態；清掉篩選回到全部。有開掃描但從沒看過的 IP 算離線（IP 詳細資料的「實際狀態」寫「離線（從未上線）」），
+  沒有在偵測的才算未知；已歸檔的子網路不算。戰情室「統計」是同樣四列、同樣數字，1920×1080 放得下
 - [ ] **IP 詳細資料「各來源最後出現」**（`e2e/ip-seen-sources.spec.ts`）：獨立一區，來源／時間／多久以前三欄，順序固定（掃描代理、
   LibreNMS、ARP、Wazuh、OCS、各防火牆、AdGuard），最新的一列加粗並標「最新」；基本資料裡不再有「最後出現」欄位；手機上
   「多久以前」併到時間下方、不出現橫向捲動。LibreNMS／Wazuh／OCS 的時間點下去 → 裝置頁並捲到對應卡片（外框亮一下）
@@ -684,6 +708,9 @@ GitHub issue #47（一台裝置三萬多個埠 → IN 超過 asyncpg 32767 參�
 - [ ] **欄位名稱回歸**：ARP/DHCP 用的是 `ip_address`/`mac_address`（不是 `ip`/`mac`）；
   `hostname == "?"` 要視為空白
 - [ ] **範圍安全**：設了 `scope_subnet_ids` 之後只會標到那些子網路裡的 IP（重疊網段用 `.limit(1)`）
+- [ ] **IP 頁的 NAT 寫出對應**（`test_nat_list_carries_both_addresses_as_text`，客戶許願清單 2026-10-28）：IP 詳細頁「關聯的 NAT 規則」有一欄
+  「對應（外部 → 內部）」，例如 `203.0.113.3:443 → 198.51.100.70:8443`，目前這個 IP 那一側加粗；外部沒有位址時寫介面（wan）、內部是別名時寫別名；
+  另一欄是協定。NAT 清單 API 每筆多 `src_ip`、`dst_ip`（位址文字）
 - [ ] **規則/NAT 檢視**（眼睛按鈕）能列出同步到的規則與 NAT 筆數
 - [ ] **Graylog DSV**（開啟 Expose DSV 並設好 token）：`GET /api/v1/lookup/pfsense/{id}/aliases?token=…`
   與 `…/rules?token=…` 回 CSV/TSV；**token 錯 → 401**；`expose_dsv` 關閉 → 404
@@ -857,6 +884,60 @@ GitHub issue #47（一台裝置三萬多個埠 → IN 超過 asyncpg 32767 參�
 - [ ] **FDB 的其他讀取端都認得 MikroTik 交換器**：AI 對話問「這個 MAC 在哪」「這個 IP 接在哪個埠」、VLAN 成員明細、
   `/api/v1/librenms/fdb`（`source=mikrotik`、`switch_device_id`）都顯示路由器對應的裝置名稱，不是「?」或空白
 
+## 7b3. DrayTek Vigor 與 VigorACS 整合（管理 → 外部系統整合 → DrayTek Vigor）：**Beta；依原廠文件實作、尚未實機驗證**
+
+> 寫這個整合時手邊沒有 Vigor 路由器也沒有 VigorACS，下面需要實機的項目都還沒做。解析器測的是
+> 原廠 CLI 手冊印出的範例輸出（`backend/tests/fixtures/draytek/`，見該目錄的 README），不是實機。
+> 這裡的實機項目在某個型號上通過之前，不要對外說那個型號「已支援」。
+
+不需要實機（每次動到都要跑）：
+
+- [ ] `tests/test_draytek_cli.py`、`tests/test_draytek.py`、`tests/test_draytek_acs.py` 通過：每個解析器讀得懂手冊範例；少了提示字元或出現錯誤行判成「不完整」 / 「錯誤」，認不得的 `port status` 表頭判成「格式未知」；只允許常數清單裡的指令（`vlan off`、`sys reboot`、`vpn list 33 com`、串接指令都拒絕）；`--- MORE ---` 分頁每個提示只回一次。
+- [ ] 讀取失敗的資料集保留上一次的資料與時間；VPN 只讀到一部分時不刪通道；`vpn list <n> out` 的密碼、預先共用金鑰、帳號不會進資料庫、日誌或 `raw`。
+- [ ] API：沒帶 `acknowledge_warning` 建立回 400 `draytek_warning_ack_required`；只改名稱不用重新確認，換密碼 / 帳號 / 位址要；換位址沒帶新的主機金鑰會清掉釘選（`blocked_reason` 為 `host_key_unverified`）；亂填 `host_key` 回 422；警語版本過期時測試與同步都拒絕；回應不含密碼；非管理員看得到清單、VLAN、連接埠、ACS 裝置，但不能新增、測試或取得主機金鑰。
+- [ ] 刪除路由器會一併清掉它的 NAT、VPN 通道、DHCP 發放範圍與租約、ARP 證據與主機名稱；刪除 ACS 只清它自己的裝置列。
+- [ ] 排程同步（`scripts/jt-ipam-sync.py`）跳過有 `blocked_reason` 的路由器；帳密錯誤後 `login` 狀態在 rollback 之後仍留著，下一輪不再重試。
+- [ ] 瀏覽器：頁面顯示 Beta 說明；路由器表單沒勾警語不能儲存；「取得主機金鑰」顯示指紋，沒勾已核對就儲存會被擋；清單顯示停止採集的原因與逐資料集標籤（滑過有說明）；ACS 表單、VLAN / 連接埠 / ACS 裝置頁籤都正常顯示（沒有資料也可以）。
+
+需要實機 Vigor 路由器（尚未完成）：
+
+- [ ] 用權限受限的帳號從 LAN 端 SSH 登入；記下測試回報的型號與韌體。
+- [ ] 取得主機金鑰、與路由器上看到的指紋核對、確認後同步；重新產生路由器的金鑰（或把位址指到另一台設備），確認以「主機金鑰改變」停止採集，排程不再重試。
+- [ ] 密碼錯誤：失敗一次後排程停止重試，直到改好密碼或手動同步。
+- [ ] 每個資料集與路由器網頁介面對照：VLAN 表與成員埠（含全域 VLAN 關閉）、連接埠、LAN 網段與 DHCP 發放範圍、租約、ARP、NAT 頁上的 Port Redirection / Open Ports / DMZ、WAN。顯示「格式未知」的資料集代表這版韌體的輸出版型不同：把輸出存成新的 fixture。
+- [ ] LAN-to-LAN 設定檔出現在 VPN 通道頁與 IP 拓樸圖；兩端都在 jt-ipam（兩台 Vigor，或 Vigor 與 OPNsense）時會配對；停用的設定檔顯示為離線。
+- [ ] 路由器自己的日誌只看得到清單裡的查詢指令。
+
+需要實機 VigorACS 3（尚未完成）：
+
+- [ ] 用開了 API 服務的帳號讀清冊與離線清單；填群組名稱只讀到該群組的裝置；裝置範圍選 2 時看不到停用的裝置。
+- [ ] 不在離線清單的裝置顯示「不在離線清單」，不是在線；從 ACS 移除的裝置顯示「已不在清冊」並保留歷史。
+- [ ] 用系統管理員帳號讀參數會填入型號 / 韌體 / WAN 位址；權限較低的帳號試一次後參數資料集顯示「權限不足」，清冊照常更新。
+
+## 7b3g. FortiGate SD-WAN：**Beta；依 Fortinet 文件實作、尚未實機驗證。動到 FortiGate 的 SD-WAN 同步、SD-WAN 頁籤或 IP 變更評估的 SD-WAN 規則就要跑**
+
+> 寫這個功能時手邊沒有開 SD-WAN 的 FortiGate。`backend/tests/fixtures/fortigate_sdwan/health_check.json`
+> 照抄 Fortinet 管理指南（「SLA monitoring using the REST API」）；`sdwan_config.json` 依 CLI 參考的形狀組出來
+> （見該目錄的 README）。需要實機的項目在真的裝置通過前保持未完成。
+
+不需實機（每次動到都要跑）：
+
+- [ ] `tests/test_fortigate_sdwan.py` 通過：文件上的 health-check 範例解析正確（ADVPN 捷徑各自一列並記母介面，`state_changed` 為 0 表示沒變過）；`members 0` 表示全部成員；多個探測目標的引號會拿掉；認不出來的設定回應算錯誤，不是零筆。
+- [ ] 設定讀不到時保留上一次的成員 / SLA / 規則；只有狀態讀不到時設定照樣更新，該 VDOM 保留上一次的 SLA 狀態；`cmdb/system/sdwan` 回 404 時改讀 `cmdb/system/virtual-wan-link`；沒開 SD-WAN 是零筆，而且不去問狀態。
+- [ ] `tests/test_fortigate.py`：測試連線列出 12 支端點，包含 `sdwan` 與 `sdwan_health`。
+- [ ] IP 變更評估：成員的下一跳閘道是 `fw.sdwan_gateway`（嚴重）、來源位址是 `fw.sdwan_source`、效能 SLA 的探測目標是 `fw.sdwan_health_server`（同一個 health-check 只列一次，只認完全相同的位址）；`sync_sdwan` 關掉時都不列。
+- [ ] 升級：跑完 migration 0255 後，既有的 FortiGate `sync_sdwan` 是開的，下一輪同步會填入 SD-WAN 的表（沒開 SD-WAN 就是空的、沒有錯誤）。
+- [ ] 瀏覽器：FortiGate 設定表單有「SD-WAN（Beta）」選項；防火牆檢視頁有 SD-WAN 頁籤，包含成員（狀態：SLA 全部 up 為 up、任一 down 為 down、都沒回報為「未回報」）、效能 SLA（延遲 / 抖動 / 遺失率、附門檻提示的 SLA 標籤、捷徑以 ↳ 顯示）與規則。
+
+需要實機的 FortiGate（開 SD-WAN，尚未完成）：
+
+- [ ] FortiOS 7.x：成員欄位（`seq-num`、`interface`、`zone`、`gateway`、`priority`、`cost`）、health-check 的 `server` / `members` / `sla`、規則的 `priority-members` / `health-check` 與管理介面一致；規則以區域當優先成員時也要列出。
+- [ ] FortiOS 6.2：改讀 `virtual-wan-link` 時成員、health-check 與規則都讀得到。
+- [ ] 唯讀 API 管理員讀得到 `cmdb/system/sdwan` 與 `monitor/virtual-wan/health-check`；監控端點被拒時只缺狀態，錯誤訊息講得出原因。
+- [ ] 拔掉一個成員或讓它的探測失敗：下一輪同步後 SLA 列顯示 down、成員狀態變 down；SLA 標籤跟著 `sla_targets_met` 變。
+- [ ] ADVPN hub-and-spoke 有捷徑時：捷徑列出現在母介面下，捷徑拆掉後消失。
+- [ ] 多 VDOM：每個 VDOM 的 SD-WAN 列在自己的 VDOM 下；檢視頁的 VDOM 篩選有效。
+
 ## 7l. 主控台跳板主機（issue #24 階段一）：**只要動到任何主控台或連線路由就要跑**
 
 > 這裡的失敗模式不是「連不上」，而是「**連到別人那裡**」。需要跳板的站台，通常就是私有網段互相重疊的站台，
@@ -916,6 +997,94 @@ guacd 是 RDP 與 VNC 的預設引擎（2026-09-27 起，已安裝的站台由�
 - [ ] AI 對話視窗右上：動作按鈕、放大/縮小、關閉（關閉在最右邊，提示文字「關閉」）
 - [ ] **滿版圖不會比視窗高**（`frontend/src/composables/__tests__/usePageFill.test.ts`、`frontend/e2e/change-impact.spec.ts`）：視窗高 720 px，打開一筆 IP 變更評估、捲到證據區，再切到關係圖頁籤；圖放得進視窗，評估目標看得到也點得到。IP 拓樸圖也一樣
 - [ ] **異常偵測的 ARP 資料品質**（`backend/tests/test_arp_quality.py`、`backend/tests/test_anomaly_arp_quality.py`、`frontend/e2e/anomaly-arp-quality.spec.ts`；樣本在 `tests/seed_e2e.py`）：兩個 MAC 都連到同一台裝置的雙網卡主機，出現在「同一台主機多張網卡（ARP flux）」，寫出每個 MAC 是哪張網卡與兩行 sysctl，不在 IP 衝突裡；由另外兩個 MAC 拼成、只有一台路由器回報的 MAC 標「疑似讀壞」且不算數；「子網段混在同一個二層」列出那組子網段與 ARP、交換器 MAC 表的例子；第二台機器只有一個來源的 IP 衝突，可信度為「低」；滑過「N 個來源」看得到是哪幾台設備；MAC 歷程頁拼接出來的 MAC 顯示「1 個來源」。有真實資料的站台再用 `get_ip_history` 與 `list_anomalies(kind=...)`（items 是陣列）確認一次。另外：沒連裝置的雙網卡主機（另一個 MAC 登記在另一個子網路的位址、同一小時內也在那裡回應）列在 ARP flux 而不是 IP 衝突，那個位址沒出現時仍算衝突；全新安裝時 ARP flux 預設不發通知，舊的異常偵測總開關也不會把它帶開。另外：雙網卡主機的位址在另一張網卡回應時保留自己的 MAC（另一張的 MAC 登記在別的子網路、自己的 MAC 24 小時內有看到），舊的 MAC 一天沒出現才換成新的；「裝置關聯可能過期」不列目前 MAC 仍是裝置自己網卡的位址；IP 衝突與 ARP flux 只列偵測範圍內子網路的位址（沒登記的位址落在納入的子網路內才算）；「子網段混在同一個二層」的 ARP 與交換器 MAC 表例子是小表格、沒有重複；對外曝險頁籤沒有「存活狀態」欄。另外：LibreNMS 上 down 的設備不再新增 ARP 或 MAC 表、既有記錄維持舊時間（恢復 up 後照收）；MAC 已經換到另一個上線位址的 IP（這裡最後出現的時間約等於 MAC 出現在那裡的時間），詳細頁顯示「換了位址」的警告並列出兩個時間、沒有套用按鈕，而從來不回應的閘道仍是「上線狀態跟著設備」的提示。另外：同一台 Proxmox VM 的兩張網卡（IP 沒連到裝置）列在 ARP flux 而不是 IP 衝突；IPAM 沒有子網路、三台主機各報一個不同 MAC 的同一位址（Docker 橋接，各一個來源）不算衝突；同一台主機在第一個 MAC 不再出現之後才回報第二個（容器重建）不算衝突；只有一個來源、而且登記在另一個上線 IP 的 MAC，在其他來源對這個 IP 意見一致時標成過期記錄，但若是同一台 VM 或裝置的另一張網卡則仍是 ARP flux；同一台路由器看到同一 IP 兩個 MAC 仍算衝突
+- [ ] **電路詳細資料**（`tests/test_circuit_detail.py`、`frontend/e2e/circuit-detail.spec.ts`，客戶許願清單 2026-10-28）：電路清單點電路編號進詳細頁；
+  聯絡人分「這條電路」「供應商（名稱）」兩區，可選既有或直接建一位，四個內建角色（業務、機房現場、NOC、帳務）不能刪；WAN 位址可關聯子網路
+  或個別 IP（要是 IPAM 已登記的，沒登記、重疊網段好幾筆、重複都有說明），每個位址列出主機名稱、裝置、NAT、最近看到與使用跡象，「檢查使用跡象」
+  會多一欄 ping；「從舊欄位轉換」把固定 IP / CIDR 與閘道轉成關聯、再按一次不重複；看不到的子網路顯示「無權限檢視」、回應裡沒有位址；
+  非管理員看不到新增 / 刪除按鈕、API 回 403；裝置頁「租用資訊」選電路會帶出供應商，電路頁列出這台；IP 變更評估：改電路關聯的 IP 列「需變更」、
+  只在位址段裡列「僅供參考」、除役租用設備列「要歸還」；AI 的電路工具回傳 WAN 位址、聯絡人、租用設備
+- [ ] **站對站 VPN 跟電路一起管**（`test_vpn_detail_shows_contacts_and_the_circuit_it_runs_on`、`circuit-detail.spec.ts` 第二個測試）：電路區「站對站 VPN」頁籤
+  與「進階 → 站對站 VPN」是同一份清單，名稱點進 VPN 詳細資料；可以新增聯絡人；端點落在電路關聯的位址段時「跑在哪條電路上」列出那條電路，端點是名稱時不列；
+  AI 的 VPN 工具回傳聯絡人與承載電路
+- [ ] **AI 工具給得出系統知道的事**（`tests/test_ai_tool_data_gaps.py`，稽核 11-03）：問沒有 IP 記錄的位址（get_ip_detail / search_ip / investigate_ip 的
+  `unregistered`：目擊、ARP、VM、DHCP 固定分配）；ARP 看到第二個 MAC 的 IP（`arp_macs` 說得出是哪台 VM、標出 `is_record_mac`）；問 MAC（trace_mac 的
+  `ipam_records`、`device_ports`、`dhcp_reservations`）；維護中的 IP 或裝置（`maintenance`）；虛擬化主機（get_device 的 `hosted_vms`、`circuits`、
+  `vpn_tunnels`、`lease`）；list_subnet_ips 的 `unmanaged`；搜尋框找得到 VM 網卡與裝置連接埠的 MAC。只被授權部分物件的帳號拿不到 VM / ARP / DHCP /
+  電路 / VPN / 租用資料，調查也不會出現看不到的重疊子網路的 ARP 與固定分配
+- [ ] **憑證推送的審查修正**（`tests/test_cert_push_review_fixes.py`、`frontend/e2e/cert-push.spec.ts`，外部審查 11-03）：OPNsense 帶憑證鏈時中繼 CA 只匯一次、
+  只送一張；重啟回 403 算失敗；Palo Alto 有別人待提交的變更就不動、填管理員帳號用 partial commit、commit 失敗換回候選設定、關掉 commit 顯示「已寫入，待 commit」；
+  FortiGate 換回失敗會回報、管理介面與 SSL VPN 都確認；pfSense 重啟斷線改由確認判斷；換回沒生效標「換回未確認」；同一台同時推第二次回 busy；Palo Alto 與 OPNsense
+  沒填確認位址標「未確認」、不換回（表單確認位址下方有說明），有填且不符照樣換回；「推送到設備」頁籤有 Beta 標籤
+（`tests/test_ai_vm_by_mac.py`，使用者 11-03）：問 AI 某個 IP 被誰占用、該 MAC 是 Proxmox VM，
+  要答出 VM 名稱、VMID 與節點（trace_mac 的 vms、get_ip_detail 的 vms_with_this_mac / vms_reporting_this_ip）；只被授權部分子網路的帳號拿不到 VM 資料
+（`frontend/e2e/dashboard-uptime-picker.spec.ts`，客戶 11-03）：約 150% 字型（860 × 500 視窗）、
+  已選 8 個主機名稱很長的 IP，標籤只佔一行、搜尋框打得到字、完全符合的位址排第一、下拉清單不超出畫面、儲存與取消看得到
+（`tests/test_warroom_info_mode.py`、`frontend/e2e/warroom-info-mode.spec.ts`，使用者 11-03）：在戰情室設定開啟；
+  電視選單只剩 8 個主題（沒有異常、採集、可用性、AI 巡檢），這四個的 API 回 404；每一頁都沒有異常、離線、告警、WARNING、失敗、過期這類字眼與紅字；
+  總覽沒有優先處理事項、服務只寫憑證張數、統計只有上線列、資產沒有監控涵蓋與變更評估、關係沒有關聯待補；AI 情報只剩現況播報一塊，
+  模型用了問題字眼會重寫；設定頁播放清單標出那四個、其餘編號跟電視一樣；關掉後全部恢復；告警與通知照常發出
+（`tests/test_free_skips_unmanaged.py`，使用者 11-02）：指示計上有「未納管」格子的子網路，下一個可用、IP 申請核准、
+  AI 的 find_free_ip(s)、phpIPAM 的 `first_free` 都不會給這些位址；AI 的結果在 skipped_in_use 列出它們；7 天前看到的不再擋住
+（`tests/test_device_relations.py`、`frontend/e2e/relation-chain-ips.spec.ts`，客戶 11-02）：裝置有作業系統 IP 與另一個網段的 iDRAC，
+  卡片寫「另 1 個 IP」；點下去列出兩個（主機名稱、網段），不會出現 .214 這種鄰近位址，點任一個進那個 IP；只有一個 IP 的裝置直接進去；
+  看不到管理網段的帳號只看到看得到的那個，也沒有「另 N 個」
+（`tests/test_maintenance.py`、`frontend/e2e/maintenance.spec.ts`）：裝置頁按「維護」→ 1 小時，按鈕立刻變「維護中，到 HH:MM」、
+  頂端列出現「維護中 1」；延長 1 小時、再提前結束。維護期間讓裝置或掃描代理失效：不告警、詳細資料頁的被靜音告警列出它；結束前恢復：什麼都不發；
+  結束時還壞著：下一輪補發，結束通知寫出靜音幾則、未恢復幾則。區段範圍含子區段與沒登記的位址；機櫃含裝置與它們的主要 IP；整合的主機在範圍內也算。
+  「只標示」照常告警。每週例行：可跨午夜、一定要有到期日，提前結束與延長只影響這一次。範圍超過門檻要勾確認；超過最長時數擋下。
+  非管理員只能選有修改權的物件（IP 範圍、整合、掃描代理擋下），只看得到範圍內有自己看得到物件的維護。範圍內的異常偵測列有「維護」欄、不通知。
+  AI 的 list_maintenance 回答「現在有什麼在維護」。下拉選項都有圖示；自訂時長可選分鐘 / 小時 / 天；星期從日開始；清單標題可排序、可挑選欄位與匯出，
+  1440 px 寬看得到全部欄位；稽核明細是站台時間的時段、範圍名稱，修改只列有改的欄位的改前改後，目標可點進維護
+- [ ] **手機寬度的「維護中」提示**（`frontend/e2e/maintenance.spec.ts`）：有一筆進行中的維護，390 px 寬開首頁：頂端「維護中」只剩圖示＋件數，
+  語言、佈景、維護、通知、帳號每顆按鈕都完整在畫面內
+- [ ] **憑證重新簽發**（`tests/test_cert_upload_reissue.py`、`tests/test_cert_agent_verify.py`、`tests/test_cert_alert.py`、`e2e/cert-reissue.spec.ts`）：
+  已有版本的憑證「上傳新版」只放新憑證＋中繼憑證、私鑰留空 → 成為新版本且私鑰沿用（下載 key 與舊版相同）；放一張換了金鑰的憑證 → 「簽發時換了金鑰」錯誤；
+  第一個版本不附私鑰 → 要求私鑰；「PFX / P12」上傳含中繼的 PFX → 鏈出現在版本資訊，密碼錯 → 「PFX 密碼不對」，稽核沒有密碼；
+  憑證清單有「簽發者」欄，簽發者下拉篩選只留那家簽的，文字篩選打 CA 名稱也找得到；
+  Linux 代理（0.4.175）設 `DEPLOY_N_VERIFY=www.example.com:443@127.0.0.1` 後正常換上 → 回報「verified」；故意讓 nginx 用別的路徑（新憑證寫進去但沒送出）→ 檔案換回、
+  再 reload、回報 failed 並附服務實際送的指紋，「憑證派送失敗」通知附原因；Proxmox 主機不填也會確認 127.0.0.1:8006；「產生設定檔」填確認位址會產生 VERIFY 行
+- [ ] **派送代理驗證伺服器**（`tests/test_cert_agent_trust.py`、`e2e/cert-agent-trust.spec.ts`）：https 的 jt-ipam 上「新增派送代理」預設「釘選這台的憑證」，
+  安裝指令帶 `--pinnedpubkey`（Windows 帶 `JT_IPAM_CERT_SHA256`）、不帶 `JT_IPAM_INSECURE`；在主機上執行後設定檔有 `PINNED_PUBKEY`，清單顯示「釘選」；
+  把設定檔的指紋改錯 → 代理連不上、不送金鑰；正式憑證的站台預設「用系統 CA 驗證」；舊代理顯示「未驗證（舊版）」，重新執行安裝指令後變「釘選」且部署設定不變；
+  自我更新：伺服器送的新版簽章不對 → 日誌「SIGNATURE CHECK FAILED」、代理沒被換掉；沒有 openssl 的主機不自動更新；
+  Windows 釘選指令在 PowerShell 5.1 實機貼上執行（手動反白複製也要是多行）：指紋對 → 下載安裝程式，指紋錯 → 「無法為 SSL/TLS 安全通道建立信任關係」
+- [ ] **掃描代理、RustDesk 代理驗證伺服器**（`tests/test_python_agent_trust.py`、`e2e/cert-agent-trust.spec.ts`）：https 的 jt-ipam 上兩個頁面的安裝指令預設「釘選這台的憑證」，
+  帶 `--pinnedpubkey` 與 `JT_IPAM_PIN`、不帶 `JT_IPAM_INSECURE=1`；裝好後清單「伺服器驗證」顯示「釘選」；把設定檔的 `JT_IPAM_PIN` 改錯 → 代理連不上、伺服器收不到金鑰，
+  主控台中繼也開不起來；舊掃描代理（設定檔有 `JT_IPAM_INSECURE=1`）在主機上執行「已安裝的主機」那行指令 → 不用金鑰、改成「釘選」、子網路與中繼設定不變；
+  選「用系統 CA 驗證」重跑 → 設定檔的指紋清掉；自我更新：伺服器送的新版簽章不對 → 日誌「SIGNATURE CHECK FAILED」、代理沒被換掉
+- [ ] **AI 回答裡的 LaTeX 符號**（`frontend/src/utils/__tests__/markdown.test.ts`）：模型寫 `$\rightarrow$`、`$\to$`、`$\times$` 時畫面顯示 →、×；程式碼裡的與一般的錢字號（$5）不動
+- [ ] **AI 對話「前往」按鈕**（`tests/test_ui_map.py`、`e2e/chat-page-links.spec.ts`）：問「掃描代理在哪」→ 回答下方有「前往 掃描代理」，點了切到掃描代理頁；
+  問「跳板主機在哪」→ 按鈕切到掃描代理頁的跳板主機頁籤；問詳細頁才有的欄位 → 按鈕連到清單頁；一般帳號問管理員限定的頁面 → 照樣說明位置但沒有按鈕；
+  從對話歷程重新打開這段對話 → 按鈕還在
+- [ ] **判讀、巡檢接不同的 LLM Server**（`tests/test_llm_role_servers.py`、`e2e/llm-role-server.spec.ts`）：既有安裝升級後兩張卡片的開關是關的、判讀與巡檢照樣用對話那台；
+  判讀打開「這個用途使用不同的 LLM Server」、填另一台的位址 → 模型下拉改列那一台的模型、沒選模型時有提示；按一次未授權 IP 的「AI 判讀」→ 請求送到那一台、結果標出那一台的模型；
+  選 OpenAI 相容端點並填金鑰 → 畫面只顯示「已設定」，稽核紀錄裡是 REDACTED；巡檢接另一台後手動跑一次巡檢 → 用那一台；關掉開關 → 回到沿用基本設定，重新整理後仍是關的；
+  思考檢查列出每一台；系統匯出再匯入到另一台後，判讀／巡檢的金鑰照樣能用
+- [ ] **Windows 代理的憑證鏈**（`tests/test_cert_agent_win_chain.py`；Windows 實機）：上傳含根、中繼、伺服器三張的 p12，派送到 Windows（iis 或 store）→
+  伺服器憑證在「本機電腦 › 個人」且有私鑰、中繼憑證在「中繼憑證授權單位」、根憑證不在「受信任的根」，同步結果寫「root … not installed」；
+  再同步一次不會重複加入；部署設定加 `DEPLOY_<N>_INSTALL_ROOT=true` 後根憑證進「受信任的根」；
+  同步結果的鏈驗證：沒開 INSTALL_ROOT 寫「root … came with the certificate but is not installed」、開了寫「chain verified」、只上傳伺服器憑證寫「CHAIN INCOMPLETE」並點名缺的發行者
+- [ ] **DNS 比對群組的排除**（`tests/test_dns_compare_exclusions.py`、`e2e/dns-compare-groups.spec.ts`）：新群組「排除 DHCP 範圍」預設不勾；
+  有一筆只在一台、IP 在 DHCP 集區的 A 紀錄 → 不勾時列為差異，勾了按儲存後馬上消失（PTR 一樣）；用途不是 DHCP 的範圍不受影響；
+  「不比對的名稱」加 `*.lab.example.com` → 底下的名稱不比、lab.example.com 本身照比；「不比對的 IP」加單一 IP、CIDR、`起-迄` 都生效；
+  輸入看不懂的項目（not-an-ip、起大於迄、IPv4 與 IPv6 混在一段）→ 錯誤訊息點名是哪一個、不會存；改了排除會寫稽核
+- [ ] **儀表板 IP 指示計**：IP 使用率排成兩列（4 個子網路）時，指示計卡片內容撐滿、下方沒有空白；手機寬度照常
+- [ ] **同網段多段 DHCP 範圍算一個集區**（`tests/test_dhcp_pool_multi_range.py`，issue #57）：FortiGate 一個介面設兩段 ip-range（或 Kea 一個 subnet 兩個 pool），
+  第一段發滿、第二段還很空 → 戰情室位址容量只有一張集區卡片、兩段範圍各一行、使用率是合計、不報快滿；兩段都快滿才發「集區快用完」，訊息列出兩段；
+  子網路「位址範圍」頁仍是兩列；不同網段的範圍各自一張卡片
+- [ ] **IP 變更評估比對 pfSense 的 NAT**（`tests/test_change_impact_pfsense_nat.py`）：只有 pfSense（開同步規則）同步了 port forward、沒有其他 NAT 來源時，
+  改那個位址的評估要列出 NAT 對應、不出現「NAT 未設定」；pfSense 沒開同步規則時照舊是「未設定」
+- [ ] **日期選擇器的按鈕**（`tests/test_date_picker_icons.py`、`frontend/e2e/maintenance.spec.ts`）：打開維護排程、網域、租用設備、電路、IP 變更評估的日期欄位，
+  右下「清除」「現在」「確定」都有圖示，月曆從星期日開始
+- [ ] **網域管理**（`tests/test_domains.py`、`frontend/e2e/domains.spec.ts`，客戶許願清單）：「進階 → 網域」新增（大小寫、結尾的點、網址、中文網域都正規化；
+  - [ ] **探測**（新增網域，網域欄位右邊）：填 example.com 按「探測」，註冊商、註冊商網址、DNS 託管、到期日、綁定的服務填進空欄位，已填的不蓋掉、沒存檔；.io 這種沒有 RDAP 的顯示原因但仍填 DNS 部分；非管理員打 `GET /domains/probe` 回 403；註冊商網址不會是 RDAP 伺服器的網址
+  不是網域的擋掉）、手填到期日顯示「剩 N 天」與「手填」（站台時區算，不差一天）；.com / .tw 查得到註冊商、到期日、NS、狀態，.io 標「沒有 RDAP」；
+  連不上時保留上次的資料；NS 在 Cloudflare 時 DNS 託管顯示「Cloudflare（推測）」，手填的優先；註冊商網址只收 http / https；批次新增略過已存在、
+  不是網域、重複的並逐筆查 RDAP；詳細資料列出相關 DNS 區域，管理員另有相關憑證；非管理員看不到新增 / 編輯 / 刪除、API 回 403；
+  到期前 30 / 14 / 7 / 1 天與當天各通知一次、續約後重新算；作業頁有「網域 RDAP 查詢」；AI 的 list_domains
+- [ ] **IP 頁的對外路徑**（`tests/test_exposure_path.py`、`frontend/e2e/exposure-path.spec.ts`）：有 NAT 轉發的 IP 出現「對外路徑」：Internet → WAN 位址:埠
+  （有電路關聯時寫電路）→ 防火牆（手動建的 NAT 寫「手動建立的 NAT」）→ 交換器埠（MAC 表推得出才有）→ 內部主機:埠；WAN IP 的頁面看到同一條、手動設備唯讀；
+  停用的 NAT 不畫；插入 WAF（選裝置或填名稱）、調順序、刪除；沒有子網路修改權看不到「插入中間設備」、API 回 404；除役被畫在路徑上的裝置時評估列「要更新路徑」
 - [ ] **匯出是名稱不是編號**（`frontend/src/utils/__tests__/tableExport.test.ts`、`frontend/e2e/circuits-export.spec.ts`，issue #50）：匯出電路清單，供應商與類型是名稱、狀態翻好、頻寬跟畫面一樣格式；抽查裝置（地點、機櫃、單位）與 NAT 的匯出沒有 UUID
 - [ ] **匯出按鈕會顯示處理中**（`frontend/src/composables/__tests__/useExportBusy.test.ts`、`frontend/e2e/change-impact.spec.ts`）：
   選了檔案格式後，到檔案存好之前按鈕反灰並轉圈，期間再選一次不會重複產檔；涵蓋 IP 變更評估（報告與關係圖）、所有表格匯出按鈕、
@@ -1098,6 +1267,230 @@ DHCP 伺服器在中間挖洞的範圍存成好幾段，洞本身寫進 `dhcp_ex
   API key 沒有 dnsmasq 權限（403）時 Kea 照常同步，結果註明 `dnsmasq: forbidden`
 - [ ] Technitium 與 Check Point：被排除的位址同樣標「DHCP 排除」
 - [ ] 刪除整合會一併清掉它的排除區間
+
+## 7b3h. Cloudflare（公開 DNS、Tunnel、Access、憑證、DNS 異動）：**Beta；動到這個整合、DNS 拉取、對外開放服務、拓樸圖的 Tunnel 圖層、外部 DNS 狀態、異常偵測的公開 DNS 類別、IP 變更評估的 DNS 規則或網域管理就要跑**
+
+只讀取，不修改 Cloudflare。公開 DNS 的紀錄不跟 IPAM 比一致性、不當成主機名稱。
+
+自動化：`backend/tests/test_cloudflare_dns.py`（假的 API 伺服器：token 只放標頭、分頁、錯誤分類與訊息不含 token、限流只等一次、
+讀到一半失敗不回半份清單、只收使用中的 zone、紀錄格式、暫停的 zone、拉取、token 失效時既有資料保留）、
+`test_public_dns.py`（CNAME 追到底、代理埠、內部位址判斷、NAT 對到公開名稱、外部狀態、稽核項目、比對群組拒收、改址評估、K8s、AI 工具、檔案袋與分診）、
+`test_cloudflare_edge_cases.py`（換帳號、token 失效、太久沒讀到、兩個整合看到同一條 Tunnel、IPv6、限額輪替、應用程式同名、憑證待換、判斷的例外）、
+`test_model_registry.py`、`test_new_exposure.py`、`test_dns_sync_stale.py`、`test_iface_evidence.py`；
+`frontend/e2e/cloudflare.spec.ts`（對 `scripts/cloudflare-test-target/` 的模擬 API 跑完整流程：建立、測試連線、同步、各畫面、三種語言、手機寬度）。
+
+### 連線與 token
+
+- [ ] **新增**：管理 → 外部系統整合 → DNS → 新增，類型選 Cloudflare：連線設定只剩名稱與 API token（另有啟用、同步間隔），說明寫明要哪些權限；
+  不出現使用者名稱、TSIG、區域、比對群組；沒貼 token 儲存 → 「Cloudflare 需要 API token」
+- [ ] **真的帳號（使用者自己在網頁貼 token，不要在對話裡傳）**：權限「Zone / Zone / Read」＋「Zone / DNS / Read」→ 測試連線講出幾個網域與名稱
+- [ ] token 只給 Zone:Read → 「看得到網域，但讀不到 DNS 紀錄」；只給部分網域 → 只同步那幾個；「Zone Resources」沒選 → 「看不到任何網域」
+- [ ] token 亂打、過期、撤銷 → 「API token 無效」並帶 Cloudflare 的原文；**任何錯誤訊息、日誌、稽核都找不到 token**
+- [ ] 後端連不出去（防火牆擋 443）→ 「連不到 Cloudflare」並帶底層原因；用 API 把 `api_url` 設成內部登入頁 → 「回應的不是 Cloudflare API 的內容」；
+  `api_url` 設成迴路位址 → 被出站連線政策擋下（畫面上沒有這個欄位，固定連 `api.cloudflare.com`）
+- [ ] 限流（429）：等一次再試，還是被限就這次失敗，不會每個網域各等一分鐘
+- [ ] 編輯時 token 欄位是空的、不回顯；留空儲存＝沿用；稽核記新增、修改、刪除，內容不含 token
+- [ ] 既有的 PowerDNS 改成 Cloudflare → 舊的 API URL 清掉、改連 Cloudflare，不會把 token 送到舊伺服器
+- [ ] Cloudflare 那台改成內部 DNS 類型 → Tunnel、Access 應用程式、網域加密資料立刻清掉，DNS 異動的歷史留著；稽核寫出類型從什麼改成什麼
+- [ ] 換成另一個帳號的 token（同一台整合）→ 下次同步後舊帳號的 Tunnel 與應用程式消失；**帳號清單只讀到一半時不清**
+- [ ] token 被撤銷之後 → Tunnel、登入、加密與憑證三處都寫「讀不到」，不是停在上次成功的樣子
+
+### 拉取
+
+- [ ] 使用中的 zone 都進來；**名稱伺服器還沒指到 Cloudflare（pending）、已移走（moved）、internal 的 zone 不同步**，測試連線會列出名稱
+- [ ] 暫停（paused）的 zone：紀錄進來但都標沒有代理
+- [ ] A、AAAA、CNAME、MX、NS、SRV、TXT、CAA 都在；TTL「自動」顯示 300；備註帶進來；MX 是「優先序 主機」、SRV 是「優先序 權重 埠 主機」
+- [ ] 在 Cloudflare 把雲朵從橘改灰、改備註、改值、刪除 → 下次同步跟上；刪掉的紀錄消失
+- [ ] 從 Cloudflare 移除整個 zone → 這邊的 zone 與紀錄一起消失；**其他 DNS 來源（PowerDNS、Technitium、Windows DNS…）刪掉的 zone 也一樣**
+- [ ] token 失效、讀到一半斷線、對方突然回「沒有任何 zone」→ 既有資料一筆都不少，最後錯誤講得出原因
+- [ ] 超過 255 字的 TXT（DKIM）不會讓同步失敗；同樣的紀錄只存一筆
+- [ ] 上萬筆的 zone：同步完成、記憶體不暴增、DNS 記錄頁翻頁正常
+- [ ] 公開紀錄不會變成任何 IP 的主機名稱來源；不出現在「DNS 只有這邊有」的一致性清單；不算「懸空 DNS」
+
+### DNS 記錄頁
+
+- [ ] 公開紀錄標「經過代理」；型別篩選有 CNAME、MX、TXT、CAA；依伺服器篩選、搜尋、用 IP 反查都找得到；匯出欄位與畫面一致
+- [ ] 比對群組的成員清單選不到 Cloudflare；用 API 硬塞 → 「公開 DNS 與內部 DNS 不能放在同一個比對群組」
+- [ ] 比對群組勾選 CAA 後，有 CAA 紀錄的內部 DNS 拉取成功（以前整台失敗）
+- [ ] 編輯 BIND9 的 DNS 服務：原本的區域還在，不改東西直接儲存不會清空
+
+### 對外開放服務
+
+- [ ] 公開名稱指到防火牆公網位址、防火牆把該埠轉到內部主機 → 那一列的「公開名稱」列出名稱
+- [ ] **多條 WAN**：兩條 WAN 各一個公網位址、NAT 綁在 WAN2 → 只列指到 WAN2 位址的名稱；整合沒回報介面時標「可能」並有說明
+- [ ] 經過代理的名稱：443、8443 之類的埠會列，22、3389 不列，UDP 不列；同名稱改成沒有代理就會列
+- [ ] LAN 介面的轉址規則不會列出公開名稱；停用的 NAT 不算；放行規則與 NAT 是同一個開口時兩列都有
+- [ ] 主機自己就用公網位址（沒有 NAT）→ 直接列出
+- [ ] FQDN 頁籤：對外方式、來源站、外部狀態；一個名稱對到多台主機時全部列出；只有公開 DNS 有、沒有對到開口的名稱也列得出來；
+  名稱太多時出現「只列出一部分」；CSV 與其他匯出帶齊新欄位；手機寬度沒有橫向溢出
+- [ ] 停用 Cloudflare 那台 → 公開名稱全部消失；重新啟用回來
+
+### 外部 DNS 狀態
+
+- [ ] 只設解析器、不設對外網域 → 公開 DNS 上的名稱自動查詢；沒有解析器 → 顯示要去哪裡設定
+- [ ] 經過代理、來源站是我方而且有開口 → 「經過代理」；來源站是我方但沒有開口 → 「無對外路徑」；來源站不是我方 → 「不是我方」
+- [ ] Cloudflare 每次回不同位址的名稱不會變成「不一致」；CNAME 指到代管服務 → 「不是我方」
+- [ ] 萬用名稱（`*.example.com`）不會拿去查詢
+
+### 異常偵測（公開 DNS 設定）
+
+- [ ] 公開紀錄指到 10.x、172.16.x、192.168.x、100.64.x、fd00:: → 「公開紀錄指到內部位址」；公網位址不報
+- [ ] 同一個來源站，一個名稱有代理、一個沒有 → 「來源站位址外洩」一列列出全部沒有代理的名稱；全部有或全部沒有 → 不報；多一個名稱不重新通知
+- [ ] CNAME 指到不存在的名稱，每台解析器都回「沒有」→ 「CNAME 目標不存在」；有一台逾時 → 不報；經過代理的名稱、`_` 開頭的驗證用紀錄（DKIM、ACME）、名稱存在只是沒有 A 記錄 → 不報
+- [ ] 外部 DNS 解析的名稱超過一輪的上限 → 分幾輪查完，還沒輪到的保留上次的答案，畫面上的總數是全部的名稱
+- [ ] 有 MX 沒有 SPF、沒有 DMARC、SPF 是 `+all` 各報一筆；`0 .` 的 MX（不收信）不報；子網域沿用上層的 DMARC，上層網域不在同步範圍時不報沒有 DMARC；SPF 切成兩段字串照樣讀得懂
+- [ ] 通知矩陣有「異常偵測：公開 DNS 設定」，三種語言都有字；同一件事只通知一次；戰情室有圖示與名稱
+- [ ] 「公開 DNS 設定」匯出的欄位與畫面一致；說明三種語言
+
+### 新出現的對外開放服務（這次修好）
+
+- [ ] **升級後第一次執行不發通知**（重建基準）；之後新增一條 NAT → 下一輪通知，清單上列 24 小時，通知點進來看得到
+- [ ] 同一台主機又開了另一個埠 → 再通知一次；沒有變化 → 不重複；刪掉再加回來的 NAT 視為新增
+- [ ] 開口超過一般清單上限的站台不會因為清單截斷而重複通知，NAT 很多時 Tunnel 的服務也不會被擠掉
+
+### IP 變更評估
+
+- [ ] 評估公開紀錄直接指到的位址：列出名稱、TTL，講明要到 Cloudflare 改；經過代理的講明要改來源站
+- [ ] 評估 NAT 後面的內部主機：列出公開名稱，講明公開 DNS 不用改、改完要從外面驗證
+- [ ] 沒有權限看該 DNS 的使用者，評估結果講明有看不到的部分，不洩漏名稱
+- [ ] 其他 DNS 來源的評估結果不變
+
+### Cloudflare Tunnel
+
+自動化：`backend/tests/test_cloudflare_tunnel.py`（分頁、服務網址解析、同步與保留、權限不足、主機與防火牆對應）、
+`test_cloudflare_tunnel_ui.py`（清單、指定主機、拓樸圖層、受限帳號、AI 工具）、
+`test_cloudflare_tunnel_use.py`（對外開放服務、連入路徑、異常、通知、維護、IP 變更評估）、
+`frontend/src/utils/__tests__/cloudflareTunnels.test.ts`、`frontend/e2e/cloudflare.spec.ts` 的 Tunnel 那條。
+
+權限與同步
+
+- [ ] token 沒有「Account / Cloudflare Tunnel / Read」→ DNS 照常同步、最後錯誤是空的；「Cloudflare Tunnel」頁籤寫明要補哪個權限；測試連線照實講 Tunnel 讀不到
+- [ ] 補上權限再同步 → Tunnel 出現；之後把權限拿掉 → 已讀到的資料留著，畫面講明這次讀不到
+- [ ] **真的帳號**：儀表板建立的 Tunnel（remote config）服務都讀得到；用設定檔的 Tunnel（local config）在連線中讀得到幾項就顯示幾項，讀不到時寫「讀不到這條 Tunnel 的服務清單」，不說成「沒有服務」
+- [ ] 一個 token 看得到好幾個帳號、只有一部分有權限 → 讀得到的列出來，讀不到的帳號列出名稱
+- [ ] 在 Cloudflare 刪掉一條 Tunnel → 下次同步消失；其他 Tunnel 的指定主機不受影響
+- [ ] Cloudflare 稽核記錄裡找不到 jt-ipam 讀取 Tunnel 金鑰（`/token`）的動作
+- [ ] Tunnel 超過一頁（50 條以上）時全部列出
+- [ ] Tunnel 超過 200 條 → 一輪讀 200 條的服務與連線，下一輪從最久沒讀的開始，幾輪之後全部都有
+- [ ] 兩個整合的 token 都看得到同一條 Tunnel → 只列一次；指定的主機在兩邊都算，清空也一起清；中斷只通知一次，停用其中一個整合不會再通知
+
+「Cloudflare Tunnel」頁籤
+
+- [ ] 狀態五種（正常、部分連線中斷、中斷、從未連線、不明）的顏色與文字；服務數、要注意、cloudflared 所在主機、連線中、上次同步
+- [ ] 展開一條：服務、路由、連線三段都在看得到的寬度裡，1280 px 寬與手機都不用左右捲表格才看得完；內部位址與主機名稱之間有空格
+- [ ] 服務寫 `localhost` → 對到 cloudflared 那台；寫 IP → 對到 IP 記錄；寫主機名稱 → 對到那一台；**兩個子網路有同一個位址 → 「分不出是哪一台」**，不猜
+- [ ] 指定 cloudflared 所在主機：要管理員；留下稽核；清空後回到自動判斷；同步不會蓋掉指定
+- [ ] 不驗證來源站憑證、沒有對應服務的名稱、不認得的連線位址都標得出來；搜尋服務名稱、內部位址、主機、網段都找得到；匯出與畫面一致
+- [ ] 「登入」欄照 Access 應用程式顯示；cloudflared 自己設定「保護來源站」時也算要先登入；讀不到 Access 時寫「讀不到」，不說成「不用登入」
+
+對外開放服務、連入路徑、拓樸圖
+
+- [ ] 經過 Tunnel 的服務出現在對外開放服務；同一台有 NAT 也有 Tunnel 時兩條都列；停用整合後消失
+- [ ] 連入路徑：公開名稱 → Cloudflare → cloudflared 所在主機 → 內部服務；服務在別台時多一段
+- [ ] 拓樸圖：**沒有 Tunnel 的站台看不到「Cloudflare Tunnel」勾選框與圖例**；有的站台預設不勾、勾了才畫；用子網路或地點篩選時只留連得到畫面上東西的 Tunnel
+- [ ] 拓樸圖點 Tunnel 節點：狀態、服務、連線位址；Cloudflare 在最上層；中斷的 Tunnel 線是離線的樣子；存版面後重新載入位置不變
+- [ ] 受限範圍的帳號看不到這個圖層，畫面講明有看不到的圖層
+
+異常、通知、評估
+
+- [ ] 名稱指到不存在的 Tunnel、Tunnel 沒有那個服務、Tunnel 中斷、不認得的連線位址、cloudflared 版本超過一年，各有一筆；中斷的 Tunnel 只報一筆，不是每個名稱一筆
+- [ ] **停掉 cloudflared** → 連續兩次同步後通知一次「Cloudflare Tunnel 中斷」，列出連不到的名稱；開回來 → 通知「已恢復」；從未連線、沒有發布任何服務的不通知
+- [ ] 停掉 jt-ipam 的同步一天以上 → Tunnel 顯示「不明」；中斷中的不通知「已恢復」，正常的不通知「中斷」；同步恢復後照實際狀態
+- [ ] cloudflared 所在主機建立維護排程 → 期間不通知
+- [ ] 換到新線路（公網位址變了）→ 「不認得的連線位址」出現；把新位址登記成我方（防火牆介面或 IPAM）後消失
+- [ ] cloudflared 走 IPv6 連線、jt-ipam 只知道自己的 IPv4 公網位址 → 不說「不認得」；兩種都登記過才各自判斷
+- [ ] IP 變更評估：改服務所在主機的位址 → 列出要到 Tunnel 改的服務；新位址不在路由範圍 → 列出路由；cloudflared 所在主機 → 列出會跟著中斷的名稱
+- [ ] AI 對話問「哪些服務經過 Cloudflare Tunnel」「wiki 從外面怎麼連進來」→ 答案與畫面一致
+
+### 登入（Cloudflare Access）
+
+自動化：`backend/tests/test_cloudflare_security.py`（讀取、政策判讀、萬用字元與路徑、沒有代理、權限不足、舊資料、異常、異動、API 權限、AI 工具）、
+`frontend/src/utils/__tests__/cloudflareAccess.test.ts`、`cloudflareZones.test.ts`、
+`frontend/e2e/cloudflare.spec.ts` 的「encryption, certificates and DNS changes」與 Tunnel 那條。
+
+- [ ] token 沒有「Account / Access: Apps and Policies / Read」→ DNS 與 Tunnel 照常；「登入」欄寫「讀不到」，頁面上方講明要補哪個權限；測試連線把它列在讀不到的選用資料裡
+- [ ] 補上權限再同步 → 「登入」欄換成實際狀態；再拿掉 → 舊的留著，提示這次讀不到
+- [ ] 帳號從來沒開過 Zero Trust → 當成沒有任何應用程式，不當成錯誤
+- [ ] **真的帳號**：允許某個 email 網域的應用程式 → 「要先登入」；同一個名稱用無痕視窗打開，真的出現登入畫面
+- [ ] 政策是 Bypass + Everyone → 「設定成略過登入」；Allow + Everyone → 「任何人登入都行」；Allow + Everyone 再加上必要條件（國家、裝置）→ 「要先登入」；Service Auth → 「只收服務權杖」
+- [ ] 前面有一條對所有人的 Block、後面才是 Allow Everyone → 「要先登入」，不報異常
+- [ ] 應用程式只保護 `app.example.com/admin` → 「只有部分路徑要登入」，提示裡列出那個路徑；整個網站有保護、只有一個路徑略過 → 主狀態是「要先登入」，提示列出例外
+- [ ] `*.example.com` 的應用程式涵蓋 `a.example.com`，不涵蓋 `example.com` 與 `b.a.example.com`；同時有指名的應用程式時以指名的為準
+- [ ] 名稱是灰色雲朵卻有應用程式 → 「有設定但擋不到」；改回橘色雲朵 → 下次同步恢復
+- [ ] 書籤（bookmark）、只給 WARP 的應用程式不算保護
+- [ ] 兩個應用程式同名（例如都叫「Wiki」）、一個嚴一個鬆 → 各看各的，異常指到鬆的那一個
+- [ ] 同步停了一天以上 → 登入狀態寫「讀不到」，不沿用舊的「要先登入」
+- [ ] 對外開放服務的 IP 檢視、FQDN 檢視、Tunnel 頁籤、IP 詳細資料的對外路徑，同一個名稱的登入狀態一致；匯出的欄位也一致
+- [ ] 一個 token 看得到好幾個帳號、只有一部分讀得到 Access → 讀不到的那些帳號列出名稱，它們的服務寫「讀不到」
+
+### 加密與憑證
+
+- [ ] 兩項權限各拿掉一項 → 只有那一項寫讀不到，另一項照常；兩項都沒有 → 頁籤講明要補哪兩個權限，不是空白表格
+- [ ] 加密模式五種（關閉、彈性、完整、完整嚴格、只用 SSL 連來源站）文字與提示正確；關閉 → 「沒有加密」（只有 Tunnel 的網域也報，訪客那一段就是明文）；彈性、而且有名稱經過代理並連到來源站 → 「來源站沒有加密」，只有 Tunnel 的網域不報
+- [ ] 最低 TLS 版本 1.0 / 1.1 有提示，1.2 以上沒有
+- [ ] 展開一個網域：每張憑證的種類、涵蓋的名稱、簽發單位、狀態、到期日；**真的帳號**跟 Cloudflare 的「Edge Certificates」頁對一遍
+- [ ] 憑證剩 14 天以內、沒有更新的 → 「憑證快到期」；新的已經簽好（新舊並存）→ 不報；已過期寫「已到期」，不是負的天數
+- [ ] 憑證正在換發（舊的等待刪除、還在使用）→ 名稱仍算有憑證，不報「名稱沒有憑證」
+- [ ] 兩層的名稱（`a.b.example.com`）沒有另外申請憑證 → 「名稱沒有憑證」；指到代管服務（Pages、別家的 SaaS）的名稱不報
+- [ ] 網域超過 60 個 → 一輪讀 60 個，下一輪從最久沒讀的開始，幾輪之後全部都有；讀取時間照實顯示；超過 7 天沒讀到的資料不拿來判斷異常
+- [ ] 暫停（paused）的網域不讀；同一個網域兩個整合都讀到時只列一次
+
+### DNS 異動
+
+- [ ] 第一次同步（含升級後第一次啟用）不產生任何異動；升級前就同步過的站台，升級後第一次同步只列真的有變的
+- [ ] 在 Cloudflare 新增、刪除、改值、雲朵橘改灰 → 各一筆；一個名稱的 A 換位址是一筆「變更」，不是一刪一增；只改 TTL 或備註不算
+- [ ] 一個名稱有好幾個值、只動其中一個 → 一筆，原本與現在都列出全部的值；沒有變 → 不再增加
+- [ ] 整個網域加進來或移走 → 一筆「整個網域」與紀錄筆數，不是幾百筆
+- [ ] 讀取失敗、讀到一半斷線 → 不產生異動
+- [ ] 點欄位標題排序（時間、異動、名稱、類型、來源）：整份資料排，不是只排目前這一頁；換排序回到第一頁
+- [ ] 「管理 → 系統診斷」的「容量用量」：Cloudflare 的資料表歸在 DNS / DHCP，不會落在「其他」
+- [ ] 通知「公開 DNS 有異動」：一次同步一則，列出前五個名稱，點進去停在「DNS 異動」頁籤；通知矩陣可以關
+- [ ] `_acme-challenge` 的紀錄只列出來、不通知；七天內已經變了三次以上的名稱（動態 DNS）繼續記錄、不再通知
+- [ ] 搜尋名稱、舊的值、新的值都找得到；`%` 與 `_` 當成一般字元；翻頁正確；匯出帶上搜尋條件，太多筆時講明只匯出最新的幾筆
+- [ ] 90 天以前的自動清掉；刪掉 Cloudflare 那台 → 它的異動一起消失；停用 → 不顯示
+- [ ] PowerDNS 等內部 DNS 的變動不會出現在這裡
+
+### Access、憑證與來源站的異常
+
+- [ ] 經 Tunnel 發布 SSH、RDP、VNC、SMB、WinRM、Proxmox 而且不用登入 → 「遠端管理服務不用登入」；加上 Access 後消失；讀不到 Access 時不報
+- [ ] 略過登入、允許所有人各一筆，寫出應用程式名稱與涵蓋的公開名稱；多一個名稱不重新通知
+- [ ] 指名的應用程式遇到沒有代理的名稱 → 「Access 擋不到的名稱」；只有 `*.example.com` 的應用程式遇到刻意不代理的 VPN、郵件名稱 → 不報
+- [ ] 名稱全部經過代理、防火牆規則允許任何來源連到來源站 → 「可以繞過 Cloudflare」；規則改成只允許 Cloudflare 的網段、或同一個開口有任何一個名稱沒有代理 → 不報
+- [ ] 每一種的說明三種語言都有，匯出與畫面一致
+
+### 其他頁面
+
+- [ ] AI 對話問「哪些服務從外面連得到而且不用登入」「example.com 的憑證什麼時候到期」「公開 DNS 最近改了什麼」→ 答案與畫面一致；讀不到的說讀不到
+- [ ] 「加密與憑證」「DNS 異動」兩個頁籤：沒有 Cloudflare 的站台不出現；手機寬度沒有橫向溢出；三種語言各看一次；頁籤網址（`?tab=zones`、`?tab=changes`）直接打開正確
+- [ ] 「網域管理」頁新增時按「從公開 DNS 帶入」：只列還沒建檔的網域；反解 zone 不列；沒有建立權限的使用者看不到按鈕
+- [ ] IP 詳細資料的「網際網路上的名稱」、AI 分診、AI 對話問「哪些名稱可以從外面連到 192.0.2.10」都答得出同樣的名稱
+- [ ] AI 工具清單總長沒有超過 5 萬字；`export_dns_records` 之類的工具帶 `proxied`
+- [ ] Kubernetes 的 Ingress 名稱比對只看內部 DNS，公開 DNS 上同名不會被當成不一致
+- [ ] 全域搜尋找得到公開紀錄並標明來源
+
+### 權限、搬移、升級
+
+- [ ] 一般使用者：DNS 記錄與對外開放服務照既有權限；整合設定、測試連線、同步都要管理員；API 直接打也是 403
+- [ ] 沒有全域讀取的帳號：Tunnel、加密與憑證、DNS 異動三個 API 都是 403，頁面不出現空殼
+- [ ] 系統匯出 / 匯入：Cloudflare 那台與 token、Access 應用程式、網域加密資料、DNS 異動歷史一起搬過去，新機測試連線成功；未加密的匯出檔裡沒有 token
+- [ ] 升級（1.0.30 → 這版）：migration 0262、0263、0264 跑完、既有 DNS 伺服器與紀錄不變、第一輪同步後防火牆位址帶介面；`alembic downgrade` 後 Cloudflare 那台與它的 token 清掉，再升級回來正常
+- [ ] 全新安裝容器與升級容器各跑一次，`doctor` 沒有新的警告
+- [ ] 中文、英文、日文各看一次：表單說明、測試連線結果、錯誤訊息、異常類別、匯出表頭
+
+### NAT 對外那一側（2026-12-24，正式站台接上 Cloudflare 時發現；tests/test_nat_external_side.py）
+
+- [ ] OPNsense：對外埠與內部埠不同的轉發（例如 18006 → 8006）→ NAT 頁來源埠是 18006、目的埠是 8006
+- [ ] NAT 頁「對外位址」欄：規則寫明位址 → 顯示該位址；寫介面位址 → `wanip`；寫別名 → 可點的別名（e2e/nat-status.spec.ts）
+- [ ] 同一個介面有兩個公網位址、同一個埠各轉到不同主機 → IP 頁與對外開放服務的公開名稱各自歸到正確那台，不標「可能」
+- [ ] 對外埠是別名（例如 21115:21117）→ 經過 Cloudflare 代理的名稱不列在這台；別名含 443 → 列出
+- [ ] IP 變更評估：改掉 NAT 規則上寫著的公網位址 → 列出那些規則；只是開頭相同的位址不列
+- [ ] 1:1 NAT → 對外位址與內部主機都對得到
+- [ ] 升級：migration 0266 跑完，既有 NAT 規則不變；下一輪防火牆同步後對外位址填上；降版再升版欄位乾淨
+
+### Cloudflare token 的建立說明（2026-12-24）
+
+- [ ] DNS → 新增 → Cloudflare：六個步驟，Zone 與 Account 權限分兩段；「直接開啟這一頁」開新分頁到 Cloudflare 的 API tokens（e2e/cloudflare.spec.ts）
+- [ ] 對照 Cloudflare 當下的畫面：按鈕與選單名稱還一致；三種語言各看一次
 
 ## 7b4. RustDesk Server（開源版）：**動到這個整合、RustDesk 代理或 IP 詳細資料就要跑**
 
@@ -1384,6 +1777,65 @@ DHCP 伺服器在中間挖洞的範圍存成好幾段，洞本身寫進 `dhcp_ex
 - [ ] 裝置清單批次指派（`e2e/snmp.spec.ts`）：勾一台路由器與一台交換器 →「指派 SNMP 收集」→ 選憑證、收集項目「依裝置類型」→ 套用 →
   路由器的收集目標讀 ARP＋介面、交換器讀 MAC 表＋鄰居＋介面；已有收集目標的只換憑證；別的單位的憑證會逐台列出略過原因
 
+## 7b7. Sunshine 遠端桌面（0265）：**Beta；動到這個功能、Gateway 安裝、權限、連線管理頁、nginx 的 WebSocket 設定或背景清理就要跑**
+
+自動測試（全部要過）：
+
+- [ ] 後端：`tests/test_sunshine_proto.py`（封包檢查與測試向量）、`test_sunshine_gateway.py`、`test_sunshine_service.py`、`test_sunshine_sessions.py`、
+  `test_sunshine_api.py`、`test_sunshine_console.py`、`test_sunshine_installer.py`
+- [ ] 前端：`e2e/sunshine-admin.spec.ts`（系統設定、配對、名單、IP 卡片、連線紀錄、手機寬度）與播放頁自己的單元測試、e2e
+- [ ] 容器：`scripts/test-fresh-install.sh` 與 `scripts/test-upgrade.sh` 會檢查 Gateway 有回應、只綁 127.0.0.1、密鑰檔是 root:jtipam 640
+
+設定與權限：
+
+- [ ] **預設關閉**：升級後 IP 畫面沒有多出按鈕；系統設定打開前，任何人都不能連
+- [ ] **T02 配對**：錯的 PIN、放著等逾時、取消、正確 PIN 各一次；錯誤不生效；重啟後端與 Gateway 後不用重配；解除後不能連；PIN 不出現在稽核與日誌
+- [ ] **T03 權限**：不在名單的一般帳號、不在名單的系統管理員、只有 RDP/VNC 權限的人都不能連；在名單但沒有子網路檢視權限的人看不到 IP；
+  被授權 PC-A 的人不能拿票券連 PC-B；同一張票券用第二次、超過 30 秒再用都被拒絕
+- [ ] **T04 換機**：IP 改由另一台 Sunshine PC 使用時停用連線，要重新配對
+- [ ] **T05 競爭**：兩個帳號同時開同一台，第二個看到忙碌（只有能管理的人看得到是誰）；同一個人開第二個分頁會接手，舊分頁說明原因；全站人數已滿時說明
+- [ ] **T06 撤銷**：使用中登出、移出名單、停用這台、關掉總開關、管理者在連線紀錄結束（要寫原因）：2 秒內停止，按住的鍵全部放開
+- [ ] **T11 稽核**：開始、結束、失敗、被拒、強制結束都查得到誰、何時、哪台、多久、原因；稽核與日誌沒有按鍵、文字內容、票券或 Gateway 密鑰
+
+實機操作（至少一台 Windows 與一台 Linux）：
+
+- [ ] **T01 路徑**：封鎖使用者電腦到 PC 的所有流量，仍可正常使用；瀏覽器開發者工具裡只有連到 jt-ipam 的連線
+- [ ] **畫面與聲音**：1080p60、1440p60、120 fps；H.264、HEVC、AV1；靜止桌面幀率較低是正常的；影片播放 10 分鐘影音同步；調整視窗大小、全螢幕、換解析度
+- [ ] **T07 鍵鼠**：四個角落的座標準確；拖曳、滾輪、右鍵；按住 Ctrl 切換分頁再回來沒有卡鍵；特殊按鍵；傳送中文；Windows 的 UAC 畫面
+- [ ] **遊戲滑鼠**：進入與離開（Ctrl+Alt+Shift+M）、視角連續轉動、視窗與全螢幕兩種情況下的 Esc
+- [ ] **傳送文字**：ASCII、中文、表情符號、多行各送 4 次並逐字比對。Windows 用預設送法；Linux 預設「英數字用按鍵送出」，並顯示請檢查的提醒。
+  Linux 偶爾一字之差可以接受（主機虛擬鍵盤的限制），不可以出現多餘的換行或大段遺失；中途取消後沒有卡鍵
+- [ ] **取消配對後馬上重配**：第二次的 PIN 直接可用；PC 的配對清單沒有留下舊的一筆（逾時、重啟後端後也一樣）
+- [ ] **自動降畫質**：線路正常但電腦很忙時不會一直重新連線；最多自動調降 2 次，降了沒改善就停
+- [ ] **遊戲控制器**：接上後要先按一下；所有按鍵、兩個扳機的行程、兩支搖桿、十字鍵；震動；對調 A/B 與 X/Y；2 支同時用；用到一半拔掉再接回；
+  瀏覽器失去焦點時搖桿歸零；PC 端認得到遊戲控制器（Windows 的 ViGEmBus、Linux 的 /dev/uinput）
+- [ ] **手機與平板**：觸控操作、螢幕鍵盤、直向與橫向、藍牙遊戲控制器
+- [ ] **慢線路**：限速到比設定的畫質低，畫質會自己降下來，操作延遲不會一直累積；網路恢復後回得來
+
+中斷、還原與異常：
+
+- [ ] **T08 異常**：關分頁、拔網路、睡眠後喚醒、停止 PC 上的 Sunshine、重啟 Gateway、重啟後端：稽核原因正確，可以重新連線，遊戲照設定保留
+- [ ] **保留時間**：中斷後在時間內接回同一個遊戲；超過時間由 jt-ipam 結束；換開另一個項目時，留著的那個先結束
+- [ ] **閒置與最長時間**：到期前有提醒；只有動遊戲控制器也算有在操作
+- [ ] **本地游標**：預設顯示（以前存過偏好的瀏覽器也一樣）；關掉後重新整理仍是關的；桌面靜止時「傳輸延遲增加量」不會跳到 33 ms
+- [ ] **啟用開關**：IP 編輯頁的開關外觀與操作跟 SSH、RDP、VNC 一樣（按那一頁的儲存才生效）；關掉後 IP 頁不能再開始，但配對、項目與名單都還在
+- [ ] **連線紀錄**：每一欄都能按標題排序（跨頁也正確）；稽核的結束紀錄有連了多久；IP 變更評估選這台 PC 的 IP 改址，會列出 Sunshine 要重新配對
+- [ ] **T12 虛擬螢幕**：用虛擬螢幕的項目連線後，分別按暫時離開、按結束並關閉程式、關分頁、拔網路、登出、停止 Gateway，每一種最後都回到連線前的螢幕配置
+- [ ] **還原失敗**：讓 PC 關機使結束失敗，管理員只收到一次通知，PC 回來後會再試
+- [ ] **T13 不誤關別人**：另一台用原生 Moonlight 連著時，jt-ipam 顯示忙碌，自動清理不影響對方
+- [ ] **Linux PC 自動設定**（`tests/test_sunshine_pc_setup.py`，加實機 KDE）：「Sunshine 設定」的「PC 是 Linux：自動設定」複製指令到 PC 執行，全部是 ok 或 done；
+  再執行一次不會重啟 Sunshine；`--check` 不改東西、`--undo` 還原。之後連續重啟 Sunshine 10 次以上，**沒有人碰 PC**，每次都要在 2 分鐘內自己恢復可以連線
+- [ ] **Sunshine 連線結束後聲音回到 PC**（`tests/test_sunshine_pc_setup.py`，加實機 KDE）：PC 螢幕關著時連線，打開螢幕後中斷連線，約 15 秒內預設輸出回到 PC 自己的裝置；
+  連線中聲音仍送到遠端；連線中重新啟動 Sunshine，PC 也不會一直沒有聲音
+- [ ] **PC 開著但 Sunshine 沒在執行**：檢查、配對與連線都說「有回應，但 Sunshine 沒有在執行」，並自動打開 Linux 的設定指令；PC 關機時說連不到
+- [ ] **T14 無螢幕開機**：拔掉螢幕冷開機後連線，記錄能不能取得畫面
+
+部署與容量：
+
+- [ ] **T09 容量**：1 條與上限條數各跑 10 分鐘，記錄 Gateway、後端的 CPU、記憶體與網路；超過上限被拒絕；其他頁面與主控台維持可用
+- [ ] **T10 回歸**：全新安裝、升級、`--sunshine-tarball` 離線、下載失敗（只警告）、停用後 SSH/RDP/VNC/RustDesk 正常；`doctor` 列出 Gateway；移除時一併清除
+- [ ] **說明**：INSTALL、常見問題、API 手冊與畫面用同樣的名稱；中/英/日、深色與淺色、手機寬度各看一次
+
 ## 7c. 整合同步的韌性：**每個整合都適用，不只這次動到的那個**
 
 實機本來就是「部分可讀」。防火牆回報「10 個端點中有 9 個可讀取」是常態而非異常：
@@ -1421,6 +1873,10 @@ DHCP 伺服器在中間挖洞的範圍存成好幾段，洞本身寫進 `dhcp_ex
   回報的掃描代理或整合名稱與「最後出現 時間」（最後一次回報，不是名稱最後改變）；升級前的舊資料、已刪除的回報者照實說，不拿 id 猜名字；
   超過一天沒人回報的標籤上顯示「N 天前」；短名和目前採用的不同（NetBIOS 與 DNS）標黃色、提示框說明，大小寫或 FQDN 與短名的差別不算；
   IP 調查也列出回報者；新增主機名稱來源要加進 `ORIGIN_MODELS`（守門測試）
+- [ ] **反解名稱對不上要說得出原因**（`tests/test_reverse_dns_explain.py`、`e2e/hostname-reverse-dns.spec.ts`）：掃描代理的名稱標成
+  「DNS 反解（掃描代理）」；和目前採用的名稱不同時，標籤下方與 IP 調查寫出是哪一筆 PTR、在哪台 DNS、正解缺少或指到別的位址；DNS 已改好、
+  代理還沒再查的說「已經改成」。不下結論的情況：兩個名稱都對、那個網域沒整合、子網域、萬用字元、CNAME、正解區域是空的、公開 DNS；
+  勾了「忽略 PTR 不一致」不提醒；沒有全域讀取權限的人看得到名稱，看不到 DNS 伺服器與紀錄
 - [ ] **同一個 IP 好幾個 MAC 不來回換**（`test_several_devices_disagreeing_on_a_mac_decide_once_per_sync`、`test_mac_run_decides_once_whatever_the_report_order`、
   `test_two_macs_for_one_ip_in_a_batch_do_not_flip`）：LibreNMS 三台回報 A、一台回報 B → A，連跑三輪不再記異動；一樣多且目前的在其中 → 不動；
   一樣多且都不是目前的 → 不換；Proxmox 兩台 guest 同一個 IP 不管回報順序都不換；同步後 `ip_change_log` 同一個 IP 不可以每輪都有「MAC 變更」
@@ -1486,8 +1942,14 @@ DHCP 伺服器在中間挖洞的範圍存成好幾段，洞本身寫進 `dhcp_ex
     「立即檢查更新」寫稽核（target=recog_db_update）。版本資訊頁只在選用相依列出 Recog 版本，點名稱連到這一頁，
     版本頁上**沒有**更新按鈕
   - 版本資訊的選用相依也列 **oui**（最後更新日期，OUI 表空的時候紅字「未安裝」並進警告）與 **geoip**（沒設定 MaxMind 帳號顯示「未設定」、
-    不進警告；有本機資料庫顯示檔案日期、只有帳號顯示 web service）；點名稱分別到 MAC 製造商頁與系統設定
+    不進警告；有本機資料庫顯示檔案日期、只有帳號、還沒下載資料庫一樣顯示「未設定」）；點名稱分別到 MAC 製造商頁與系統設定
   - 更新失敗（GitHub 連不到）：已安裝的一版不動，錯誤顯示在 Recog 頁；三週沒成功更新時系統診斷警告
+- [ ] **GeoIP 查詢只在伺服器上進行**（`tests/test_geoip_local_only.py`；使用者 2026-12-23：不可去 MaxMind web service 查）
+  - 填了帳號、還沒下載資料庫：工具 → GeoIP 提示到「管理 → 系統設定」下載，AI 工具回 `no_local_db`，完全沒有連到
+    MaxMind（後端已經沒有 `geolite.info`）
+  - 按「立即更新」之後：從本機檔案查出結果；內部位址顯示資料庫沒有資料
+  - 只選付費的 GeoIP2-ISP：一樣從該檔查出 ASN
+  - 版本頁只在有資料庫檔案時才算有 GeoIP
 - [ ] 印表機被探測時不會印出東西（`tests/test_agent_printer_safe.py`）：定期 OS 偵測與 IP 探測的 banner 都以
   `--script-args banner.ports=...` 限定在 FTP/SSH/Telnet/SMTP/POP3/IMAP 的埠，也沒有任何地方加 `--allports`。實機 nmap：
   在 127.0.0.1:9100 開一個記錄收到內容的接收程式，對 127.0.0.1 做 OS 偵測或 IP 探測時它什麼都沒收到（1.18.1 以前會收到 TLS ClientHello）
@@ -1531,6 +1993,34 @@ DHCP 伺服器在中間挖洞的範圍存成好幾段，洞本身寫進 `dhcp_ex
   查詢要用 `limit(1)`（`scalar_one_or_none` 會炸掉整輪）
 - [ ] **主機名稱收斂**：兩台 Zabbix 主機指向同一 IP 時不得每輪互相覆寫（看異動記錄不該洗版）
 - [ ] **未監控的位址**：帶子網路範圍問就只回那些網段；空範圍回空而不是退化成全域
+
+## 7f-2. Checkmk 整合：**只要動到 Checkmk 同步或未監控的位址就要跑**
+
+- [ ] **真機兩個版本**：`bash scripts/checkmk-test-target/run.sh` 起 2.4 與 2.5，照印出的那行跑 `tests/test_checkmk_real.py`（guest 角色的自動化帳號看得到全部 5 台、`0.0.0.0` 佔位不當位址、錯密碼 `cmk_auth`、錯網站 `cmk_no_site`）
+- [ ] **網址寫法**：`https://主機/網站`、瀏覽器整串網址、完整 `api/1.0`／`api/v1` 都要能用；只有主機時存檔就擋（`cmk_need_site`）
+- [ ] **自動化密碼只進不出**：回應只有 `has_api_secret`；編輯時留空＝不變更
+- [ ] **只標既有 IP、不新建**，限定範圍時重疊網段不誤掛
+- [ ] **上線證據**：只有 UP 才蓋 `last_seen_checkmk`，時間是 Checkmk 的最後檢查時間；DOWN、尚未檢查、主動檢查關掉的都不蓋（`tests/test_checkmk.py`）
+- [ ] **畫面**（`E2E_CHECKMK_URL=… e2e/checkmk.spec.ts`）：新增、測試連線（版本、網站、主機數）、同步、主機清單（狀態、資料夾、多個位址）、未監控的位址、刪除
+
+## 7f-3. Kubernetes 整合：**只要動到 Kubernetes 同步、集區或衝突就要跑**
+
+- [ ] **真機兩個叢集**：`bash scripts/k8s-test-target/run.sh` 起 k3s（MetalLB、內建 Traefik）與 kind（上游的 Cilium、Gateway API、Calico、Whereabouts、OpenShift Route CRD），照印出的那行跑 `tests/test_k8s_real.py`（唯讀帳號讀得到節點、Service、集區、名稱；寫入一律 403；錯 token `k8s_auth`、錯 CA `k8s_tls_failed`；Traefik 把 MetalLB 發的位址寫回 Ingress）
+- [ ] **第一版唯讀帳號**：用第一階段的 ClusterRole（測試靶裡的 `readonly-phase1.yaml`）同步照跑，後來加的資源列為缺少的權限（`資源.group`），叢集頁顯示提示，但叢集沒裝的資源不列（沒權限時沒裝的也回 403，要靠 discovery 判斷）；套用目前的設定檔後提示消失
+- [ ] **唯讀帳號設定**：`deploy/k8s/jt-ipam-readonly.yaml` 只有 get / list；整合頁下載的是同一份
+- [ ] **kubeconfig**：token 與用戶端憑證可用；exec／auth-provider、指向本機檔案的、沒有憑證的都有清楚的錯誤代碼
+- [ ] **對應與上線**：節點只標既有 IP、Ready 才蓋 `last_seen_k8s`；providerID 連到既有 VM（`tests/test_k8s.py`）
+- [ ] **位址集區**：落在子網路裡的建成用途「保留」的位址範圍；DHCP 自動範圍的對帳不會刪掉它們；集區不見或關掉選項就移除
+- [ ] **衝突**：未登記、在 DHCP 範圍裡、集區含使用中位址、不可路由的叢集網段重疊、名稱在 IPAM DNS 裡指向別的位址都會列在異常偵測「Kubernetes 位址衝突」
+- [ ] **網域名稱**：Ingress（rules 與 tls 的 hosts）、Gateway 的 listener、HTTPRoute / GRPCRoute 經由掛的 Gateway、OpenShift Route 經由 `openshift-ingress/router-<名稱>`；萬用字元保留但不比對 DNS；「IPAM DNS」欄顯示一致 / 指向別的位址 / 沒有記錄（會追 CNAME）；完整名稱會出現在對外開放服務的 FQDN 檢視
+- [ ] **Calico 與 Whereabouts**：Calico 的 Workload 集區變成 Pod 網段（沒有 NAT 也沒有封裝才算可路由），LoadBalancer 集區變成位址集區；Whereabouts 集區建成位址範圍，配置變成 Pod 位址（位移以 `range` 裡寫的位址為基準）
+- [ ] **跨叢集衝突**：兩個叢集同一個位址、集區重疊、可路由的 Pod 網段重疊，兩個叢集的「衝突」頁籤都看得到（detail 寫另一邊），異常偵測只列一次；節點位址落在 IPAM 子網路裡卻沒紀錄是 `node_unregistered`
+- [ ] **選用資源壞掉**：選用資源回 5xx（CRD 的轉換 webhook 不在）只略過那一項，寫進叢集的錯誤、列在 `optional_errors`；節點與其他資料照常同步
+- [ ] **Egress IP 與 Multus**：OVN-Kubernetes EgressIP（spec 的每個位址、status 帶節點）、Cilium egress gateway（egressGateway 與 egressGateways；只寫網卡的沒有位址）、Antrea Egress 與 ExternalIPPool（先讀 v1beta2、退回 v1beta1；用途 LoadBalancer / Egress）；Multus 的 host-local 網段變成集區、static 位址變成 Pod 位址，Whereabouts 與壞掉的設定略過；API 位址是 IP 時多一列 `apiserver`（主機名稱不解析），IP 變更評估出 `virt.k8s_apiserver`（高）
+- [ ] **可路由的 Pod 網段**：可路由的 Pod 網段（Calico 判斷或叢集開關）不算衝突，顯示重疊的子網路；在裡面的 IP，IP 詳細資料卡片會提示
+- [ ] **IP 變更評估**：有 Ingress / Gateway / Route 名稱的位址，每個叢集一筆 `virt.k8s_hostname`，列出名稱（`tests/test_change_impact_k8s.py`）
+- [ ] **AI**：`list_k8s` 依 cluster、ip、host、subnet_cidr 查；`get_ip_detail` 帶 `kubernetes`；跟 REST 檢視一樣要全域讀取
+- [ ] **畫面**（`E2E_K8S_DIR=… e2e/k8s.spec.ts`）：token 與 kubeconfig 兩種新增、測試連線逐項（含第二階段的項目）、同步後各頁籤（網域名稱、集區用途、可路由欄）、下載唯讀帳號設定、可路由開關、刪除
 
 ## 7g. 證據契約：**只要新增/修改任何「來源」就要跑**
 
@@ -1674,7 +2164,363 @@ ARP 被當成有時間概念的證據，讓一台關機數週的 VM 顯示 52 �
   上傳完全不會開始，而症狀跟原本要修的 bug **一模一樣**，
   很容易被當成「還沒修好」而不是「修壞了」。型別檢查與單元測試都看不到這種。
 
+## 7n. 裝置群組（堆疊／HA／叢集）：**動到裝置群組、IP 與裝置的連結、機櫃圖、拓樸、IP 變更評估或異常偵測時**
+
+> 客戶兩台 N2048P 做成一組堆疊：沒辦法標成同一組，堆疊的管理 IP 也只能掛在其中一台。群組讓每台成員維持獨立的裝置
+> （機櫃位置、連接埠、序號），整組共用的 IP 掛在群組上、跟著代表裝置。
+
+- [ ] **新增**（裝置 → 群組頁籤，管理員限定）：名稱、類型（堆疊／HA 主備／HA 雙主動／叢集）、成員與角色、序號、代表裝置、
+  共用 IP。已經在別的群組的裝置回 409 並寫出名稱；不認得的角色或類型 422；一般帳號看得到清單、沒有新增／編輯／刪除
+  （`tests/test_device_groups.py`、`e2e/device-groups.spec.ts`）
+- [ ] **共用 IP 跟著代表裝置**：IP 的裝置欄顯示代表裝置，IP 表單裡鎖住（「這個 IP 由群組共用」）；從 IP 表單、裝置表單或裝置匯入
+  改成別台會被 409 `ip_owned_by_group` 擋下；同步或排程硬寫裝置欄，會被放回代表裝置。換代表裝置時共用 IP 一起搬；刪除群組後
+  IP 留在最後的代表裝置上
+- [ ] **IP 表單「共用給群組」**（管理員）：選了群組，IP 搬到群組的代表裝置；清掉則裝置欄維持不變。IP 詳細資料標「由群組「X」共用」，
+  IP 清單的裝置欄旁標「群組共用」
+- [ ] **機櫃圖**：同一櫃的成員用群組顏色的括線框起來，標「名稱 本櫃/總數」；點開列出成員（角色、序號）、「另有 N 台在機櫃 B」
+  （點了切到那一櫃）、「沒有放進機櫃」與「另一面還有」；滑過時成員亮起。SVG／PNG／draw.io 匯出與對外嵌入 SVG 畫同樣的括線；
+  沒有群組的機櫃匯出內容跟以前逐位元組相同
+- [ ] **「說明」按鈕**在新增旁邊（每個帳號都看得到）：說明群組是什麼、各類型什麼時候用、欄位、會出現在哪裡與規則
+- [ ] **成員選單與裝置搜尋**：輸入 IP 或 FQDN 找得到裝置（裝置頁也是，含非主要 IP 與 `/devices?q=<ip>`）；看不到的 IP 不會透露掛在哪台；找不到時提示成員要是裝置，只出現在虛擬化或 IP 位址的主機要先新增（不會自動建立）。類型換成 HA 主備時，第一台是「主要」、其他是「備援」
+- [ ] **群組標籤與背面提示同一欄**（`e2e/device-groups.spec.ts`）：群組兩台中間的 U 位背面有裝置時，「背 ×1」留在原位、群組標籤讓到括線內的空位，兩者不重疊、左緣對齊，「背 ×N」離機櫃不超過括線寬度
+- [ ] **裝置清單／詳細資料**：「群組」欄（名稱、角色、序號）點了到群組頁籤；詳細資料有「裝置群組」卡片，列出其他成員、機櫃位置與共用 IP
+- [ ] **拓樸圖**：成員之間一條標群組名稱的橘色連線（圖例「裝置群組」），版面不變
+- [ ] **IP 變更評估**：只維護其中一台時，共用 IP 不算受影響；整組都維護才算
+- [ ] **異常偵測**：共用 IP 在成員的 MAC 之間切換，不算 MAC 漂移、也不算過期的裝置關聯；換到群組以外的 MAC 照樣列出
+- [ ] **系統匯出／匯入**：群組、成員與共用 IP 匯出再匯入（取代與合併）都回來
+- [ ] **AI**：get_device 帶群組（成員、角色、共用 IP），get_ip_detail 帶 `device_group`
+
+## 7o. 裝置型號庫、機櫃找空位與預留（0269）：**動到型號、裝置編輯、機櫃圖或 U 位檢查時**
+
+自動化：`tests/test_device_library.py`、`test_device_models.py`、`test_rack_space.py`；瀏覽器 `e2e/rack-models-space.spec.ts`、`e2e/library-browse.spec.ts`、`e2e/rack-faceplates.spec.ts`（自己建資料），設備圖 `src/faceplate/__tests__/faceplate.test.ts`（先跑種子資料）。
+
+- [ ] 全新安裝與升級後，「裝置 → 型號」就有一萬八千多個型號，不需要網路；系統診斷沒有警告
+- [ ] `python -m app.cli.device_library update` 真的連 GitHub 跑一次：第二次回「up_to_date」；手動刪掉或改壞兩三筆再跑，只補那幾筆
+- [ ] GitHub 回 403（每小時 60 次上限）：印出原因、保留原資料、排程一小時後重試
+- [ ] 離線：另一台 `export`，這台 `update --file` 匯得進來；壞檔與別的檔案要拒絕、不動原資料
+- [ ] 新增裝置選型號：廠牌、型號、U 數帶入；管理員勾選後連接埠與電源都加好，名稱裡沒有大括號
+- [ ] 非管理員選型號：看不到加連接埠的選項，存檔成功
+- [ ] 替既有裝置找型號：完全相同的已勾、相近的沒勾；虛擬機（Standard PC 之類）不出現；套用後已填的 U 數不變
+- [ ] 改過規格的型號來源標「自訂」，更新型號庫後規格不變；按「改回型號庫的規格」後恢復
+- [ ] 「從型號庫加入」一打開就有清單；選廠牌、高度、關鍵字可以疊加；換條件後先前勾的還在；已加入的不能再勾
+- [ ] 編輯裝置、找空位、預留的型號欄：不打字也有選項、捲到底會接著載；「瀏覽」選的會帶回來
+- [ ] 設備圖：擬真、單色線稿、不顯示都正確，深色與淺色都看得清楚，名稱沒有被蓋住；選了之後重新整理仍是同一種
+- [ ] 機櫃圖的機架耳蓋住兩側孔位；裝置編輯取消「機架耳」後只剩機箱、不超出開口；層架上的裝置沒有這個選項
+- [ ] 切到背面：整櫃深的設備顯示背板、沒有耳朵；同一個 U 位背面另有裝置時顯示那台，不疊在一起
+- [ ] 設備圖的硬碟槽數量與規格相同：Dell PowerStore 500T 25 槽、NetApp AFF A800 兩排共 48 槽、QNAP TS-h1887XU-RP 正面 12 槽；上開式抽屜機種（PowerVault ME484）正面只有散熱孔（`faceplate.test.ts`）
+- [ ] 設備圖與規格相同：伺服器（Dell R650、R740、R750）的網路孔與 PCIe 槽數量、Catalyst 9300 的上行模組是空槽、Nexus 93180YC-EX 四個風扇、直流機種（Juniper EX3400-24T-DC）畫端子台、Juniper 同一個孔不重複畫（`faceplate.test.ts`）
+- [ ] 自動排版的設備圖：Extreme FabricEngine-7520-48Y-8C 有 48 個 SFP 與 8 個 QSFP、FortiGate 80F 背面是兩個直流圓孔而沒有風扇、ASUS RS720-E11-RS24U 正面 24 槽、Hikvision DS-7732 的網路孔在背面、銅纜配線架背面是打線端子（`locate.test.ts`）
+- [ ] 配線架正面與背面的埠同名時，兩面的位置分開（`locate.test.ts`）
+- [ ] 機櫃圖裡 FortiGate 70G、EdgeRouter X、Cisco IE-4000 畫成置中的窄外形，沒有機櫃耳，高度不超過它佔的 U 數；Cisco IE-4010 與 MikroTik RB2011UiAS-RM 維持整個寬度（`faceplate.test.ts`、`test_device_library.py`）
+- [ ] FortiGate 70G、80F 的正面只有型號與燈號，連接埠與電源在背面；FortiGate 90G 的連接埠在正面。Cisco ISR2911 的連接埠與模組槽在背面、電源插座在正面；ISR4321 兩者都在背面（`faceplate.test.ts`）
+- [ ] 大型機箱的電源畫在原廠文件所示的那一面：Juniper MX960、Cisco ASR1006 在背面；Cisco Nexus 9508、Catalyst 9410R 在正面；Aruba 6405 背面有四個電源插座（`faceplate.test.ts`）
+- [ ] Avocent ACS、Raritan Dominion、Lantronix SLC 的連接埠在背面；Opengear CM8100、IM4200 在正面（`faceplate.test.ts`）
+- [ ] Riverbed CX3070、Luna T7、ATEN KN4116VA、Digi CM、Netgate 8200、Cisco 1721 的連接埠在背面；Riverbed CX570、Tripp Lite B096、Yeastar P550 在正面；Lantronix EMG8500 的網路孔與 SFP 在背面、序列埠在正面（`faceplate.test.ts`）
+- [ ] Juniper EX4400-48T、Cisco Nexus 3048、Arista 7280SR-48C6 的管理埠與主控台埠在背面，Arista 7280SE-72 與 Extreme 5420M 在正面；Aruba 2930M 的模組槽在背面，EX4400 的在連接埠旁邊（`faceplate.test.ts`）
+- [ ] Tripp-Lite PDU1215 正面 1 個插座、背面 12 個；沒有任何型號把孔畫在與名稱相反的那一面（`locate.test.ts`）
+- [ ] Juniper QFX5130-48C 的管理埠與主控台埠在背面、EX2300-48MP 在正面，QFX5220-32CD 畫 6 個風扇模組（`faceplate.test.ts`）
+- [ ] Extreme 5420F-48P-4XE 畫 3 個風扇、1 個電源插座與 1 個電源模組（`faceplate.test.ts`）
+- [ ] Palo Alto PA-415 的電源插座在正面、PA-440 在背面（`faceplate.test.ts`）
+- [ ] Allied Telesis x530-52GPXm 背面是 2 個電源插座、沒有電源模組，x950-28XSQ 的 2 個電源模組在 6 個風扇的左邊（`faceplate.test.ts`）
+- [ ] FortiGate 120G 背面兩端各一個電源插座，1200D 的 2 個電源模組在左下，140E-POE 的備援電源接頭在插座旁邊（`faceplate.test.ts`）
+- [ ] FortiSwitch 224E 的主控台埠與 2 個電源插座在背面，FortiWeb 4000F 正面有 2 個硬碟槽（`faceplate.test.ts`）
+- [ ] NetApp AFF A250 背面是上下兩台控制器，AFF A70 左右各 4 個直立擴充槽，DS460C 兩側是風扇、中間是電源（`faceplate.test.ts`）
+- [ ] HPE ProLiant DL380p Gen8 的 2 顆電源在右側上下排列；DL180 G6 的電源在左側，正面有 12 個硬碟槽（`faceplate.test.ts`）
+- [ ] Dell PowerEdge R550 的 2 顆電源並排在右側，R750 與 R6715 左右各 1 顆；Fujitsu RX2530 M6 與 Cisco UCS C220 M3 的電源在左側（`faceplate.test.ts`）
+- [ ] Dell PowerVault MD3260 兩側是風扇；ME4084 的 5 個風扇在控制器與電源之間；IBM FlashSystem 7300 左右各 1 顆電源（`faceplate.test.ts`）
+- [ ] Nexus 9336C-SE1 畫 6 個風扇模組、Celestica D4040 畫 5 個（`faceplate.test.ts`）
+- [ ] Meraki MS210-24 與 ProCurve 2824 畫一個 AC 輸入與一個備援電源插座；Opengear OM2248 的正面 USB 與 USB A 到 H 各自對到正面與背面的孔（`faceplate.test.ts`、`locate.test.ts`）
+- [ ] Arista 7160-48YC6 與 Nokia 7220 IXR-D3L 的兩個電源在背面左右兩端；Dell N3248TE 的管理埠與主控台埠在正面、兩個堆疊埠在背面；Juniper SRX300 是桌上型、用 DC 插孔；FortiAnalyzer 3100G 有 16 個硬碟（`faceplate.test.ts`）
+- [ ] 桌上型設備（TP-Link TL-SG108、Zyxel ATP200、Palo Alto PA-415）的外殼顏色與實機相近，背面的連接埠與電源位置正確
+- [ ] 升級後 Citrix SDX-14000 是 2U、Inelt SPI-UPS-33-010 是 0U、MikroTik RB1200 是 1U、Infoblox TE-1410 的主控台是 DB9（`test_device_library.py`）
+- [ ] 直立排插（Raritan PX3-5516、APC AP8858）的設備圖畫出每個插座、分得出 C13 與 C19，在型號視窗裡看得清楚、不超出視窗（`library-kinds.spec.ts`）
+- [ ] 圖上標了名稱的插座依名稱對應；Siemens SCALANCE XB216 的兩路電源都在同一個端子台（`locate.test.ts`）
+- [ ] 導軌式設備（Moxa EDS-G308、PLANET IGS-5225）、刀鋒伺服器（Dell PowerEdge M640）與主機板（Supermicro X12SCA-5F）都有設備圖
+- [ ] 沒有手繪圖的光纖箱畫出規格上的插槽數（`faceplate.test.ts`）
+- [ ] 前蓋板：FlashArray//X70 R5 沒有設定時機櫃圖畫出蓋板，R760 沒有設定時不畫、裝置編輯改成「有裝」後畫出來；沒有蓋板的型號看不到「前蓋板」欄位（`test_rack_ears.py`、`faceplate.test.ts`）
+- [ ] 前蓋板：工具列「打開蓋板」後全部看得到硬碟，重新整理後記得選擇；滑到單一台設備上可以只切換那一台；背面圖不受影響
+- [ ] 蓋板與硬碟配置：型號頁點 Dell R740 的圖放大，「正面（蓋板）」六角孔後面的硬碟和下面的正面一樣；上方把硬碟配置改成 16 顆 2.5 吋，正面與蓋板一起變成直立的 2.5 吋槽（`faceplate.test.ts`、`library-thumbs.spec.ts`）
+- [ ] 規劃用電：型號頁「規劃用電」欄有數字；編輯型號時欄位下方寫明是原廠標示或推估；改成自己的數字後，型號庫更新不會蓋掉（`test_device_library.py`）
+- [ ] 規劃用電套用到裝置：原廠數字帶進裝置的規劃用電，推估值不帶；裝置已經有規劃用電時不更動
+- [ ] 擴充槽：每一槽都能從圖上點到；圖上沒標位置的列在圖下方一排，點了一樣開啟選卡
+- [ ] 遠端管理位址填 `javascript:alert(1)`，訊息說明可以填什麼（三種語言）
+- [ ] 升級後 `devices.front_bezel` 是空值，機櫃圖照型號預設顯示（遷移 0275）
+- [ ] 同一家廠牌在型號庫只有一種寫法（GL.iNet、ASRock Rack、DrayTek）；升級前已匯入的型號庫也會合併（`test_device_library.py`）
+- [ ] 系列畫法：同系列不同埠數的型號（Catalyst 2960X 24 與 48 埠）外觀相同、埠數各自正確；版型沒寫到的埠仍然畫得出來（`faceplate.test.ts`）
+- [ ] 規格沒寫電源的機架式設備背面有一個電源插座，配線架沒有（`faceplate.test.ts`）
+- [ ] 瀏覽型號庫視窗的廠牌區只有底色，沒有單邊的框線
+- [ ] Synology RS822RP+、Huawei S5735 背面有兩個電源；Supermicro 847BE1C4 正面 24 槽、背面 12 槽（`locate.test.ts`）
+- [ ] 升級後 LANCOM LN-1700、Extreme AP4020 的高度是 0U，設備圖是無線基地台外形（`test_device_library.py`）
+- [ ] 型號庫更正：RX1217 是 2U、RS822+ 是四個 1000base-t；上游檔案的雜湊不同時不套用更正（`test_device_library.py`）
+- [ ] 型號庫更正：Catalyst 3850-24S 是 24 個 SFP 孔、右邊有一個模組槽；Yamaha SWX2110-16G 是 16 埠
+- [ ] 插座外形照規格：APC AP4423 八個 C13 加一個 C19、AP4450A 十個美規、歐規排插是圓形；接線位置（`locate`）仍對得到每一個插座
+- [ ] 多節點機種（Dell C6400）背面四個節點、正面 24 槽；FX2 的刀鋒仍在正面；QXS-424 正面 24 槽、背面兩個控制器
+- [ ] `locateDrives`：Dell R540 的 1 號在 0 號下面、Synology RS2421+ 的 2 號在 1 號右邊、Supermicro 的 1 號在 0 號上面；R740xd 背面接著編 24 到 27（`locate.test.ts`）
+- [ ] 磁帶櫃（StoreEver MSL2024）正面沒有硬碟槽、背面有兩台磁帶機；ML350 Gen10 背面八個直立擴充槽；Extreme VSP-7254XSQ、A10 Thunder 4440 的孔在正面
+- [ ] 工業電腦機箱：型號庫搜尋 RACK-305G 選得到，正面有三個 5.25 吋與一個 3.5 吋外接槽，背面 15 個直立擴充槽；ACP-4360 剛好六個抽取槽；IPC847E 背面看得到網路孔
+- [ ] 2U 以上的設備圖整張看得到，下半部沒有被底色蓋住
+- [ ] 改過 `models.txt` 或型號庫之後，`locate.test.ts` 仍通過：畫過的型號，每個實體埠、電源與插座都對得到孔（給實體連線圖接線用）
+- [ ] 改過外形判斷（`device_shape.py`）或轉換規則：`FORMAT_VERSION` 加一並重做隨附檔；升級後既有站台的型號自動補上外形與插槽，改過規格的型號不變
+- [ ] 改過「看名稱就能確定」的外形規則（`_FIRST`）：不必重做隨附檔，升級後既有站台自動更正（ensure_bundled 認得規則指紋）；IndigoVision BX400 是圓頂攝影機、IE300-12GP 是導軌式、BX924 S4 是刀鋒模組
+- [ ] 自己補的型號（`device_models_extra.txt`）：每一段有規格來源；每週更新與離線匯入後仍在；社群資料日後有同一個型號時改用社群的；型號頁寫出補充了幾個
+- [ ] 攝影機、基地台、桌上型、NAS、直立式 PDU、導軌式與大機箱各抽一個型號，擬真與線稿都看得出是什麼
+- [ ] 裝置編輯的「自動偵測」：LibreNMS、OCS 或 SNMP 有回報硬體的裝置能選到正確型號；虛擬機說明沒有對應的型號；沒有整合資料也沒填廠牌型號時說明要怎麼做
+- [ ] 裝置群組的成員都是整櫃深且有設備圖時，切到背面也有群組括線與標籤，台數與正面相同；設備圖選「不顯示」時背面沒有這些裝置，也不畫括線
+- [ ] 機櫃圖按「隱藏名稱」後，只有設備圖上的名稱標籤消失；重新整理後記得選擇；機房整排機櫃的工具列也有同一顆按鈕
+- [ ] 機櫃顏色：標準與工業機櫃選灰、白、黑後，畫面（亮色、暗色）、匯出 SVG / PNG / draw.io、對外嵌入圖都變；沒選過的機櫃與以前一樣；層架沒有灰色可選
+- [ ] 瀏覽型號庫：廠牌欄與型號清單分得清楚；展開後「正面」「背面」在圖的左邊對齊
+- [ ] 搜尋 PowerStore、Everpure、QSAN、ThinkSystem DE 都找得到；同系列不同高度的機箱（2U12、2U24、4U60）圖不同
+- [ ] 只看過一面的型號：另一面有剩下的連接埠與電源，正面畫齊的不會在背面再畫一次（SonicWall TZ470 的孔全在背面）；MikroTik CCR1016-12S-1S+ 兩個電源都對得到孔（`locate.test.ts`）
+- [ ] 大型機箱：Catalyst 9410R、6509-E 與 Nexus 9508 的線卡槽、風扇盤、電源在實機的位置；放進 42U 機櫃不變形
+- [ ] Arista DCS-7060DX5-32-F 背面的風扇框是紅色、-R 是藍色；Extreme 4220 背面整面是紫色（`faceplate.test.ts`）
+- [ ] 型號庫更新只向 GitHub 要型號資料夾的清單；清單被截斷時改成逐一廠牌問，沒變的廠牌不問，問不完的下次再問、資料不變（`test_device_library.py`）
+- [ ] 型號庫更正：Catalyst 4503 是 7U
+- [ ] 型號庫自動審核（`test_device_library_review.py`）：高度變成 0U、連接埠整組不見、重量差很多倍的更新不收，原本的資料不變；1U 改 2U、多幾個埠照收；會蓋掉我們更正的不收
+- [ ] 第二個更新來源（`test_device_library_own.py`）：GitHub 上的 jt-ipam 補充清單較新時，新型號不必升級就會出現；較舊、內容不完整、下載失敗時保留現有的；一個來源失敗，另一個照常更新
+- [ ] 改過 `device_models_extra.txt` 後執行 `python -m app.cli.device_library stamp`，沒有重蓋版本行時測試要失敗
+- [ ] 更新關閉時執行 `python -m app.cli.device_library update` 顯示 disabled，不出錯
+- [ ] 型號頁列出兩個來源的連結與資料日期，並顯示「所有擬真圖與線稿均為 jt-ipam 專案自有繪製。」（`e2e/library-thumbs.spec.ts`）
+- [ ] 型號頁與型號庫點設備圖會放大，看得到正面與背面；自己上傳照片的型號放大後是照片；手機寬度不超出畫面（`e2e/library-thumbs.spec.ts`）
+- [ ] 有連到型號的裝置（交換器、防火牆、伺服器、UPS）頁面都顯示正面與背面設備圖；沒有擴充槽的只有圖；設備圖設為關閉時不顯示（`e2e/device-drive-layout.spec.ts`）
+- [ ] 硬碟配置：Dell R750 在裝置頁選 12 × 3.5 吋，圖立刻換、重新整理後仍在、機櫃圖同樣換；編輯視窗選單內容一致；換成別的型號會回到預設；非管理員只能看（`test_rack_ears.py`、`layouts.test.ts`、`e2e/device-drive-layout.spec.ts`）
+- [ ] 遠端管理位址：填 IP、主機名稱、含埠的網址、IPv6 都能存並在裝置頁開新分頁；`javascript:`、`ftp://`、含帳號密碼的網址被擋；清空後連結消失（`test_device_mgmt_link.py`、`e2e/device-mgmt-link.spec.ts`）
+- [ ] 遠端管理自動帶出：名稱為 `裝置名稱-idrac`、`idrac-服務編號`、`ILO序號`，或 MAC 與 iLO 埠相同的 IP 會列出；別台的、看不到的網段不列；與自己填的相同時不重複（`test_device_mgmt_link.py`）
+- [ ] 遠端管理位址可匯入匯出，AI 工具 get_device 有回，IP 變更評估列出填了舊位址的裝置（`test_device_mgmt_link.py`、`test_device_import.py`）
+- [ ] 整排機櫃（合併單卡）與儀表板：名稱置中在機櫃本體上方，有群組標籤、背面標籤、縮放與名稱很長時都一樣（`e2e/rack-room-align.spec.ts`）
+- [ ] 裝置頁右上的機櫃縮圖：寬 80 公分、42U、層架都完整顯示，沒有捲軸（`e2e/device-drive-layout.spec.ts`）
+- [ ] 瀏覽型號庫左邊輸入廠牌、點選後把文字清掉，清單回到全部廠牌（`e2e/library-thumbs.spec.ts`）
+- [ ] 高的設備（VigorAP 903、桌上型 NAS、Vigor2926ac）放大後正面與背面左右並排、大小比例相同；機架式上下排；手機寬度自動換行（`e2e/library-thumbs.spec.ts`）
+- [ ] 規格有電源的型號，電源欄不是「-」；抽看 CASwell CAR-6011 與 Dell MD3200，套用後裝置有電源埠（`test_device_library.py`）
+- [ ] 型號頁點裝置數，進到只有這個型號的裝置清單，數量相同，上方標籤寫型號名稱；關掉標籤回到全部；只看得到有權限的裝置（`test_device_lifecycle.py`、`e2e/library-thumbs.spec.ts`）
+- [ ] 瀏覽型號庫切換清單與縮圖：勾選的型號不會消失、分頁與篩選照常、重新開啟後記得上次的選擇（`e2e/library-thumbs.spec.ts`）
+- [ ] 指定位置的設備圖：座標數字不會被當成片段代號，規格列了插槽或風扇的型號也照寫的畫（`faceplate.test.ts`）
+- [ ] 沒通過的每週不重抓、檔案搬家不會被刪掉；上游改好或審核規則改過，會重新檢查；上游一次刪掉一大批時先保留
+- [ ] 「型號」頁上方有沒通過的數量，按下去列出型號、類型與原因（中、英、日）；沒有時不顯示
+- [ ] 隨附的型號庫全部通過單筆檢查；改過門檻後，用正式的 GitHub 更新跑一次，看擋下的是否都該擋
+- [ ] 型號庫更正：ASA 5585-X 是 2U、IE-4010 是 1U；Meraki MS130-12X 有 12 個 RJ-45；HPE 1920S-48G 是 48 個 RJ-45 加 4 個 SFP；Juniper QFX3500 上行是 40G；HPE 外接 LTO 磁帶機不能放進機櫃的 U 位
+- [ ] 48 埠交換器（Extreme 5320-48P-8XE、Meraki MS390-48P、UniFi Switch 48 Gen1）的插孔大小與其他機種相同，沒有縮成一條線
+- [ ] 矮的桌上型設備（Ubiquiti ER-X、Netgear GS108、MikroTik hEX S）的 RJ-45 接近方形、沒有壓扁，在型號庫與機櫃圖上都一樣
+- [ ] 光纖面板：ghipsystems GS5108-1471-E 有八個藍色耦合器、上方是彩色波長標籤，NETWORK 在左、EXTENSION 在右；ADVA F7/48CSM 有 2 x 24 個藍色耦合器
+- [ ] 型號庫更正：Check Point QLS250 與 Certa C400R 是 2U；APC BN450M 是桌上型、六個插座；Aten PE6108、PE8108 的電源入口是 C20；Buffalo TS5420 的 LAN 3 是 10GbE
+- [ ] 設備圖的宣告（自行繪製、非原廠圖片）出現在型號庫視窗、型號編輯視窗與版本資訊頁，也寫在 README、安裝文件與網站
+- [ ] 電源可抽換的型號：新增裝置選 Dell PowerEdge R740，顯示 2 個電源與「電源埠」數量；預設建立 PSU-1、PSU-2，改成 1 只建立第一個，改成 0 不建立；再套一次不會變四個（`test_device_models.py`、`e2e/power-slots.spec.ts`）
+- [ ] 規格有列電源的型號（R640）照規格建立，沒有「電源埠」數量欄；非管理員看不到這個欄位
+- [ ] 編輯 R740 型號：電源欄空著，下面說明會依 2 個電源插槽建立；型號清單的電源數是 2，型號庫依電源排序時順序與數字一致
+- [ ] 升級（0276）後型號頁顯示擴充卡與電源模組的數量（兩千多種），不需要網路；手動清空 `module_library` 再跑 `device_library update --bundled` 會補回來
+- [ ] 改過規格的型號升級後，連接埠與電源不變，只補上插槽；舊畫面只送連接埠的 PATCH 不會清掉插槽（`test_device_library.py`、`test_device_models.py`）
+- [ ] 線上更新：卡片也只下載有變動的；上游卡片清單拿不到或不完整時，型號照常更新、現有卡片不刪（`test_device_library.py`）
+- [ ] 離線：舊版匯出的檔案（格式 2）匯得進來，插槽有代號與種類，現有卡片型號留著；新版匯出再匯入後卡片數量相同
+- [ ] 升級前後設備圖不變：插槽只有名稱與有完整資料時畫出來一樣（`locate.test.ts`）
+- [ ] 上傳的照片優先於設備圖，刪掉照片後恢復設備圖；選用型號時沒有向 GitHub 下載任何圖片
+- [ ] 找空位：跨到裝置或預留的 U 位不算空；電力不完整顯示「無法確定」；有裝置沒填 U 位時有提示
+- [ ] 預留：機櫃圖有斜線與名稱；拖別的裝置進去、編輯裝置填那個 U 位都被擋，訊息寫出是哪筆預留
+- [ ] 預留到期後自動不佔位；從預留放入裝置後預留消失、裝置在那個位置
+- [ ] 只有唯讀權限的帳號：看得到自己看得到的機櫃的預留，沒有預留、放入、刪除按鈕，直接打 API 也被拒絕
+- [ ] 系統匯出再匯入：站台型號、預留與裝置的連結都在；上傳的照片檔不在匯出檔裡，匯入後顯示設備圖，不報錯
+- [ ] 擴充卡：R740 裝置頁顯示「擴充槽 (0 / 9)」；在 PCIe3 選 2 x SFP+，套用前列出 PCIe3-1、PCIe3-2，取消後什麼都沒有寫入；第二孔改對應現有的埠後只新增一個，現有埠的名稱與 id 不變（`test_device_cards.py`、`e2e/device-cards.spec.ts`）
+- [ ] 卡的埠接線後換槽：id 與線不變，預設名稱跟著改（PCIe3-1 變 PCIe1-1），改過名或整合匯入的不改；新名稱已有人用時保留原名並提示
+- [ ] 更換卡片：同一孔的線留著；接頭種類不同時提示；新卡孔數較少時，多出來的埠照拆卡規則處理
+- [ ] 拆下卡片：接著線的埠與線預設留下；勾「連線一起刪除」才刪，對端埠不刪；整合匯入與使用者自己建的埠只解除關係
+- [ ] 全高的卡裝不進半高的槽、OCP 卡裝不進 PCIe 槽、已有卡的槽不能再裝；兩人同時裝同一槽只有一個成功；錯誤訊息是中文並寫出槽名
+- [ ] 非管理員看得到有讀取權裝置的插槽，但沒有任何安裝、拆下的按鈕，直接呼叫 API 回 403；沒有讀取權的裝置回 403 或 404
+- [ ] LibreNMS 對帳、清除虛擬介面、移除整合、Hyper-V 同步、佈線推斷之後，卡上的埠都還在；卡建立的埠不會被 LibreNMS 認領（`test_device_cards.py`）
+- [ ] 設備圖：R640、R740、R750、DL380 Gen10、C9300 裝卡前後，孔都在插槽裡、不重疊；擬真與線稿、機櫃圖都有畫；滑過插孔顯示埠名（`cards.test.ts`）
+- [ ] 換型號或刪掉插槽後，還有卡的舊插槽列在表格最後並標「型號沒有這個槽」，可以換槽或拆下
+- [ ] 型號編輯視窗的「擴充槽」：只改這一欄不會動到連接埠；名稱沒變的槽，裝在裡面的卡還在
+- [ ] 系統匯出再匯入（取代與合併）後，卡、插槽與連接埠的關係不變；稽核紀錄寫出插槽、卡名、增刪的埠與線
+- [ ] 設備圖上的空槽可以直接點來安裝（管理員）；R750 有 BOSS 插槽，裝得上 BOSS 卡；表格可以依插槽、卡片、連接埠數排序
+- [ ] 對端是看不到的裝置時，只看得到有接線，看不到對端的裝置與埠名稱（`test_device_cards.py`）
+- [ ] 手機：擴充槽表格與安裝視窗可以操作，頁面不會左右捲動，設備圖在自己的框裡捲動；深色主題文字清楚
+
+## 7p. 轉送節點（0271）：**動到節點程式、安裝腳本、RDP/VNC/Sunshine 的票證與連線頁、CSP 或 nginx 設定時**
+
+自動測試：`tests/test_relay_nodes.py`、`test_relay_node_program.py`、`test_relay_sunshine.py`、`test_relay_package.py`、`test_relay_gateway_launcher.py`、`test_spa_serving.py`；
+瀏覽器：`e2e/relay-node.spec.ts`（要一台乾淨的 systemd 容器當節點，並且用出貨的 `deploy/nginx/jt-ipam.conf` 提供頁面）。
+
+- [ ] **沒有節點時跟以前一樣**：RDP、VNC、Sunshine 的票證回應沒有 `relay`（或是 null），連線走 jt-ipam；升級之後不必做任何設定
+- [ ] **全新安裝節點**：在 Debian 與 RHEL 系各一台乾淨主機貼上畫面的指令，服務啟動、每 2 秒回報；在 jt-ipam 主機上執行會拒絕；登記碼用過一次或過期就不能再用，同一台重跑會換金鑰
+- [ ] **自動更新**：重新簽章後執行 `systemctl start jt-ipam-relay-update.service`，節點換成新版；有人連線時等他結束；簽章不對、序號比較舊的清單不會安裝
+- [ ] **亂填的票證不會送到 jt-ipam**：沒有登入的人對節點大量送假的第一則訊息、空的片段或很大的訊息時，進行中的連線不受影響
+- [ ] 節點主機一開始不能上網：先裝好節點本體並提示缺哪個元件；網路恢復後一小時內自動補裝；最小安裝的 Rocky 9 不會每 5 分鐘重新安裝一次
+- [ ] guacd 的 `.deps` 清單被改過時拒絕安裝，節點與 jt-ipam 主機都一樣
+- [ ] 設定檔寫入再讀回來一字不差（指紋結尾的 `=` 曾經被吃掉，節點就永遠更新不了）
+- [ ] **檢查清單**：憑證過期、名稱不符、自簽、元件沒起來都會列出原因，沒有全部通過時不能啟用；改了網址要重新測試
+- [ ] **從瀏覽器測試**：頁面載入不了、CSP 擋下、連不到節點、節點拒絕，四種原因的說明不同，而且看得出要處理哪裡
+- [ ] RDP 與 VNC 經由節點有畫面、能操作，工具列寫「經由轉送節點」；自己輸入的密碼不會出現在送到 jt-ipam 的內容裡
+- [ ] **Sunshine 經由節點**：有畫面、聲音與操作，「慢在哪一段」照常顯示；離開、結束並關閉程式、閒置、換裝置接手、管理員中斷的說明與直連時相同；PC 上的程式照設定的時間結束
+- [ ] 停用帳號、登出、收回權限、管理員按「中斷」：幾秒內節點上的連線結束並說明原因
+- [ ] 停掉節點的服務：進行中的連線結束，清單顯示異常，新連線改由其他節點或 jt-ipam 處理（設成拒絕時說明原因），90 秒後發出離線通知；jt-ipam 停 15 秒以上，節點也會結束所有連線
+- [ ] 兩個節點時會分配到負擔較輕的；指定子網路的節點優先於負責全部的
+- [ ] 換憑證：在憑證派送裡換上新的，節點 5 分鐘內使用新憑證，進行中的連線不中斷
+- [ ] **nginx**：升級後 `/rdp/<id>` 這類頁面的 CSP 有列出啟用中的節點、每個安全標頭只出現一次，其他頁面的 CSP 不變；設定裡已經有這個區塊時不會重複加；`nginx -t` 通過
+- [ ] **IP 變更評估**：節點網址直接寫 IP 時，評估那個 IP 會列出「轉送節點」並連到管理頁
+- [ ] 移除（`setup.sh uninstall`）之後服務、使用者、檔案都不在
+
+## 7q. 資產生命週期（0273）：**動到裝置欄位、裝置清單、裝置匯入或到期通知時**
+
+自動測試：`tests/test_device_lifecycle.py`、`test_device_import.py`、`src/utils/__tests__/deviceLifecycle.test.ts`；瀏覽器 `e2e/device-lifecycle.spec.ts`。
+
+- [ ] 升級後既有裝置都是「使用中」，其他欄位空白；整合同步之後不變
+- [ ] 編輯裝置：狀態、資產編號與三個日期存得起來、清得掉；手機寬度日期欄各佔一列
+- [ ] 清單篩選「90 天內到期」「已過期」「沒有填日期」：不含已除役，日期欄自動出現在名稱旁；匯出的內容與篩選相同
+- [ ] 名稱旁標出庫存、規劃中與已除役；剩幾天、已過期幾天與今天的日期相符
+- [ ] 批次設定：只改勾選的欄位，勾選但留空的日期會清除；沒有寫入權的裝置列出來，其他照改
+- [ ] 匯出改完匯回：狀態認得三種語言，日期認得 2027-03-31、2027/3/31 與 Excel 日期儲存格；31/03/2027 會說看不懂，不會猜
+- [ ] 通知：同一批設備只有一則，90、30、7 天前與當天各一次；點通知開啟篩選好的清單；在通知設定關掉就不發；改了日期會重新提醒
+
 ## 8. 近期功能點檢
+
+- [ ] **Sunshine 配對資料加密保管**（`tests/test_sunshine_gateway.py`、`tests/test_relay_gateway_launcher.py`；遷移 0270）：從 1.0.32 升級後不重新配對就能連線，`/var/lib/jt-ipam-sunshine-gateway/server/data.json` 已經不在；連線中 `/run/jt-ipam-sunshine-gateway/pc` 只有那一台的資料，結束 90 秒後清空；系統匯出到另一台主機後不必重新配對；重新配對與解除配對照常
+
+- [ ] **Sunshine 慢在哪一段**（`src/sunweb/__tests__/trace.test.ts`、`tests/test_sunshine_trace.py`、`e2e/sunshine-player.spec.ts`）：接真的 PC，點 fps 數字打開；PC 吃滿 CPU 時寫「慢在：PC」，靜止的桌面不可以說慢；面板關著時不影響順暢；手機寬度看得完整；
+  瀏覽器與伺服器在同一台機器、把那台機器弄忙（軟體解碼、負載 20）：只能寫「慢在：這台電腦的瀏覽器」或解碼、顯示，**不可以寫網路**，即使來回時間也變長；反過來限制網路速度而電腦不忙時要寫網路，中間偶爾忙一下也不改口、不來回跳；自動降低畫質時寫「已自動降低畫質」，不指名線路
+
+- [ ] **Sunshine 全站每秒畫面數上限**（`tests/test_sunshine_service.py`、`e2e/sunshine-admin.spec.ts`）：全站設 30、PC 設 120 時，連線畫面的選單最高 30，直接用 API 要求 120 也只給 30；PC 的設定視窗會提醒全站上限；沒設過時是 30
+
+- [ ] **DNS 逐台、逐網域授權與全域資料**（`tests/test_rbac_dns_objects.py`、`e2e/dns-permissions.spec.ts`；遷移 0267）：
+  - 只授權一個網域的帳號：DNS 記錄、型別筆數、來源下拉、搜尋、IP 調查、MCP 的四個 DNS 工具都只有那個網域；Cloudflare 的 Tunnel 看不到
+  - 只授權一台 DNS 伺服器（含 Cloudflare 帳號）：看得到它全部網域與 Tunnel，內部主機沒有權限時寫「沒有權限檢視」
+  - 只有「全部子網路」的新帳號：NAT、防火牆、DNS、VPN 都是 403，選單也沒有；給「全域資料」後才有
+  - 升級：升級前看得到全域資料的帳號與群組，升級後看得到的一樣；全部 IP 的授權不補。匯入 0267 以前的匯出檔也要補，但不替這台原有的帳號加權限
+  - 編輯或管理層級不能給這三種類型；刪除 DNS 伺服器或網域消失時，指向它的授權一起刪除
+  - 超過 500 個子網路或裝置時，權限指派仍選得到後面的
+
+- [ ] **防火牆逐台、虛擬化平台逐個叢集授權**（`tests/test_rbac_firewall_virt_objects.py`、`e2e/firewall-virt-permissions.spec.ts`；遷移 0268）：
+  - 只授權一台防火牆：那一台的規則與物件、從它同步來的 NAT 與 VPN；別台用編號直接開是 403，別台的 NAT 是 404；VLAN、VRF、線路、虛擬化仍是 403
+  - 只授權一個叢集：那個叢集的 VM、網卡與 PVE 防火牆（狀態、規則、群組、IPSet、數量都只算它的）
+  - 授權「全部防火牆」：每一台都有，手動建立的 NAT 與 VPN 沒有
+  - 沒有權限的 IP 記錄與裝置：位址文字照樣顯示，沒有連結；VPN 詳細頁不顯示聯絡人與電路
+  - 選單只出現看得到的整合頁；搜尋、AI 對話與 MCP 的防火牆與 VM 工具一樣過濾，跨全部防火牆的 `check_ip_exposure` 仍要全域資料
+  - 刪除整合或叢集時，指向它的授權一起刪除；只有「全域資料」的非管理員打得開虛擬化頁
+
+- [ ] **Kubernetes 整合**（`tests/test_k8s.py`、`tests/test_k8s_real.py`、`e2e/k8s.spec.ts`）：照「7f-3. Kubernetes 整合」逐項跑，k3s 與 kind 兩個測試靶都要過
+
+- [ ] **憑證更換成功一批一則**（`tests/test_cert_deploy_digest.py`）：代理回報換好、推送成功都不立刻通知，先記在 cert_deploy_notices；同一張憑證同一版安靜 10 分鐘（或最早一筆等滿 1 小時）由排程送一則，列出全部目標；同一目標回報兩次只算一次；推送失敗仍立刻通知
+
+- [ ] **SBOM**（`tests/test_sbom.py`、`scripts/tests/test_jt_ipam_cli.sh`、`e2e/sbom-download.spec.ts`）：「管理 > 版本資訊」下載與 `jt-ipam.sh sbom` 都是 CycloneDX 1.5、通過官方 schema 嚴格驗證；Python 版本是實際安裝的、不含 jt-ipam 自己；前端只有打包進畫面的套件（沒有 vitest、playwright）；非管理員 403；推送版本 tag 後確認 GitHub Release 上有 `jt-ipam-版本.sbom.cdx.json` 與 `.sha256`
+
+- [ ] **Checkmk 整合**（`tests/test_checkmk.py`、`tests/test_checkmk_real.py`、`e2e/checkmk.spec.ts`）：照「7f-2. Checkmk 整合」逐項跑，2.4 與 2.5 兩個測試靶都要過
+- [ ] **上線長條圖延續 Wazuh／Zabbix／Checkmk**（`tests/test_ip_uptime.py`）：只有這些來源證明上線的日子，之後沒有觀測的日子要往後延續
+
+- [ ] **角色授權管機房、機櫃、裝置**（`tests/test_role_based_writes.py`、`e2e/role-based-writes.spec.ts`）：非管理員帳號掛「系統管理員」角色能新增機櫃與裝置；「網路操作員」能新增裝置、不能新增機櫃；「唯讀檢視者」的「新增機櫃」反灰並說明缺什麼權限
+- [ ] **LDAP 管理員群組**（`tests/test_ldap_admin_groups.py`、`tests/test_ldap_real_directory.py` 對 Samba AD）：設定值可填 DN 或群組名稱；經由巢狀群組間接所屬也判定為管理員；「測試帳密」顯示比對結果與目錄回傳的群組
+
+- [ ] **IP 位址頁的未納管提示**（`e2e/unmanaged-hint.spec.ts`、`tests/test_unmanaged_summary.py`）：掃描代理有看到未登錄位址時顯示數量、子網路與開關位置；一般帳號看不到代理設定；關掉後不再出現
+
+- [ ] **表格隔行底色**（`e2e/striped-rows.spec.ts`、`src/stores/__tests__/stripedRows.test.ts`）：佈景選單打開後偶數列有底色、右側操作欄同色；重新整理還在；關掉恢復；深色主題也看一次
+
+- [ ] **email 空白的帳號能登入、預設 admin email 存得進去**（`tests/test_user_email_optional.py`）：建一個沒有 email 的帳號登入 → /me 200；編輯 admin（email 是 admin@localhost）只改密碼 → 存得進去
+
+- [ ] **編輯 NAT 規則儲存**（#59，`tests/test_nat_update_type.py`、`e2e/nat-edit-save.spec.ts`）：打開編輯什麼都不改按儲存成功；改類型再儲存，類型跟著變；不合法的類型、把名稱 / 類型 / 協定改成空值回 422
+- [ ] **NAT 的 IP / 裝置選單超過一頁**（#58，`e2e/nat-ip-picker.spec.ts`、`tests/test_nat_list_names.py`）：IP 超過 500 個時打字搜尋選得到不在第一頁的；編輯時已選的顯示位址；表格顯示位址與裝置名稱不是 ID
+
+- [ ] **Windows 派送代理在中文版 Windows**（`tests/test_powershell_agents.py`）：.ps1 只用 ASCII；在繁中 Windows（PowerShell 5.1）實際跑一次：自動釘選、跟上簽過章的換證、拒絕冒牌
+
+- [ ] **IP 拓樸圖縮圖總覽**（`e2e/topology-minimap.spec.ts`）：四種模式都有縮圖；隱藏的節點不畫；點縮圖畫面移過去；關係圖的縮圖照常
+
+- [ ] **AI 查裝置群組**（`tests/test_mcp_device_groups.py`）：問「有哪些裝置群組」模型帶 `group="*"`、問某群組成員帶群組名稱；工具清單不超過上限
+
+- [ ] **憑證推送進度與連不到的原因**（`tests/test_cert_push_progress.py`、`e2e/cert-push.spec.ts`）：推送中背景作業面板顯示已完成步驟與「目前：…」；確認位址的 DNS 沒設時，步驟寫出 DNS 解析失敗、推之前那步是 ⚠
+
+- [ ] **AI 對話不丟問題**（`tests/test_ai_question_kept.py`）：系統提示詞帶這次的問題；工具結果放不下時縮短最大的、回答註明截短；num_ctx 16384 的實機問「某 IP 誰在用」答的是那個 IP
+
+- [ ] **iPad 版面**（`e2e/viewport-height.spec.ts`、`e2e/ipad-labels.spec.ts`）：版面填滿視窗、視窗變高跟著填滿；子網路詳細在 1000px 寬改兩欄、標題不折字；各來源最後出現的來源名稱不溢出
+
+- [ ] **代理自動驗證 jt-ipam**（`tests/test_agent_trust_bundle.py`、`test_cert_agent_auto_pin.py`、`test_python_agent_auto_pin.py`、`test_powershell_agents.py`）：未驗證的代理更新後自己改成驗證（先 CA、再釘選，連得上才換、不帶金鑰）；系統設定關掉就不換；負載平衡器擋住時不換；jt-ipam 換憑證時只跟身分金鑰簽過的；稽核有 `agent_tls_verified`
+- [ ] **Windows 派送代理能執行**（`tests/test_powershell_agents.py`）：每支 .ps1 用 pwsh 解析通過；Windows 真機跑一次排程工作，日誌沒有 ParserError
+
+- [ ] **拓樸圖：網卡綁定的雙接主機**（`tests/test_topology_fdb.py`、`e2e/topology-dual-homed.spec.ts`）：同一個 MAC 在兩台交換器各自獨占一個埠 → 兩條線、進雙接群組、連接埠註明「網卡綁定」；另一邊的埠還有別的 MAC 時不算
+
+- [ ] **推送目標表格工具列與「未驗證」入口**（`e2e/cert-push.spec.ts`、`e2e/cert-agent-trust.spec.ts`）：推送到設備有篩選、欄位、匯出；代理清單的「未驗證 / 未驗證（舊版）」標籤可以點，打開該代理的安裝指令
+
+- [ ] **推送步驟的警示與 OPNsense 軟性確認**（`tests/test_cert_push_review_fixes.py`、`e2e/cert-push.spec.ts`）：沒有確認位址的推送，明細的「連過去確認」顯示 ⚠ 與原因（不打勾）；OPNsense 勾重啟網頁管理介面、沒填確認位址：API 網址是新憑證＝已確認，是舊憑證＝警示且不換回；表單說明文字緊貼欄位（`tests/test_form_hint_spacing.py`）
+
+- [ ] **嵌入模型接另一台**（`tests/test_llm_role_servers.py`、`e2e/llm-role-server.spec.ts`）：「嵌入模型位址」在嵌入模型選單上面；填了另一台的位址，選單改列那一台的模型（`GET /system/llm/models?role=embedding`），清空就回到對話那台
+
+- [ ] **判讀／巡檢先選供應商再填位址**（`tests/test_llm_role_servers.py`、`e2e/llm-role-server.spec.ts`）：打開「這個用途使用不同的 LLM Server」、先選 OpenAI 相容端點，存完不跳回 Ollama、重新整理還在；還沒填位址前照樣用對話那台；關掉開關清掉供應商與金鑰
+
+- [ ] **自訂欄位的值**（`tests/test_custom_field_values.py`、`e2e/custom-field-inputs.spec.ts`）：定義的欄位依型別出現在子網路、IP（新增與編輯）、裝置的表單並標示必填；值會存、再編輯時帶回；必填缺值、未定義的鍵、不在選項裡都回 400；更新是整份取代；日期型欄位用全站的日期選擇器（清除 / 現在 / 確定有圖示，`tests/test_date_picker_icons.py`），選的日期會存進去
+- [ ] **修改聯絡人指派**（`e2e/contact-assignment-edit.spec.ts`、`e2e/circuit-detail.spec.ts`）：已指派的聯絡人可以從那一列改角色與優先序；新增視窗可以設優先序；清單依優先序排
+- [ ] **進階模組的欄位**（`tests/test_group_parent_cycle.py`、`e2e/advanced-form-fields.spec.ts`）：供應商的 ASN / 入口網址 / NOC 會存、表格顯示；聯絡人的職稱 / 地址 / 租戶會存；群組的上層選單排除自己與子群組；形成循環回 422 `parent_cycle`
+- [ ] **新增纜線**（`e2e/cable-create-fields.spec.ts`）：新增視窗跟編輯同樣欄位（類型、標籤、顏色、長度、狀態、說明）且都會存；兩端裝置選單可搜尋到第一頁之後的裝置
+- [ ] **清得掉的欄位與補上的欄位**（`src/__tests__/clearableDescription.test.ts`、`e2e/form-field-gaps.spec.ts`）：清空裝置製造商存成 null；編輯表單沒有 `x: form.value.x || undefined`；機櫃預設呈現面設成背面，示意圖打開就是背面；連接埠排序會存
+- [ ] **新增 IP 會存表單上的設定**（`tests/test_ip_create_keeps_form_fields.py`、`e2e/ip-create-keeps-fields.spec.ts`）：新增視窗選的開關（SSH、略過 PTR…）、略過的掃描項目、主控台出口都會存；略過 ICMP 同時設成不 ping；同時選跳板與中繼代理回 422
+- [ ] **進階的對話框標題**（`src/__tests__/advancedCreateTitles.test.ts`）：進階頁每一種資源在三語都有 `advanced.create_<kind>`（鍵是執行時組出來的，i18n 檢查看不到）
+- [ ] **無線連線與 SSID**（`tests/test_wireless_ui_api.py`、`e2e/wireless-links.spec.ts`）：「無線連線」頁籤可以新增、編輯（兩端裝置帶回名稱）、刪除，裝置選單可搜尋，距離以公尺顯示；兩端不可以是同一台（422）；SSID 表單可填認證方式、VLAN、租戶，表格會顯示
+- [ ] **站對站 VPN 通道新增 / 編輯 / 刪除**（`tests/test_vpn_tunnel_crud.py`、`e2e/vpn-tunnel-crud.spec.ts`）：VPN 頁與「進階 > 電路 > 站對站 VPN」都有新增按鈕，編輯時兩端裝置帶回名稱、清空 B 端會真的清掉、狀態改「離線」表格跟著變；刪除寫稽核；防火牆同步來的通道編輯、刪除反灰（API 回 409 `vpn_tunnel_synced`）；類型填錯 422、名稱重複 409；VPN 頁、電力頁都只有一顆「重新整理」
+- [ ] **面板配對、埠與插座占用、資料檢查**（`tests/test_port_peer_and_occupancy.py`、`tests/test_physical_check.py`、`e2e/port-pair-occupancy.spec.ts`）：F1 從 R1 改配 R2 後 R1 不再指向 F1；改配已被 F3 用掉的 R3 會跳確認，確定後 F3 清空；配對到別台裝置的埠 422；已接線的埠再接一條 409 且不留下半條線，規劃中的線不占用、改成已接線時重新檢查；同一個插座第二顆電源 409；同時兩筆只成功一筆；佈線頁「資料檢查」列出舊式插座直連等既有問題，且呼叫前後資料不變
+- [ ] **機房詳情與有效位置**（`tests/test_location_summary.py`、`e2e/location-detail.spec.ts`）：機房清單點名稱、點地圖標記進詳情，「編輯」回清單並直接開編輯視窗；機櫃在東京、裝置地點記大阪的那台算在東京一次，兩邊都列位置衝突；未入櫃的裝置算進自己的地點；機櫃沒有地點的不算進任何機房；清單的裝置數與詳情一致；關聯 IP 以紀錄 id 計（不同子網路的同一位址算兩筆）；機房電力含未入櫃的裝置，迴路顯示本機房分配與全迴路；佈線分房內、跨機房、對端未明，規劃中的線不算；只有地點授權的帳號看不到別的機房，電力與佈線要全域讀取
+- [ ] **平面配置的版本檢查**（`tests/test_floorplan_revision.py`、`e2e/floorplan-revision.spec.ts`）：開著平面圖、別人先存了 → 這邊存檔跳出「平面配置剛被別人改過」，別人的座標沒被蓋掉、這邊的也沒寫進去；不帶版本的舊用戶端照常存；換底圖會改變版本；調整了沒存就切到別頁會先問，選「留在這頁」不離開；已有底圖且擺了機櫃時換圖會問保留或清除位置，選清除後機櫃全回托盤
+- [ ] **端到端追線與纜線篩選**（`tests/test_port_trace.py`、`e2e/cable-trace.spec.ts`）：交換器 → A01-01 → 面板 F1 ↔ R1 → A01-02 → 主機，雙向都是 2 條纜線、1 組面板內部對應，不經 F2/R2，段落標籤對準；從 B 端追第一段仍是選的那條；拿掉 F1↔R1 配對停在 F1 並說明；第二段改規劃中走不到主機；同一埠兩條已接線停下並列出候選；環路、64 段上限、外部端點、bridge（不算纜線）；看不到的對端不回名稱；指定不在這個埠上的線回 422；清單每端有埠、機櫃、有效位置；網址帶 `?q=`、`?nolabel=1&rack=` 打開就套用；connected 顯示「已接線」；AI 工具 cable_trace 用同一套追線（第一段固定是那條線），並回各端的停止原因
+- [ ] **IP 詳情的實體線路**（`tests/test_ip_trace_candidates.py`、`e2e/ip-trace.spec.ts`）：IP 的 MAC 跟裝置網卡相同 → 列出那張網卡（MAC 相同的網卡）；FDB 交換器埠對得到 jt-ipam 的裝置與埠 → 列出（交換器學到的埠）；只掛在裝置上 → 從裝置的埠挑一個，追線走到交換器；沒有關聯 → 「尚未對應裝置或連接埠」；看不到的裝置不列
+- [ ] **配線面板埠位圖**（`tests/test_port_trace.py`、`e2e/cable-trace.spec.ts`）：連接埠清單每個埠顯示線標（同一埠同時有規劃中與已接線的線時顯示已接線那條）；有正面 / 背面埠的裝置才出現「清單 / 面板埠位」切換；點 F1 標出 R1、顯示兩邊線標與「已登錄」；沒配對顯示「未登錄」、只有單邊指向顯示不一致；「追蹤完整路徑」從正面那條線的遠端穿過面板到背面那條線的遠端；沒有正背面埠的裝置不出現切換
+- [ ] **迴路失效模擬**（`tests/test_power_failure_preview.py`、`e2e/power-failure.spec.ts`）：單電源接失效迴路 → 失去供電；兩顆接同一路 → 失去供電（不算備援）；雙路且確認單顆撐得住 → 可轉移，整機負載移到另一路；接手迴路超過規劃容量 → 剩餘容量不足；沒確認、負載未知、三顆以上、自訂模式、另一顆沒接線、只有舊插座直連 → 無法判斷；失效那顆分攤 0% → 照常運作；存活迴路失效前 / 後與使用率，有無法判斷的裝置時標「至少」、不給「低於警戒」；沒設規劃容量顯示未設定；一次選兩路都失效 → 雙路也斷、沒有存活迴路；不存在的迴路 404、沒選迴路 422；不會改任何資料
+- [ ] **AI 對話的機房摘要與失效模擬**（`tests/test_ai_power_location_tools.py`）：機櫃在東京、裝置寫大阪 → AI 機房清單算東京；問某機房 → 摘要的未入櫃、位置衝突與機房詳情一致；問某迴路失效 → 結果與畫面「失效模擬」相同，迴路可用 id、名稱或「配電盤 / 名稱」；同名多條 → 回報不明確並列出全名，不任選；找不到 → 說找不到；看不到的機房不給摘要；工具清單仍在 5 萬字內
+- [ ] **發佈前檢查**（`tests/test_publish_preflight.py`、`scripts/publish/`）：沒列在 `PUBLISH.txt` 的檔案不發佈（`docs/SPEC*`、新的根目錄檔案）；沒有私有封鎖清單就拒絕；封鎖清單的名稱、網域（含子網域）、位址前綴、MAC 前綴都擋，公開的例外不擋；金鑰要有內容才算；信箱只允許範例與公開的；session 連結與會自動關 issue 的字擋下；截圖有中繼資料就擋；看不了內容的二進位檔擋下；`sync.sh` 只複製 git 追蹤且在允許清單上的檔案、不改寫內容；pre-push 檢查每個要推的 commit 與 tag 的身分、訊息與變更檔案
+- [ ] **機房與電力表格的排序與匯出**（`tests/test_location_summary.py`、`tests/test_table_sorting.py`、`e2e/location-detail.spec.ts`）：機房詳情各頁籤、機櫃電力卡、失效模擬的表格點標題能排序、有匯出；機房裝置清單依名稱 / 機櫃 / 狀態 / IP 排序跨頁正確（未入櫃、沒有 IP 排最後），匯出含全部頁；機房佈線兩端顯示「裝置@埠」、@ 是綠色、裝置名稱可點；追線、IP 詳情實體線路卡片、資料檢查的埠也是「裝置@埠」；「進階」選單裡電路、ASN、佈線、電力相鄰（佈線、電力在「進階」底下），相鄰的圖示都不同；新增有表格的畫面沒有排序時守門測試會擋
+- [ ] **所有表格點標題排序**（`tests/test_table_sorting.py`、`tests/test_change_impact_api.py`、`tests/test_change_impact_services_api.py`）：API 金鑰、權限指派、IP 變更評估、服務清單、各整合管理頁、網路工具、維護排程、移轉、系統匯出 / 匯入、登入工作階段等表格點標題能排序，排的是畫面上看到的內容；IP 變更評估清單（標題、情境、狀態、時段、建立時間）與服務清單（名稱、嚴重度依等級、狀態、群組數、更新時間）在後端排序、換頁順序正確，不指定時維持原本預設；輸入欄位（例如分攤比例）不排序
+- [ ] **通知事件名稱與跨來源下載檔名**（`tests/test_notify_event_labels.py`、`tests/test_cors_custom_headers.py`、`e2e/notify-matrix-health.spec.ts`、`e2e/sbom-download.spec.ts`）：通知設定每個事件（含 Kubernetes 位址衝突）三種語言都有名稱；網頁與 API 不同源時，SBOM 與憑證下載的檔名帶版本 / 憑證名稱，不是預設值
+- [ ] **測試靶與安裝關卡收掉時不留 volume**（`scripts/*-test-target/`、`scripts/test-fresh-install.sh`、`scripts/test-upgrade.sh`）：跑完收掉後 `docker volume ls -qf dangling=true` 沒有新增的匿名 volume（k3s 一次留 0.6～1.2G，2026-11-24 開發機硬碟滿時清出約 5.9G）
+- [ ] **偵測強度：對端點防護友善**（`tests/test_scan_intensity.py`、0249）：子網路預設「一般」；改成「對端點防護友善」後代理的 poll 回應帶 `intensity: gentle`，一般強度不帶；代理在友善模式下 nmap 沒有 `-O` / `--osscan-guess`、用 `-T2`、只掃判斷設備類型的十幾個埠、腳本沒有 smb-os-discovery，沒資料時的備援也不會加回 `-O`；一般強度跟以前一模一樣；同一台主機同時被兩個子網路排進佇列時，任一個是友善就用友善；子網路表單只在勾了作業系統或連接埠時顯示這個選項並說明差異；實機：對開著 SEP 的 Windows 用友善模式掃一輪，不跳通知、不封鎖
+- [ ] **SMTP 憑證驗證與自簽憑證的轉信主機**（`tests/test_smtp_tls_verify.py`、`e2e/smtp-tls-verify.spec.ts`）：STARTTLS 與 SMTPS 交給 smtplib 的 context 會驗證憑證與主機名稱（資料庫設定與 `SMTP_*` 環境變數兩條路都是）；對真的 TLS SMTP 伺服器（自簽憑證）：預設拒絕並回代碼 `smtp_cert_verify_failed`，貼上那張憑證當 CA 後寄得出去，貼了但主機名稱不符仍然拒絕（代碼 `smtp_cert_name_mismatch`，列出憑證上的名稱），關閉驗證也寄得出去；貼的不是 PEM 回 `smtp_ca_invalid`（訊息裡沒有 cryptography 網址），有效的顯示「目前信任：CN=…」，清空回到系統信任清單；舊站台沒存過設定時是驗證；畫面上只有 STARTTLS / SMTPS 才出現開關、驗證開著才出現 CA 欄位，關閉驗證時用橘色顯示風險；實機：用自簽憑證的真轉信主機寄測試信，先被拒，貼上憑證後收到
+- [ ] **LibreNMS 未監控的位址與陣列參數**（`tests/test_librenms_coverage_gap.py`、`src/api/__tests__/client.test.ts`、`e2e/librenms-coverage-gap.spec.ts`）：有主機名稱的 IP 會列入，除非它是 LibreNMS 裝置的主要 IP、LibreNMS 的 hostname 就是這個 IP，或它的裝置已對應到這台 LibreNMS 的裝置；沒有主機名稱的不列；別台 LibreNMS 的裝置不算；限定子網路只看那些網段，空範圍回空；不存在的整合回 404；網頁送出的是 `subnet_ids=a&subnet_ids=b`（沒有 `[]`），所以 Zabbix、Checkmk 的清單也照限定範圍；實機：在正式站台開 LibreNMS 整合的未監控清單，抽兩個 IP 確認 LibreNMS 裡真的沒有
+- [ ] **佈線自動推斷**（`tests/test_cable_inference.py`、`tests/test_cable_inference_api.py`、`e2e/cable-inference.spec.ts`、遷移 0250）：交換器埠只看到一個屬於單一裝置的 MAC 時接到那台裝置的網卡，第二輪只更新確認時間；橋接共用網卡 MAC 時接實體埠；bond 成員共用 MAC、一個埠兩台裝置、同一個 MAC 在同一台交換器兩個埠、超過 24 小時的 FDB 都不接；只有 IP 記錄的裝置會建一個 `auto:cabling` 網卡埠；任一端有人工線時不改它、列成 `conflict_manual` 建議，人工線跟證據相同時什麼都不做；設備換埠時自動線跟著改；沒有證據的自動線 14 天內保留、之後連同自動網卡埠一起撤掉；刪掉的自動線記成已忽略，復原前不再建回；SNMP 鄰居的 LLDP（用系統名稱比對）與 LibreNMS 的 CDP 連線照埠接線，同一個埠鄰居優先於 FDB；只看到主機和它 VM 的埠接到主機；交換器之間的 FDB 配對只列成 `fdb_uplink` 建議；設定預設開啟，關閉時同步步驟跳過；API 列出 `source` / `evidence` / `verified_at` 並可依來源篩選，PATCH 讓自動線變人工，接受建議建立人工線、埠被占用時 409，`replace=true` 先移除占用的線（記一筆刪除稽核）再接，忽略與復原正常，非管理員 403，自動異動有稽核（沒有操作者）；追線的每一段帶 `source` 與依據；畫面上有「來源」欄與依據提示框、來源篩選寫進網址、側欄的開關、立即執行、建議與已忽略頁籤；實機：在正式站台跑一次，抽查每條新的自動線確實是設備實際接的交換器埠
+- [ ] **憑證推送到 NetScaler ADC / WAF**（`tests/test_cert_push_netscaler.py`、`tests/test_cert_push_netscaler_real.py`、`e2e/cert-push-netscaler.spec.ts`、`scripts/netscaler-test-target`）：替換 certkey 的內容、綁定不動；檔案已存在（1642）、同一張 CA 已用別的名稱存在（273「Contents, <名稱>」）、已連結（273）都不算失敗，重推會成功；每次更新後重新連結中繼；有 HA 對端時更新前先 `hafiles sync ssl`；推之前沒有未儲存的變更才存檔（否則警示），`save_config` 關掉就不存；certkey 不存在就建立、換回時刪掉；設備回錯誤停在那一步、不存檔；確認位址是綁定的虛擬伺服器 IP:埠，有填確認位址就用它；設備憑證清單只列有私鑰的 certkey，帶綁定與日期；NITRO 帳號密碼標頭；實機：`bash scripts/netscaler-test-target/run.sh` 印出的 pytest 那行在 CPX 13.1、14.1 都通過（推送、出示的指紋相符、重推、換回原本的、不相干的鏈被拒並換回），e2e 從畫面推送得到「已推送並確認」
+- [ ] **單位的物件層級授權與自訂欄位欄**（`tests/test_customer_object_grant_access.py`、`e2e/customer-object-grant.spec.ts`、`src/composables/__tests__/useCustomFieldColumns.test.ts`、`e2e/custom-field-columns.spec.ts`）：有單位授權時 `/auth/me` 的 `visible_types` 有 customer、沒有授權是空的；被授權的人只列出那個單位、讀得到也改得了、讀不到別的；被授權的人選單有「單位」、頁面進得去、「新增」反灰，沒授權的人看不到選單、網址進去會被送回；子網路、IP、裝置清單與子網路頁的 IP 表的「欄位」選單列出自訂欄位，預設不顯示、勾了顯示值、跟著拖拉排序與還原預設，除了後端排序的 IP 清單都能排序；實機：用客戶只有單位授權的帳號登入確認
+- [ ] **SNMP 可達 ARP 的標籤**（`src/utils/__tests__/snmp.test.ts`）：IP 頁「各來源最後出現」與系統設定「上線判定來源」裡，`arp:snmp_live` 顯示「ARP 表（SNMP，可達）」，日文「到達可能」，英文維持 reachable
+- [ ] **DrayTek Vigor 與 VigorACS 整合**（Beta，依文件實作；`tests/test_draytek_cli.py`、`tests/test_draytek.py`、`tests/test_draytek_acs.py`、migration 0254）：見第 7b3 節；不需實機的項目通過，需要實機的項目等有 Vigor / ACS 再做
+- [ ] **FortiGate SD-WAN**（Beta，依文件實作；`tests/test_fortigate_sdwan.py`、migration 0255）：見第 7b3g 節；不需實機的項目通過，需要實機的項目等有開 SD-WAN 的 FortiGate 再做
+- [ ] **VyOS 與 OpenWrt 整合**（`tests/test_vyos.py`、`tests/test_openwrt.py`、`tests/test_vyos_real.py`、`tests/test_openwrt_real.py`、`e2e/vyos-openwrt.spec.ts`、`scripts/router-test-targets`）：VyOS 的 show 表格依破折號切欄、空欄不吃到下一欄；1.3 與 1.4 起的防火牆樹、DHCP 選項都讀得到；路徑底下沒設定（400「Configuration under specified path is empty」）不算錯誤；金鑰錯講 `vyos_bad_key`；只呼叫 /retrieve、/show、/info；OpenWrt 的 ubus 只呼叫讀取方法、file exec 只跑 `ip -4 neigh show`、BusyBox 與 ip-full 的鄰居格式都吃；DHCP 範圍依介面網段換算並截在網段內；唯讀帳號 ACL 少一項只有那一段失敗並講 Access denied；兩家：規則（VyOS 規則集＋編號、OpenWrt 依順序）、群組／ipset、目的地 NAT 連到 IP 記錄、DHCP 範圍與固定配置與租約（過期的不算）、ARP 只有 REACHABLE 算上線、VyOS 的 IPsec 對端與狀態；刪除整合收回 NAT、VPN、DHCP；IP 頁防火牆反查找得到群組與 ipset 裡的位址；OpenWrt 匿名區段換位置不算規則異動；實機：`bash scripts/router-test-targets/run.sh up` 後跑印出的 pytest 與 e2e（測試結果每一項都可讀取、同步沒有「部分區段失敗」）
+- [ ] **Sophos Firewall 整合**（`tests/test_sophos.py`、`tests/sophos_mock.py`、`e2e/sophos.spec.ts`）：新增時沒填密碼擋下、回應不含密碼、改名不帶密碼＝密碼不變；密碼帶 `<`、`&` 在請求裡有跳脫；「測試」先登入再逐項回報（規則、NAT、IP Host、IP Host Group、FQDN Host、ARP、IPsec），532 講「API 沒開」、534 講「位址不在允許清單」、帳密錯講登入失敗、回 HTML 講不是 Sophos API；同步：規則依比對順序、停用的標停用、主機物件三種都在、NAT 只收有轉換目的地的並把物件名稱換成位址連到 IP 記錄（SNAT 不收）、ARP 只有 REACHABLE 記 `arp:sophos`（STALE 只補 MAC、PERMANENT 不碰）、IPsec 只收站對站；某一項讀不到只記那一段錯誤、其他照常；主機物件讀不到時 NAT 這一輪不動；防火牆上刪掉的規則與 NAT 下一輪消失；刪除整合收回 NAT 與 VPN；非管理員不能管理、萬用讀取看得到規則；IP 頁防火牆反查列出 Sophos 規則與主機物件、點下去到 Sophos 頁對應頁籤只顯示那一筆；規則異動偵測與 IP 變更評估涵蓋 Sophos；實機：`E2E_SOPHOS_URL` 指到 Home Edition 測試機跑 e2e，並用「測試」確認 ARP 與 IPsec 的實際標籤
+- [ ] **IP 頁與裝置頁的憑證派送**（`tests/test_cert_delivery_on_host.py`、`tests/test_change_impact_more_refs.py`、`e2e/cert-delivery-on-host.spec.ts`）：代理最後從這個 IP 回報 → IP 頁「憑證派送」列出它（對應方式「來源位址」）、版本、伺服器驗證、最後更新、每張部署的憑證是否最新與剩幾天；代理對應到裝置 → 裝置頁卡片與這台裝置的每個 IP 都列（「對應裝置」），裝置沒有 IP 記錄也列；代理對應到別台裝置、只是經 NAT 從這個位址回報 → 這個位址不列；推送目標的 API 位址或確認位址是這個 IP 或主機名稱（大小寫、結尾的點、埠都不影響）→ 列出、附上次推送與是否最新；什麼都沒比對到 → 沒有這一區；只被授權子網路的帳號看不到代理也看不到推送目標，萬用讀取看得到代理、看不到推送目標；「各來源最後出現」有「憑證派送代理」一列、判定「不計入」、時間點下去到裝置頁的卡片；代理名稱連到「憑證」頁的派送代理頁籤（`?tab=agents`），推送目標連到推送頁籤；IP 變更評估列出從這個位址回報的代理（參考、僅管理員）；實機：打開裝了派送代理的主機的 IP 頁與裝置頁確認
+- [ ] **交換器連接埠的 VLAN 設定**（`tests/test_agent_snmp.py` 的 vlans 測試、`tests/test_snmp_collector.py` 的埠 VLAN、`tests/test_device_ports_reconcile.py` 的 ifVlan、`tests/test_mikrotik_phase2.py` 的 bridge VLAN、`tests/test_port_vlans.py`）：實機確認 Q-BRIDGE 交換器的 access / trunk、PVID 與 tagged 清單；傳統 Cisco IOS（vmVlan 與 vlanTrunkPortTable）；開了 bridge VLAN filtering 的 MikroTik；裝置連接埠表的 VLAN 欄與 VLAN 頁的「設定的埠」；IP 詳細頁在埠的 VLAN 跟子網路不一致時提醒；跨 VLAN 改址時 IP 變更評估列出交換器埠
+- [ ] **主機預設語系無效也能安裝**（`scripts/tests/test_redis_locale.sh`；`PRE_INSTALL='echo LANG=zh_TW.UTF-8 > /etc/default/locale && echo LANG=zh_TW.UTF-8 > /etc/locale.conf && systemctl daemon-reexec' scripts/test-fresh-install.sh ubuntu:26.04`）：Redis 有 `jt-ipam-locale.conf` drop-in（LC_ALL=C），安裝全部通過（修正前 Redis 8 `Failed to configure LOCALE`）；升級會補上 drop-in、只在新放且 Redis 沒在跑時重啟；Redis 起不來時安裝印出佔用埠的程式、Redis 日誌與前景啟動結果
+- [ ] **nginx 的 HTTP/2 寫法跟著 nginx 版本**（`scripts/tests/test_nginx_http2.sh`）：nginx 1.25.1 以上，安裝後與升級後 `nginx -t` 不再警告 `listen ... http2`，站台設定有一行 `http2 on;`，`curl --http2` 回報 HTTP/2；Debian 12 與 Ubuntu 24.04 維持舊寫法且 nginx 正常啟動；再升級一次不會再改。
+- [ ] **沒有 IPv6 的主機也能安裝**（`scripts/tests/test_no_ipv6.sh`；`PRE_INSTALL='sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 net.ipv6.conf.lo.disable_ipv6=1' scripts/test-fresh-install.sh ubuntu:26.04`）：Redis 的 bind 是 `127.0.0.1 -::1`，關掉 IPv6 安裝照樣全部通過（修正前 redis-server.service failed）；Redis 起不來時印出它的日誌；實機：開機參數 `ipv6.disable=1` 的主機，nginx 站台沒有 `listen [::]`、nginx 正常啟動
+- [ ] **安裝時 PostgreSQL 沒有叢集也能完成**（`scripts/tests/test_pg_ready.sh`；`PRE_INSTALL='apt-get install -y -qq postgresql-18 && pg_dropcluster --stop 18 main' scripts/test-fresh-install.sh ubuntu:26.04`）：套件在、叢集不在時安裝會建立叢集並全部通過（修正前就是 `.s.PGSQL.5432` No such file or directory）；叢集停著會被啟動；被分到 5433 時停下來並指出佔著 5432 的叢集；一般的全新安裝照常通過
+- [ ] **可用性長條在各種縮放下不合併**（`e2e/uptime-cells-pixels.spec.ts`、`src/utils/__tests__/pixelCells.test.ts`）：1920 寬在 50%～175% 縮放、1366 / 1600 寬，每排畫出來正好 90 格、相鄰兩格之間至少 1 個實體像素；實機：Chrome 與 Edge 用 Ctrl + / Ctrl - 切換縮放，儀表板「可用性追蹤」與 IP 詳細頁的長條都不黏在一起，滑鼠移到格子上仍顯示日期與狀態
+- [ ] **2026-12-02 的 Python 套件下限**（authlib、dnspython、pyasn1、joserfc、opentelemetry-api，開發用 filelock、msgpack）：`pip-audit` 沒有發現；OIDC 登入、BIND 區域傳送 / nsupdate、LDAP 登入、MCP 伺服器的測試照常通過（`tests/test_oidc*`、`tests/test_dns*`、`tests/test_ldap*`、`tests/test_mcp*`）
+- [ ] **OIDC 換權杖的請求**（`tests/test_oidc_id_token_verify.py`）：每個欄位都有編碼，Client Secret 含 `&`、`=`、`+`、`%` 時原樣送到；用真的 IdP（例如 Keycloak）登入一次成功
+- [ ] **升級會更新 Python 相依套件**（`tests/test_upgrade_deps_eager.py`、`scripts/test-upgrade.sh`）：升級安裝後端相依時用 `--upgrade --upgrade-strategy eager`；實機：正式站台升級後 `pip list` 的版本與全新安裝相同，對已安裝環境跑 `pip-audit` 沒有發現
+- [ ] **Docker 映像以非特權帳號執行且建置得起來**（`tests/test_docker_nonroot.py`）：後端階段在 ENTRYPOINT 前以 `USER jtipam` 結尾、之後沒有 RUN，`/var/lib/jt-ipam` 擁有者是 jtipam；前端階段用 `pnpm install --frozen-lockfile`；實機：`docker build --target backend` 成功，容器內 `id` 是 uid 10001、資料庫升級跑完、uvicorn 有在聽、`/var/lib/jt-ipam/uploads` 可寫而 `/app` 不可寫、跑一次 `jt-ipam-sync.py` 結束碼 0
+- [ ] **SMTP「不強制加密」**（`tests/test_smtp_tls_verify.py`、`e2e/smtp-tls-verify.spec.ts`）：選「不強制加密」時，伺服器有 STARTTLS 就用會驗證的 context 升級（關閉驗證時用不驗證的），對真的 STARTTLS 伺服器寄出的信是加密送達；伺服器沒有 STARTTLS 時不登入照樣寄出，有填帳號密碼則拒絕並回 `smtp_plaintext_auth_refused`（不登入、不寄信）；SSL/TLS 有填帳號照常登入；畫面在這個模式顯示「不強制加密」說明、驗證開關與 CA 欄位
+- [ ] **對外 HTTPS 信任系統憑證庫**（`tests/test_safe_http_system_trust.py`）：憑證由內部 CA 簽發的 HTTPS 伺服器，在該 CA 裝進系統憑證庫前會被拒絕，裝了之後就接受（含 LLM 模型清單）；內建清單裡的公開 CA 照樣信任；context 依 HTTP/2 設定分開快取、5 分鐘內重建；`verify=False` 仍不驗證；實機：在 jt-ipam 主機把內部 CA 裝進系統憑證庫（`update-ca-certificates` / `update-ca-trust`），不重啟，LLM 設定就能列出用該 CA 憑證的 nginx 後 LiteLLM 的模型
+- [ ] **以 id 為鍵的表格欄位依顯示內容排序**（`src/composables/__tests__/useTableSort.spec.ts`、`e2e/nat-sort.spec.ts`，GitHub issue #64）：NAT 頁點「目的 IP」，種子的六條規則依數值排序（198.51.100.3、.8、.44、.120、.201、.222），再點一次反過來；「來源 IP」依 IP 或別名、「裝置」依裝置名稱；空值排最後；新增有 render 的 `*_id` 欄位卻沒有 `sortValue` / `sorter` 時守門測試會失敗；抽查：進階設定（租戶群組、電路業者）、實體設施（機櫃、配線面板）、虛擬化（叢集）都依顯示的名稱排序
+- [ ] **原碼掃描範圍一致**（`backend/tests/test_scan_exclusions.py`）：`sonar-project.properties`、`.semgrepignore`、`.snyk` 與三份 SECURITY.md 列的排除完全相同，Sonar 把測試碼標為 tests，每個排除的路徑都存在，產品路徑（backend/app、backend/alembic、`__tests__` 與 `vendor` 以外的 frontend/src、agent、deploy、安裝 / 升級腳本、`.github/workflows`）都沒被排除，Bandit 只排除 `tests`，`.gitattributes` 標出第三方 / 文件 / 產生的檔；變異驗證：任何一個檔刪掉一行，測試就會變紅
+- [ ] **取得 SSH 主機金鑰會用相容演算法**（`tests/test_ssh_legacy_algs.py`）：對只有 DSA 主機金鑰、group1 / group14-sha1 金鑰交換與 CBC 加密的 SSH 伺服器（同 DrayTek DrayOS），「取得主機金鑰」拿得到 `ssh-dss` 金鑰，釘選後登入並執行指令成功；`LEGACY_SSH_ALGS` 含 `ssh-dss`；SSH 主控台比對主機金鑰也把金鑰交換演算法用參數傳；實機：最新韌體、LAN 開 SSH（22 埠）的 DrayTek Vigor 取得主機金鑰並採集成功
+- [ ] **SSH 設備慢或連不到時顯示真正原因**（`frontend/src/api/__tests__/client.spec.ts`、`tests/test_draytek.py`）：DrayTek「取得主機金鑰」給路由器 30 秒、畫面等 60 秒；對只接受連線不回應的連接埠，約 30 秒後顯示「30 秒內沒有完成金鑰交換」，對路由不到的位址顯示網路錯誤原文；瀏覽器等不下去時說「逾時」，沒有說明的伺服器錯誤帶出 HTTP 狀態碼
+- [ ] **DrayTek 用精簡的 SSH 演算法清單**（`tests/test_ssh_legacy_algs.py`）：在「用戶端第一個封包超過 2 KB 就不轉送」的代理後面（同 DraySSH_2.0），預設清單逾時，`COMPACT_SSH_ALGS` 取得 `ssh-dss` 主機金鑰並登入成功；精簡清單涵蓋 DraySSH 提供的演算法且小於 600 bytes；實機：Vigor（DraySSH_2.0）幾秒內取得主機金鑰並採集成功
+- [ ] **DrayTek 實機版型與原始輸出**（`tests/test_draytek_cli.py`、`tests/test_draytek.py`、樣本 `real_2952_*` / `real_2962_*`）：兩種逐行的 `port status` 都能解析（2-SFP / 2-RJ45 / WAN1 埠名、「1 Gbps」/「1000 Mbps」、「----」當空值），大寫表頭的 `show lan` 連同發放範圍都解析得到，VLAN、DHCP 照常；「格式未知」的資料集留下最多 8,000 字原始輸出，解析成功後清掉；DrayTek 頁點那個標籤會顯示原始輸出並可複製；實機：Vigor 2952 / 2962 同步後連接埠與 LAN 網段都進來
+- [ ] **拓樸版面儲存**（`tests/test_topology_layouts.py`、`src/utils/__tests__/topologyLayout.test.ts` 的 placeSaved、`e2e/topology-layouts.spec.ts`、migration 0258 升 / 降 / 升）：個人版面別人看不到、存取回 404；全站版面只有管理員能建立、修改、刪除，全站預設只有管理員能設、而且要是全站版面；自己的預設優先於全站預設，清掉後回到全站預設；刪版面時它的預設一起清掉；不同檢視方式各自一份清單；不合格輸入（檢視方式、空白或過長名稱、座標格式錯或太多）回 422，超過每種檢視上限回 `topology_layout_limit`；沒有任何可見範圍的帳號 403；建立、修改、設預設、刪除都有稽核；瀏覽器：設為我的預設的版面重新整理後自動套用，「儲存目前版面」送出的座標就是套用的那組；換到另一種檢視是自動排版；新節點排在連到的節點旁邊，別張圖的節點忽略
+- [ ] **DrayTek 路由器的裝置**（`tests/test_draytek.py` 的路由器裝置測試）：沒有裝置的路由器會自動建一台（路由器、DrayTek、型號取自 sys version），連到管理位址的 IP 記錄，VPN 通道的本端也是它；再同步不會重複建；既有同名裝置沿用、使用者填的欄位不改、只補空的；管理位址的 IP 記錄已連到裝置時用那台；實機：客戶分店與總部的通道同步後會配對
+- [ ] **同一對路由器之間有好幾條 VPN**（`tests/test_topology.py` 的合併測試、`e2e/topology-vpn-multi.spec.ts`）：拓樸上仍是一條線；只要有一條在線狀態就是「使用中」（全部離線才是離線）；線上和面板標題顯示類型加「×2」（條數取兩端設定筆數較多的一端）；缺的端點位址由另一端的設定補上；面板列出每一筆設定的遠端名稱與狀態，點下去開到該 VPN。
+- [ ] **LibreNMS FDB 的 `vlan` 欄位**（GitHub issue #65、`tests/test_librenms_fdb_vlan_field.py`）：26.11 以後的 `vlan` 就是 VLAN 號（同一個 MAC＋埠兩個 VLAN 仍是兩筆、不再經 row id 換算），舊的 `vlan_id` 照舊經 VLAN 表換算，0、超出範圍、null 是空值，同一組 MAC＋埠帶著 VLAN 回來時刪掉空 VLAN 的記錄；實機：LibreNMS 26.11 以後的站台同步後 FDB 重新有 VLAN 號
+- [ ] **VPN 用網段配對**（`tests/test_vpn_subnet_pairing.py`、migration 0259 升 / 降 / 升）：讀不到對方位址的撥入通道，跟網段剛好相反的那條配成一對（「subnet_match」），另一邊維持「ipsec_endpoint」；只對上一半、有兩個候選、0.0.0.0/0、同一台裝置都不配；主機位址寫法與順序會正規化；網段改了就取消配對；DrayTek 同步會存網段；VPN 詳細頁顯示兩端網段與文字的配對方式
+- [ ] **DrayTek SSH 金鑰交換改順序重試**（`tests/test_draytek.py` 的 kex 測試）：不是 group 1 優先就卡住的路由器，會用 group 1 優先再試一次並記住（下次直接用）；帳密錯誤不重試；「取得主機金鑰」同樣重試，每次 30 秒，畫面等 75 秒
+- [ ] **DrayTek 亂掉的對端位址**（`tests/test_draytek.py::test_garbled_peer_address_is_not_stored`）：撥入設定裡的 `198.51.100.2200000000000000000` 與亂掉的撥出伺服器都不存；合法的 IP 與主機名稱照存
+- [ ] **同一條站對站 VPN 的兩台 Vigor 會配對**（`tests/test_draytek.py::test_two_vigors_of_one_site_to_site_tunnel_are_paired`、`test_pairing_finds_the_peer_on_any_of_its_wan_addresses`）：A 撥入、指定遠端閘道是 B 的 WAN，B 撥出到 A 的 WAN，兩條通道都連到對方的裝置（ipsec_endpoint）；走 B 的 WAN2 也配得起來；實機：客戶那一對 2962（to-branch / to-hq）在拓樸圖上是兩台路由器之間的一條通道
+- [ ] **DrayTek LAN-to-LAN 設定檔改從 `vpn list` 讀**（`tests/test_draytek_cli.py` 的 vpn_list / 撥入、`tests/test_draytek.py::test_vpn_profiles_from_the_summary_with_dial_in_and_live_status`、樣本 `real_29x2_vpn_list*.txt`）：兩種總表版型都解析得到（4.4.x 有即時狀態、3.9.x 沒有），列數少於「Max.」算不完整；只讀用到的設定檔，150 號也讀到，撥入設定檔讀 `in` 不讀 `out`；撥入類型取自允許類型（只有一種才對應，多種維持「其他」），對端取「Allow Dial-in from」；4.4.x 上啟用但沒連上的是「離線」；撥入設定的使用者名稱、密碼、PSK 不會進資料庫或資料集狀態；總表認不得時退回讀 1～32；指令允許到 `vpn list 200 in`，201 與 `all` 不允許
+- [ ] **VPN 遠端站點名稱**（`tests/test_topology.py::test_vpn_site_label_prefers_the_remote_name`、migration 0257 升 / 降 / 升）：站點名稱依序用遠端名稱、對端位址、整個通道名稱；DrayTek 同步把 LAN-to-LAN 設定檔名稱存成遠端名稱，站對站 VPN 清單（名稱下方）與詳細頁都顯示（`tests/test_vpn_tunnel_crud.py::test_list_and_detail_carry_the_remote_name`）；實機：客戶拓樸上 2952、2962 的撥入站點顯示設定檔名稱，不再出現「同名」標記
+- [ ] **DrayTek Port Redirection 改取 `srv nat portmap table`**（`tests/test_draytek_cli.py`、`tests/test_draytek.py`、樣本 `real_29x2_srv_nat_*`）：含空白、數字、IP 的服務名稱都解析得到，「Disabled」的規則保留埠號、協定不明，空的設定格略過；同步用表上的埠號與協定（R01 tcp 25、R09 tcp 8080、R10 udp 3478），WAN 位址與啟用取 showall，說明是 `smtp 142 10.0.0.17 (DrayTek R01)`；表讀不到時 R 規則不帶埠號、NAT 資料集是「部分完成」並附原始輸出；實機：客戶 2952 / 2962 的 NAT 頁與對外開放服務顯示 25 / 587 / 80 / 443 與服務名稱
+- [ ] **DrayTek 一組 Open Ports 有好幾個埠**（`tests/test_draytek.py::test_open_ports_group_with_several_ports_syncs`）：`O01 UDP 53`、`O01 TCP 25`、`O01 TCP 110` 存成 `O01`、`O01#2`、`O01#3`，各自的協定與埠號正確；組裡少了一個埠，下次同步那一列就刪掉；埠號 0 的空設定格略過；實機：客戶第三台 Vigor 同步不再出現 `nat_origin_external_unique`
+- [ ] **NAT 來源到處都有名稱**（`tests/test_nat_sources.py`）：會寫 NAT 規則的整合都登記在 `nat_sources.SOURCES`；兩台 DrayTek 時，對外開放服務的防火牆欄顯示各規則所屬的路由器名稱（「2952 hq」/「2962 hq」），NAT 頁來源欄照樣是「DrayTek: <名稱>」
+- [ ] **本站 SSL 憑證更換：套用程式**（`tests/test_tls_apply_helper.py`）：確認保留後新檔留著（私鑰維持 root:jtipam 640）、暫存私鑰刪掉、留一份備份；每一條換回的路都會放回舊檔並重啟：重啟失敗、服務送出的不是新指紋（換回後也驗不到舊指紋時結果是 `rollback_failed`，不可以當成功）、時限內沒確認、管理員按「立即換回」、等確認時重開機（開機後過了時限就換回）、套用到一半當掉；別次 id 的確認不算；nginx 模式、私鑰不成對、同一張憑證、檔案過大、request 或私鑰是符號連結都拒絕且不動任何東西；換回成功時刪掉那次自己的備份，「還原上一張」挑最近一份跟目前不同的備份（實機抓到：換回後還原會拿到同一張而被拒絕）；備份只留 5 份並寫進 `backups.json`；狀態目錄其他人讀不到；套用程式只 import 標準函式庫
+- [ ] **本站 SSL 憑證更換：後端與 API**（`tests/test_server_cert.py`）：葉憑證放第一張、送出的鏈不含根；缺中繼是警告（或從系統信任庫補上）；主機名稱不符、自簽、快到期是警告；過期、未生效、RSA 小於 2048、Ed25519、私鑰不成對擋下；加密私鑰要密碼、存放時已解密；暫存檔 0700 / 0600；還有一筆在跑時再套用回 `tls_apply_busy`；只有等待確認中的那個 id 能確認；API 限管理員、不回傳私鑰、nginx 模式拒絕上傳（409）、支援 PEM、PFX 與憑證管理裡的憑證，上傳、套用、確認與套用程式的結果都留稽核（結果只記一次）
+- [ ] **本站 SSL 憑證更換：實機安裝**（`INSTALL_ARGS='--tls-mode direct' scripts/test-fresh-install.sh debian:12` 第 7 項）：`jt-ipam-tls-apply.path` 有在跑、套用程式是 root 擁有 755；暫存的憑證換上後服務送出新憑證，確認後保留，沒確認在時限內換回，私鑰不成對被拒；之後後端照常回應。既有站台升級後也裝好單元（`doctor` 顯示 `jt-ipam-tls-apply.path enabled`）
+- [ ] **本站 SSL 憑證頁面**（系統設定）：nginx 模式只說明用憑證派送並連到憑證管理；直接模式顯示主體、網域、簽發者、效期、指紋與檔案路徑；「更換憑證」（上傳檔案、貼上、PFX、從憑證管理選擇）→「檢查」顯示結果與警告 →「套用」選確認時限 → 後端重啟時頁面不報錯、倒數並提供「確認保留」（綠）與「立即換回舊憑證」（紅）；不確認會換回並說明原因；有跟目前不同的備份時才出現「還原上一張憑證」；手機寬度沒有橫向捲動
+- [ ] **編輯帳號的密碼欄**（`views/Users.vue`）：標籤是「新密碼（要變更才填，至少 12 字元）」，留空不變更，填了未滿 12 字元會顯示「密碼至少 12 字元」且不儲存
+- [ ] **Docker 映像不安裝系統套件**（`tests/test_docker_nonroot.py`）：任何階段都沒有 `apt-get` / `apk` / `dnf` 安裝，後端用 `pip install --only-binary=:all:`、entrypoint 用 asyncpg 等 PostgreSQL（沒有 `pg_isready`），web 階段是內含 openssl 的 Debian 版 `nginx:stable`；實機：兩個 target 都建置得起來，照 `gen-env.sh` 之後 `docker compose up` 全部 healthy，web 容器第一次啟動產生自簽憑證，`https://localhost` 有回應、用 `.env` 裡的 admin 登入成功
+- [ ] **前後端不同源時的 CORS 預檢**（`tests/test_cors_custom_headers.py`）：網頁送出的自訂標頭（`Idempotency-Key`、`X-Warroom-Token`）都在允許清單；e2e 環境建立 IP 變更評估成功
+- [ ] **單位顯示名稱**（`e2e/customer-title.spec.ts`）：單位表單有「顯示名稱」；列表有這一欄，單位頁也顯示
+- [ ] **區段編輯表單**（`tests/test_section_parent_cycle.py`、`e2e/section-edit-form.spec.ts`）：區段列表與區段頁的欄位一樣（名稱、說明、上層區段、單位、排序、嚴格模式）；上層選單排除自己與子區段、載入全部區段；上層設成自己或子區段回 422 `section_parent_cycle`
+- [ ] **規劃電力**（#54，`tests/test_power_planning.py`、`e2e/rack-power.spec.ts`）：兩顆 800 W 電源、整機 500 W 算 500 W，分攤 50 / 50 時各迴路 250 W，兩顆接同一路時該路 500 W；負載空白是未知、0 是零；沒設分攤顯示「分攤比例未設定」而不是均分，一顆電源就是 100%；沒接線的負載有列出，已知總量 = 已分配 + 未接線 + 分攤未知；跨機櫃的裝置負載算在自己的機櫃、迴路顯示兩個機櫃；資料不完整不會顯示「低於警戒」，沒設容量顯示「未設定規劃容量」；跳接面板（被動元件）與不納入的裝置帶原因排除；電源設定 revision 過期、分攤超過 100%、別台的電源埠、不納入沒寫原因都會被擋；舊瓦數標「舊值，請確認」，確認後值不變；刪除還在用的插座、有插座的迴路、有迴路的配電盤回 409；插座清單有位置路徑與接著哪顆電源
+- [ ] **按鈕都有圖示**（`tests/test_button_icons.py`）：電力、佈線、SFTP、RustDesk、機櫃等對話框的取消 / 儲存 / 確認都有圖示；守門測試列出例外（符號按鈕、切換鈕組、像連結的文字按鈕）
+
+- [ ] **代理指派子網路不默默搬走別台的**（`tests/test_scan_agent_subnet_list.py`、`e2e/scan-agent-subnet-list.spec.ts`）：子網路選單標「目前由「X」掃描」；儲存時跳確認列出子網路與原本的代理，取消什麼都不動、確定才搬；API 不帶 `move_from_other_agents` 回 409 `scan_agent_subnets_taken`；稽核 diff 有 `moved`
+- [ ] **拓樸圖常用子網路篩選**（`e2e/topology-pinned-filter.spec.ts`）：有常用子網路的帳號進拓樸圖，篩選欄顯示 CIDR（不是只有「+1」），下方說明預設只畫常用子網路，按「顯示全部子網路」清掉篩選
+- [ ] **常用子網路自動略過失效的**（`tests/test_pinned_subnets_cleanup.py`、`e2e/topology-pinned-filter.spec.ts`）：常用子網路裡有已刪除、已歸檔或看不到的子網路時，`GET /me/preferences` 不回傳它們，存檔時也濾掉；拓樸圖篩選欄只顯示 CIDR、不會出現 ID，圖照常畫出來
+- [ ] **系統設定卡片與系統匯出提示**（`e2e/settings-cards-and-transfer.spec.ts`）：IP 變更評估、維護排程卡片一列一個設定；系統匯出統計中有提示、失敗可重試，按鈕旁寫出不能按的原因（還在統計、沒勾資料、密碼太短、兩次不同），匯入未選檔或沒密碼也有提示
+- [ ] **裝置頁每張卡片標題有圖示**（`tests/test_page_header_icons.py`）：含機櫃圖卡片
 
 - [ ] **OCS 卡片顯示 OCS 自己的硬體**（裝置明細）：製造商/型號/序號取自 OCS，不是別的來源填的裝置欄位
   （LibreNMS 建立的 Windows 裝置曾顯示「windows/Intel x64」）；有主機板與 BIOS；系統序號是出廠佔位
@@ -1709,6 +2555,15 @@ ARP 被當成有時間概念的證據，讓一台關機數週的 VM 顯示 52 �
   對話與語意搜尋都可用。切回 Ollama 會恢復 `/api/tags` 清單。
   `select value from system_settings where key='llm'` **不得出現明文金鑰**，只能有 `api_key_enc`；
   設定頁永遠不回傳金鑰本身
+- [ ] **LLM 供應商選錯**（`tests/test_llm_wrong_provider.py`、`e2e/llm-wrong-provider.spec.ts`）：供應商設 Ollama、位址填 LiteLLM 或 vLLM →「載入模型」「檢查維度」「思考檢查」、
+  AI 對話與 AI 判讀都說這台是 OpenAI 相容的服務、要改成哪個選項；反過來也一樣。三種語系各看一次。
+  - 供應商正確、模型名稱打錯：維持伺服器原文，不可以說成供應商選錯（Ollama 找不到模型也是回 404）
+  - LiteLLM 沒帶金鑰（`/v1/models` 回 401）也認得出來；探測另一種 API 的請求沒有 `Authorization`（看對方的存取日誌）
+  - 嵌入模型位址另外填、那台是另一種 API：講的是嵌入伺服器，不是對話伺服器
+- [ ] **嵌入模型縮短輸出**（`tests/test_embedding_dimensions.py`）：OpenAI 相容端點選 Qwen3-Embedding →「檢查維度」是綠字並註明原本輸出更長；
+  重建索引 `failed: 0`、語意搜尋有結果。本來就輸出 768 維的模型，伺服器日誌裡的請求沒有 `dimensions`；不支援縮短的模型維持「維度不合」；Ollama 不要求縮短
+- [ ] **重啟後端的時間**（`tests/test_backend_graceful_shutdown.py`）：開著一個 SSH 主控台、一個 AI 對話，且至少一台代理在長輪詢時
+  `systemctl restart jt-ipam-backend` → 約 10 秒內停止，`journalctl -u jt-ipam-backend` 沒有 `State 'stop-sigterm' timed out`（只有一個 python3 輔助程序被結束是正常的）；重啟後代理與主控台可以重新連線。自簽直接模式再試一次
 - [ ] **嵌入維度**（管理 → LLM / AI）：「檢查維度」會回報模型實際維度與欄位大小的比對。
   換過嵌入模型之後重新索引必須回 `failed: 0`；若回 `0 indexed`，失敗筆數與原因要看得見，
   不可以只給一個光禿禿的零。候選模型還必須對**不同的繁中描述產生不同向量**
@@ -1849,6 +2704,14 @@ ARP 被當成有時間概念的證據，讓一台關機數週的 VM 顯示 52 �
   `e2e/missing-agent-scope-filter.spec.ts`）：頁面有跟 Wazuh 一樣的頁籤（每台電腦一列 agent）；子網路範圍會限制 MAC 比對
   （空＝全域），「未裝 Agent 的 IP」只列已啟用整合的範圍聯集；清單可依區段/子網路/單位篩選，匯出跟著篩選走；
   舊版 agent（2.4.2 以前）把每張網卡都標成虛擬的容器，仍然對得到它的 IP
+- [ ] **OCS 3.x**（`tests/test_ocs_v3.py`、`e2e/ocs-v3.spec.ts`）：「OCS 版本」選 3.x 時不顯示時區、多出網頁介面網址、
+  帳號密碼必填；換版本會清掉這個整合寫入的盤點資料；整合設成 2.x 但對方是 3.x 時要講明，不可以只丟「404」；
+  最後錯誤欄的長網址會換行、不超出表格
+- [ ] **OCS 同步筆數**：同步日誌的 `matched_ips` 等於這台 OCS 寫了資料的 IP 記錄數，網卡同時回報 IPv4、IPv6 兩列時也一樣
+  （`tests/test_ocs_integration.py::test_full_sync_pages_and_applies`）
+- [ ] **OCS 3.x 真機**：`bash scripts/ocs-test-target/run.sh` 起官方 3.1.0 後端、一筆 2.x 代理的回報與一台真的 3.x 代理，
+  照印出的那行跑 `tests/test_ocs3_real.py`（唯讀帳號兩台都對得到；錯密碼 `ocs_auth_required`、沒有權限
+  `ocs_v3_forbidden`、設成 2.x `ocs_is_v3`）；`run.sh down` 收掉
 - [ ] **主控台**：遠端主機結束 RDP/VNC 工作階段時主控台要講出來，還沒出現任何畫面就結束的 RDP 工作階段要列出
   伺服器端可能的原因（`tests/test_rdp_remote_ended.py`）；FreeRDP 引擎連線/斷線 20 次後不留下任何 `xfreerdp`/`Xvfb`
   （前後各看一次 `ps`）；裝不了 aardwolf 的環境，安裝腳本、RDP/VNC 錯誤訊息與系統設定都要講出 Python 版本並指向另一個引擎；
@@ -1991,6 +2854,24 @@ ARP 被當成有時間概念的證據，讓一台關機數週的 VM 顯示 52 �
 - [ ] **未納管位址的清單列與頁面**（`e2e/subnet-grid-unmanaged.spec.ts`）：關閉自動收錄、讓掃描代理掃到一個沒登記的位址 →
   IP 清單有一列虛線橘點、「未納管」標籤、MAC 與廠商、「掃描代理看到 · N 分鐘前」，不再併進閒置區間；點指示計的格子或那一列進到位址頁，
   右上有探測（管理員）、新增、返回；新增後換成那筆記錄的 IP 頁，指示計與清單上它變成一般的已登記位址
+- [ ] **機房平面圖改版**（`tests/test_floor_layout.py`、`src/utils/__tests__/floorplan.test.ts`、`src/utils/__tests__/floorStyle.test.ts`、`e2e/floorplan-editor.spec.ts`、`e2e/rack-floorplan-tray.spec.ts`）：
+  - 沒有底圖、沒有尺寸的地點顯示「還沒有平面配置」；按「開始配置」填 9 × 6 公尺後看得到地板格線、尺標與側邊的未擺放機櫃
+  - 自動排列：預覽跟套用後一樣，正面對正面，放不下時加大房間；有底圖時不加大、改提示放不下
+  - 拖拉對齊並顯示公分、Shift 多選與框選、對齊、平均分布、排成一列、R 轉 90 度、方向鍵、Delete、Ctrl+Z、Ctrl+Shift+Z；重疊的有紅框
+  - 儲存後重新載入，位置、角度、房間尺寸與物件都一樣；別人剛存過跳出提醒、不蓋掉；還沒儲存就離開先問
+  - 升級前就有底圖的平面圖：機櫃位置跟升級前相同，沒有格線；填了房間尺寸後在底圖上的位置不變、改成真實大小；移除底圖後機櫃位置留著
+  - 地點編輯視窗也能填房間寬深，只填一個不能儲存；沒有底圖時加大房間，機櫃留在原本的實際位置
+  - 依使用率、電力、有沒有問題、類型上色都有圖例；非管理員看不到異常數，只有讀取權的人沒有編輯按鈕，存檔端點擋下
+  - 搜尋裝置名稱時，所在的機櫃亮起、其他變淡；點機櫃看摘要，按「打開機櫃」到機櫃頁
+  - 匯出 PNG、SVG 與列印都有標題與圖例，深色主題匯出也是淺色底；匯出有稽核
+  - 手機（390 寬）：兩指縮放、點機櫃的摘要在圖下方、能放置與旋轉，沒有橫向捲軸；深色與淺色都看過
+- [ ] **機櫃圖工具列、滑過的外框與插槽提示**（`e2e/rack-toolbar.spec.ts`、`src/utils/__tests__/rackGroupExport.test.ts`、`tests/test_device_cards.py`）：
+  - 「隱藏群組」收起右側的括線與標籤，重新整理後仍記得，匯出的圖也不畫；沒有群組的機櫃沒有這顆按鈕
+  - 名稱靠左、置中、靠右立刻套用，匯出也跟著；沒選過時照系統設定
+  - 滑過裝置時外框包住整台（多 U 也是一個框），擬真圖、線稿與不顯示設備圖都看得到
+  - 裝置頁右上的機櫃縮圖大小固定，不會一直縮小又跳回來；macOS 設成「一律顯示捲軸」也一樣
+  - 儀表板的機櫃滑過時四邊外框都在，窄機櫃的名稱不被切掉、底下沒有多一條捲軸
+  - 滑過空的擴充槽看得到可以裝幾種卡、各類型幾種，加總相符；半高的插槽不算全高的卡；安裝視窗左右之間有分隔線，手機上改成上下分隔
 
 ---
 

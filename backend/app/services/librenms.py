@@ -249,7 +249,7 @@ async def link_librenms_device(
     # 1. 用 primary_ip 對到已存在的 IPAddress → 其 device_id
     ipa = None
     if ldev.primary_ip:
-        # 重疊網段（例如甲乙兩單位都用 192.168.1.0/24）下，同一個 IP 是兩台不同機器。
+        # 重疊網段（例如甲乙兩單位都用 192.168.123.0/24）下，同一個 IP 是兩台不同機器。
         # 取兩筆來判斷：剛好一筆才採用；多筆＝分不出是誰的，寧可不對應也不要掛錯 ——
         # 掛錯會把甲單位的裝置資料寫進乙單位的紀錄，而且沒有人會發現。
         # 要讓這些位址對應得上，就在該實例設定「限定子網路範圍」。
@@ -335,7 +335,7 @@ def _pick_subnet_for_ip(nets: list[tuple[Any, Any]], aip: Any) -> Any | None:
 
     避免建錯子網路：
     - 多層巢狀（如 10.0.0.0/8 與 10.1.1.0/24 都包含）→ 取最長首碼（最精確）那個。
-    - **重疊網段歧義**（多個「相同最長首碼」都包含，如兩個客戶各有 192.168.1.0/24）
+    - **重疊網段歧義**（多個「相同最長首碼」都包含，如兩個客戶各有 192.168.123.0/24）
       → 回 None：寧可不建，也不要建到錯的單位。要消除歧義就在該 LibreNMS 實例設
       scope_subnet_ids，把候選縮到自己的子網路（整合設定頁的 ScopeOverlapWarning 會提醒）。
     - 沒有任何既有子網路包含 → 回 None（不憑空建子網路）。
@@ -435,7 +435,7 @@ async def sync_devices(
                 if is_up:
                     ipa.last_seen_librenms = datetime.now(UTC)
                 # feature A：把 LibreNMS 裝置名稱寫成此 IP 的 librenms 觀測。
-                # OPNsense 等常把 hostname 設成 IP（如 192.168.11.1），真正的名稱
+                # OPNsense 等常把 hostname 設成 IP（如 192.168.124.1），真正的名稱
                 # 在 sysName（如 fw-01.example.net）→ hostname 是 IP 時改採 sysName。
                 dev_hostname = (d.get("hostname") or "").strip()
                 sysname = (d.get("sysName") or d.get("sysname") or "").strip()
@@ -772,6 +772,7 @@ async def sync_fdb(
             for r in (await session.execute(
                 select(FDBEntry).where(FDBEntry.device_id == d.id))).scalars().all()
         }
+        seen_keys: set[tuple[str, str | None, int | None]] = set()
         for entry in data.get("ports_fdb") or []:
             mac = entry.get("mac_address")
             if not mac:
@@ -779,16 +780,24 @@ async def sync_fdb(
             mac = _norm_fdb_mac(mac)
             if mac is None:
                 continue
-            vlan = entry.get("vlan_id")
-            try:
-                raw_vid = int(vlan) if vlan is not None else None
-            except (ValueError, TypeError):
-                raw_vid = None
-            # 用對照表還原真正 VLAN 號；對不到就存 None（不存誤導的 row id）
-            vlan_int = vlanmap.get(raw_vid) if raw_vid is not None else None
-            if vlan_int is None and not vlanmap and raw_vid is not None:
-                # 完全沒有 vlan 對照（API 不支援）時，退回原值以免整段沒資料
-                vlan_int = raw_vid
+            if "vlan" in entry:
+                # GitHub issue #65：LibreNMS 26.11.0 起 FDB 改成 `vlan`，直接是 dot1q VLAN 號（不再是內部 row id）
+                try:
+                    v = int(entry["vlan"]) if entry["vlan"] is not None else None
+                except (ValueError, TypeError):
+                    v = None
+                vlan_int = v if v is not None and 1 <= v <= 4094 else None
+            else:
+                vlan = entry.get("vlan_id")
+                try:
+                    raw_vid = int(vlan) if vlan is not None else None
+                except (ValueError, TypeError):
+                    raw_vid = None
+                # 用對照表還原真正 VLAN 號；對不到就存 None（不存誤導的 row id）
+                vlan_int = vlanmap.get(raw_vid) if raw_vid is not None else None
+                if vlan_int is None and not vlanmap and raw_vid is not None:
+                    # 完全沒有 vlan 對照（API 不支援）時，退回原值以免整段沒資料
+                    vlan_int = raw_vid
             port_name = entry.get("ifName") or entry.get("port_name")
             if not port_name and entry.get("port_id") is not None:
                 try:
@@ -797,6 +806,7 @@ async def sync_fdb(
                     port_name = None
             seen += 1
             key = (mac, port_name, vlan_int)
+            seen_keys.add(key)
             existing = known.get(key)
             first_at, last_at = _fdb_times(entry, now)
             if existing is None:
@@ -817,6 +827,13 @@ async def sync_fdb(
                 if existing.first_seen_at is not None and first_at < _aware(existing.first_seen_at):
                     existing.first_seen_at = first_at
                 updated += 1
+        # issue #65 留下的：讀不到 VLAN 時寫進來的「VLAN 為空」記錄，跟有 VLAN 號的同一個 MAC＋埠並存。
+        # 這輪同一個 MAC＋埠有帶 VLAN 號、而且這輪沒再看到空 VLAN 的那筆 → 刪掉（只看這台裝置）
+        with_vlan = {(m, pn) for (m, pn, v) in seen_keys if v is not None}
+        for (m, pn, v), row in list(known.items()):
+            if v is None and (m, pn) in with_vlan and (m, pn, None) not in seen_keys and row.id is not None:
+                await session.delete(row)
+                del known[(m, pn, v)]
     return seen, inserted, updated
 
 
@@ -1193,7 +1210,8 @@ async def recompute_effective_status(
     rows = (await session.execute(select(
         IPAddress.id, IPAddress.ip, IPAddress.subnet_id, IPAddress.mac, IPAddress.effective_status,
         IPAddress.last_seen_scanner, IPAddress.last_seen_librenms, IPAddress.last_seen_arp,
-        IPAddress.last_seen_wazuh, IPAddress.last_seen_zabbix, IPAddress.arp_seen))).all()
+        IPAddress.last_seen_wazuh, IPAddress.last_seen_zabbix, IPAddress.last_seen_checkmk,
+        IPAddress.last_seen_k8s, IPAddress.arp_seen))).all()
     # 從沒對應過 ARP 記錄的舊資料：補一次起點（之後由 sync_arp 維護）—— 一次查完
     need = {str(r.ip).split("/")[0] for r in rows if not r.last_seen_arp and r.mac}
     arp_start: dict[str, datetime] = {}
@@ -1212,6 +1230,8 @@ async def recompute_effective_status(
     use_a = "arp" in sources or "arp:librenms" in sources
     use_w = "wazuh" in sources
     use_z = "zabbix" in sources
+    use_c = "checkmk" in sources
+    use_k = "k8s" in sources
     observations: list[dict[str, Any]] = []
     status_rows: list[dict[str, Any]] = []
     arp_rows: list[dict[str, Any]] = []
@@ -1236,6 +1256,10 @@ async def recompute_effective_status(
         w_fresh = use_w and bool(w_seen and w_seen >= cutoff)
         z_seen = ip.last_seen_zabbix
         z_fresh = use_z and bool(z_seen and z_seen >= cutoff)
+        c_seen = ip.last_seen_checkmk
+        c_fresh = use_c and bool(c_seen and c_seen >= cutoff)
+        k_seen = ip.last_seen_k8s
+        k_fresh = use_k and bool(k_seen and k_seen >= cutoff)
         # 防火牆逐來源證據（arp:/vpn:/lease:）—— 會過期的才有資格宣稱上線
         d_seen, d_src = arp_seen_svc.newest_aging(ip, sources)
         d_fresh = bool(d_seen and d_seen >= cutoff)
@@ -1243,12 +1267,12 @@ async def recompute_effective_status(
         new_status: str
         # 翻轉記錄的來源（#49）：上線＝讓它上線的那個來源；失聯＝系統判定證據過期
         flip_src = "system"
-        if s_fresh or l_fresh or w_fresh or z_fresh or d_fresh:
+        if s_fresh or l_fresh or w_fresh or z_fresh or c_fresh or k_fresh or d_fresh:
             # 會老化的證據：掃描代理實際探測、LibreNMS／Wazuh 的裝置狀態、
             # 防火牆表上此刻還在的項目
             fresh_srcs = [n for n, ok in (
                 ("scanner", s_fresh), ("librenms", l_fresh), ("wazuh", w_fresh),
-                ("zabbix", z_fresh), (d_src or "", d_fresh),
+                ("zabbix", z_fresh), ("checkmk", c_fresh), ("k8s", k_fresh), (d_src or "", d_fresh),
             ) if ok and n]
             new_status = "online" if len(fresh_srcs) > 1 else f"online ({fresh_srcs[0]})"
             # 逐來源鍵（arp:opnsense、lease:kea…）記廠牌，跟各整合自己寫的異動記錄一致
@@ -1259,7 +1283,7 @@ async def recompute_effective_status(
             new_status = "online (arp)"
             flip_src = "librenms"         # last_seen_arp 只有 LibreNMS 的 ARP 同步會寫
         elif ((use_s and s_seen) or (use_l and l_seen) or (use_a and a_seen)
-              or (use_w and w_seen) or (use_z and z_seen) or d_seen):
+              or (use_w and w_seen) or (use_z and z_seen) or (use_c and c_seen) or (use_k and k_seen) or d_seen):
             # 有被採信的來源看過它，但都過期 → 離線
             new_status = "offline"
         else:
@@ -1269,7 +1293,7 @@ async def recompute_effective_status(
         # arp_only 的日子不算可用 —— ARP 沒有時間概念（見 models/ip_liveness）。
         # 同一天同一個 IP 只有一列，旗標用 OR 累積（一天內先看到上線、後判定離線，兩者都要留下）；
         # 今天已經記過同樣旗標的不再寫
-        up = bool(s_fresh or l_fresh or w_fresh or z_fresh or d_fresh)
+        up = bool(s_fresh or l_fresh or w_fresh or z_fresh or c_fresh or k_fresh or d_fresh)
         down = new_status == "offline"
         arp_only = new_status == "online (arp)"
         before = have_today.get(ip.id)
@@ -1331,7 +1355,7 @@ async def reconcile_librenms_ports(session: AsyncSession, device_id: uuid.UUID,
 
     1. 認領：清單裡有、但還沒記來源的舊資料 → 記成這台（升級前匯入的埠在這裡被認領）。
     2. 清除：記成這台、清單裡已經沒有的 → 刪掉（網卡拔掉、USB 網卡移除；LibreNMS 已標 deleted，
-       而它的 API 不回傳已刪的埠）。已接線、有穿透對應的埠不動。
+       而它的 API 不回傳已刪的埠）。已接線、有穿透對應、屬於擴充卡的埠不動。
     使用者自己建的埠（沒有來源）與別台 LibreNMS 匯入的埠都不碰。`current` 是空的一律不做
     （讀到 0 個埠多半是讀取出問題，不是真的全拔了）。回傳刪除數。
     """
@@ -1345,8 +1369,8 @@ async def reconcile_librenms_ports(session: AsyncSession, device_id: uuid.UUID,
         if p.name in current:
             if p.source_origin is None:
                 p.source_origin = origin
-        elif p.source_origin == origin and p.peer_port_id is None:
-            gone.append(p)
+        elif p.source_origin == origin and p.peer_port_id is None and p.card_id is None:
+            gone.append(p)                  # 擴充卡的埠不清（0277）：卡還在，埠就在
     if not gone:
         return 0
     ids = [p.id for p in gone]           # 可能是上萬個（issue #47）：用陣列參數
@@ -1390,15 +1414,22 @@ async def sync_device_ports(session: AsyncSession, instance: LibreNMSInstance) -
         from app.core.sqlin import in_values
         for dev_id, name, pmac, pdescr, porigin, ppeer in (await session.execute(
                 select(DevicePort.device_id, DevicePort.name, DevicePort.mac_address, DevicePort.description,
-                       DevicePort.source_origin, DevicePort.peer_port_id)
+                       DevicePort.source_origin, func.coalesce(DevicePort.peer_port_id, DevicePort.card_id))   # 有對應或屬於擴充卡：不清
                 .where(in_values(DevicePort.device_id, {d.jt_ipam_device_id for d in ldevs})))).all():
             have.setdefault(dev_id, {})[name] = (pmac, pdescr, porigin, ppeer)
+    # 埠的 PVID（ifVlan，0256）：LibreNMS 只給這個（沒有 tagged、也沒有 trunk 判斷）。只動有回報的裝置，
+    # 或先前寫過、這輪要清的裝置 —— 不必每台都多查一次
+    from app.services import port_vlans
+    vlan_devs: set[Any] = set()
+    if ldevs:
+        vlan_devs = {x for (x,) in (await session.execute(
+            select(DevicePort.device_id).where(DevicePort.vlan_source == port_origin(instance.id)).distinct()))}
     for d in ldevs:
         try:
             pdata = await _api_get(
                 instance,
                 f"/api/v0/devices/{d.legacy_device_id}/ports"
-                "?columns=ifName,ifAlias,ifDescr,ifType,ifPhysAddress",
+                "?columns=ifName,ifAlias,ifDescr,ifType,ifPhysAddress,ifVlan",
                 timeout=20.0,
             )
         except LibreNMSError as exc:
@@ -1418,6 +1449,9 @@ async def sync_device_ports(session: AsyncSession, instance: LibreNMSInstance) -
             if pseudo is not None and is_pseudo_iface(nm, p.get("ifType"), pseudo):
                 continue
             name_mac[nm] = _norm_mac(p.get("ifPhysAddress"))
+        pvids = {nm: v for nm, v in (
+            ((p.get("ifName") or "").strip()[:255], port_vlans.normalize(p.get("ifVlan"), None, None, pvid_only=True))
+            for p in (pdata.get("ports") or [])) if nm in name_mac and v}
         mine = have.get(d.jt_ipam_device_id, {})
         if pseudo is not None and any(peer is None and is_pseudo_iface(n, None, pseudo)
                                       for n, (_m, _ds, _o, peer) in mine.items()):
@@ -1451,6 +1485,9 @@ async def sync_device_ports(session: AsyncSession, instance: LibreNMSInstance) -
                for n, (_m, _ds, o, peer) in mine.items()):
             await session.flush()
             await reconcile_librenms_ports(session, d.jt_ipam_device_id, origin, set(name_mac))
+        if pvids or d.jt_ipam_device_id in vlan_devs:
+            await session.flush()
+            await port_vlans.apply(session, d.jt_ipam_device_id, origin, pvids, complete=True)
     return created
 
 
@@ -1692,3 +1729,43 @@ async def sync_instance(
         raise
     await session.commit()
     return summary
+
+
+async def coverage_gap(
+    session: AsyncSession, *, instance_id: uuid.UUID | None = None,
+    subnet_ids: list[uuid.UUID] | None = None,
+) -> list[dict[str, Any]]:
+    """有主機名稱、卻沒有被 LibreNMS 監控的 IP（監控涵蓋缺口；與 Zabbix / Checkmk 同一個模式）。
+
+    被監控＝任一成立：IP 是 LibreNMS 裝置的主要 IP；LibreNMS 的 hostname 直接填這個 IP
+    （用 IP 新增的裝置 primary_ip 可能還沒值）；IP 所屬的 jt-ipam 裝置已對應到 LibreNMS 的裝置
+    （同一台機器的其他介面 IP 也算有監控）。`subnet_ids` 必給才不會用全站資料回答某網段的問題。
+    """
+    devs = select(LibreNMSDevice.primary_ip, LibreNMSDevice.hostname, LibreNMSDevice.jt_ipam_device_id)
+    if instance_id is not None:
+        devs = devs.where(LibreNMSDevice.instance_id == instance_id)
+    monitored_ips: set[str] = set()
+    monitored_devices: set[uuid.UUID] = set()
+    for pip, host, dev_id in (await session.execute(devs)).all():
+        if pip:
+            monitored_ips.add(str(pip).split("/", 1)[0])
+        if host:
+            try:
+                monitored_ips.add(str(ipaddress.ip_address(host.strip())))
+            except ValueError:
+                pass
+        if dev_id:
+            monitored_devices.add(dev_id)
+    stmt = select(IPAddress.id, IPAddress.ip, IPAddress.hostname, IPAddress.device_id).where(
+        IPAddress.hostname.is_not(None), IPAddress.hostname != "")
+    if subnet_ids is not None:
+        if not subnet_ids:
+            return []
+        stmt = stmt.where(in_values(IPAddress.subnet_id, subnet_ids))
+    out: list[dict[str, Any]] = []
+    for i, ip, hn, dev_id in (await session.execute(stmt.order_by(IPAddress.ip))).all():
+        addr = str(ip).split("/", 1)[0] if ip else None
+        if addr in monitored_ips or (dev_id is not None and dev_id in monitored_devices):
+            continue
+        out.append({"ip_address_id": str(i), "ip": addr, "hostname": hn})
+    return out

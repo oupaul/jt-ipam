@@ -9,30 +9,26 @@ English: [SECURITY.md](SECURITY.md) · 繁體中文: [SECURITY_zh-TW.md](SECURIT
 
 ## サポート対象のバージョン
 
-| バージョン | サポート |
-|---|---|
-| `0.6.x`（現行） | 不具合修正とセキュリティ修正 |
-| `0.5.x` | セキュリティ修正のみ |
-| `0.4.x` 以前 | サポート対象外。アップグレードしてください |
-
-`v0.6.8` 以降のリリースにはタグ（`vX.Y.Z`）が付いています。それ以前はタグ無しで
-公開していました。もしそうしたバージョンを使っている場合は、そこに固定するのではなく
-アップグレードしてください。
-
-リリースの頻度が高いため、「サポート対象」とはその系列の最新パッチを指します。
-修正は古いパッチへのバックポートではなく、新しいパッチリリースとして提供されます。
+セキュリティ修正を受けるのは最新リリースだけです。報告の前にアップグレードしてください。
+リリースの頻度が高く、修正は古い版へのバックポートではなく新しいリリースとして提供されます。
+`v0.6.8` 以降のリリースにはタグ（`vX.Y.Z`）が付いています。
 
 ## 脆弱性の報告
 
-**セキュリティに関する問題を公開の issue に書かないでください。**
+**公開の issue に書かないでください。**
 
-次のいずれかで非公開にご報告ください。
+- GitHub：[Security タブ](https://github.com/jasoncheng7115/jt-ipam/security)の「Report a vulnerability」（非公開の報告）
+- メール：service@jason.tools
 
-- GitHub：[非公開のセキュリティアドバイザリ](https://github.com/jasoncheng7115/jt-ipam/security/advisories/new)を作成する
-- メール：リポジトリのプロフィールに記載のメンテナ宛のアドレス
+影響を受けるバージョン、再現手順、影響範囲を添えてください。3 営業日以内の受領連絡を目標とし、
+確認できた問題は 7 日以内に修正版をリリースし、GitHub セキュリティアドバイザリを公開することを目標とします。
 
-影響を受けるバージョン、再現手順、影響範囲を添えてください。数営業日以内の受領連絡を
-目標とし、修正と公開の時期についてご相談しながら進めます。
+## セキュリティアドバイザリ
+
+公開済みのアドバイザリ：https://github.com/jasoncheng7115/jt-ipam/security/advisories
+
+新しいリリースで修正した、実際に悪用できる問題ごとに、修正版のリリース後にアドバイザリを公開します。
+純粋な強化や jt-ipam に影響しない依存パッケージの更新はリリースノートにだけ記載します。
 
 ## 主要な対策
 
@@ -91,3 +87,27 @@ CI でもプッシュのたびに、実際の nginx 設定と本番ビルドの�
 
 セキュリティ上の問題かどうか判断がつかない場合も、非公開でご報告ください。こちらで
 切り分けます。
+
+## ソフトウェア部品表（SBOM）
+
+各サイトは、実際に動いている内容の CycloneDX 1.5 SBOM をダウンロードできます：「管理 > バージョン情報」の
+「SBOM をダウンロード」、または `sudo /opt/jt-ipam/scripts/jt-ipam.sh sbom`。このホストにインストールされている
+Python パッケージ（バックエンドの依存関係は最低バージョンの指定のため、pip が実際に入れたものはリリース時より
+新しい場合があります）と、画面に組み込まれた npm パッケージを含みます。バージョンタグごとに CI がリリース
+ビルドの SBOM を生成し、CycloneDX 1.5 スキーマで検証したうえで GitHub Release に添付します。
+
+<a id="scan-scope"></a>
+## ソースコードスキャンの範囲
+
+第三者によるソースコード解析（SAST）の設定用です。以下のパスは製品のソースコードではなく、スキャンしても誤検知が増えるだけです：
+
+- **テストコード**：意図的に偽の認証情報、トークン、攻撃文字列を含みます：`backend/tests/`, `frontend/e2e/`, `frontend/src/**/__tests__/`, `scripts/tests/`
+- **テスト用ターゲットとインストールの関門**：模擬機器と新規インストール / アップグレードの検証。開発機でのみ実行します：`scripts/*-test-target/`, `scripts/router-test-targets/`, `scripts/kerberos-test-kdc/`, `scripts/test-fresh-install.sh`, `scripts/test-upgrade.sh`, `scripts/test-install-scenarios.sh`, `scripts/smoke-test.sh`, `scripts/upgrade-fixture.sql`
+- **サードパーティのコード**（guacamole-common-js）：コンポーネントの脆弱性は SBOM と Dependabot で扱います：`frontend/src/vendor/`
+- **ドキュメントサイト**（GitHub Pages）とスクリーンショット：`docs/`
+- **開発・リリース用ツール**：サービスもインストールスクリプトも実行しません：`scripts/publish/`, `frontend/scripts/`, `scripts/ci.sh`, `scripts/dev.sh`, `scripts/docs-shots.mjs`, `scripts/gen-compliance-docs.py`, `scripts/check-md-bold.py`, `scripts/demo_dataset.py`, `scripts/gen_floorplan.py`
+- **依存関係のロックファイル**：`frontend/pnpm-lock.yaml`
+
+**常にスキャン対象**：`backend/app/`、`backend/alembic/`（マイグレーションは顧客のデータベースで実行されます）、`frontend/src/`（上記のパスを除く）、`agent/`、`deploy/`（Dockerfile を含む）、`scripts/` 配下のインストール / アップグレード / バックアップ / 同期スクリプト（`jt-ipam.sh`、`bootstrap.sh`、`jt-ipam-upgrade.sh`、`jt-ipam-sync.py`、`jt-ipam-backup.sh`、`run-backend.sh`、`sql/`、`guacd/` など）、そして `.github/workflows/`。
+
+同じリストは `sonar-project.properties`（SonarQube。テストコードは tests として扱います）、`.semgrepignore`（Semgrep）、`.snyk`（Snyk Code）、`backend/pyproject.toml` の `[tool.bandit]`（Bandit。`-c pyproject.toml` を付けて実行。`backend/` をスキャンするため、その中のテストだけを除外）、`.gitattributes`（GitHub linguist）にもあります。Checkmarx のようにツール側のサーバーで設定するものはリポジトリに置ける設定ファイルがないため、上の表のとおり設定してください。本プロジェクトの GitHub CodeQL はテストコードを含めすべてスキャンします。`backend/tests/test_scan_exclusions.py` は、各ファイルが一致しないとき、除外したパスが存在しなくなったとき、製品のソースコードが除外されたときに失敗します。

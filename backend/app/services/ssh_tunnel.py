@@ -34,11 +34,61 @@ LEGACY_SSH_ALGS: dict[str, str] = {
     "kex_algs": "+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1,"
     "diffie-hellman-group-exchange-sha1",
     "mac_algs": "+hmac-sha1,hmac-sha1-96",
-    "server_host_key_algs": "+ssh-rsa",
+    # ssh-dss：DrayTek DrayOS（Vigor 2133 / 2135 / 2952 / 2962，最新韌體）的主機金鑰是 DSA，asyncssh 預設不送 →
+    # 「Unable to find compatible server host key」，三台都取不到主機金鑰（客戶 2026-12-13）。只影響協商時能不能
+    # 接受這種金鑰，釘選仍以指紋比對
+    "server_host_key_algs": "+ssh-rsa,ssh-dss",
     # 用戶端金鑰簽章：很舊的 sshd 只收 ssh-rsa（SHA-1）簽章，新版 asyncssh 預設只送
     # rsa-sha2-* → 對端明明有這把 RSA 公鑰卻回 Permission denied。以 "+" 附加保留相容。
     "signature_algs": "+ssh-rsa",
 }
+
+
+#: 精簡的演算法清單（明列、不附加在預設清單後）。給 KEXINIT 太長就不回應的嵌入式 SSH 用：
+#: DrayTek DraySSH_2.0 只提供 group1/14-sha1、ssh-rsa/ssh-dss、ctr/cbc、hmac-sha1，客戶的 OpenSSH 立刻拿到它的清單，
+#: asyncssh 預設清單＋LEGACY 附加約 2.6 KB（金鑰交換就 34 個），連上後 30 秒都沒回應（2026-12-15）。
+#: 留幾個新式演算法給新韌體，約 0.4 KB；不放 group-exchange（老設備常跟不上它要求的模數範圍）
+COMPACT_SSH_ALGS: dict[str, list[str]] = {
+    "kex_algs": ["curve25519-sha256", "ecdh-sha2-nistp256", "diffie-hellman-group14-sha256",
+                 "diffie-hellman-group14-sha1", "diffie-hellman-group1-sha1"],
+    "server_host_key_algs": ["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-256", "ssh-rsa", "ssh-dss"],
+    "encryption_algs": ["aes128-ctr", "aes256-ctr", "aes128-cbc", "aes256-cbc", "3des-cbc"],
+    "mac_algs": ["hmac-sha2-256", "hmac-sha1"],
+}
+
+
+# 同一份精簡清單、只把 diffie-hellman-group1-sha1 移到最前面：有些 Vigor 韌體宣稱支援較新的金鑰交換，
+# 真的用上時卻卡住不回應（新版 PuTTY 連上去是黑畫面，ublink「PuTTY 連 Vigor SSH 22」把 Group 1 移到最上面就好）。
+# 只在預設順序逾時時才改用，並記住哪台要這樣（不讓每台都降到 1024 位元的 group1）。
+GROUP1_FIRST_SSH_ALGS: dict[str, list[str]] = {
+    **COMPACT_SSH_ALGS,
+    "kex_algs": ["diffie-hellman-group1-sha1"]
+                + [k for k in COMPACT_SSH_ALGS["kex_algs"] if k != "diffie-hellman-group1-sha1"],
+}
+KEX_PROFILES: dict[str, dict[str, list[str]]] = {"compact": COMPACT_SSH_ALGS, "group1_first": GROUP1_FIRST_SSH_ALGS}
+
+
+def kex_order(prefer: str | None) -> list[str]:
+    """先試記住的那種（預設 compact），逾時再試另一種。"""
+    first = prefer if prefer in KEX_PROFILES else "compact"
+    return [first] + [k for k in KEX_PROFILES if k != first]
+
+
+def host_key_fetch_args(server_host_key_algs: str | list[str] | None = None,
+                        algs: dict | None = None) -> dict[str, object]:
+    """`asyncssh.get_server_host_key` 要的相容參數。
+
+    ⚠️ 它自己的 `kex_algs`、`server_host_key_algs` 參數預設是空的，而且會**蓋掉** options 裡的同名設定：
+    只把 LEGACY_SSH_ALGS 塞進 options=，金鑰交換與主機金鑰演算法就退回 asyncssh 預設 → 只有
+    diffie-hellman-group1/14-sha1 的老設備、主機金鑰是 ssh-dss 的 DrayTek 都談不攏（客戶 2026-12-13
+    三台 Vigor 取不到主機金鑰；主控台的金鑰比對 2026-09-25 也踩過主機金鑰那一半）。這兩項一定要用參數傳。
+    """
+    a = algs or LEGACY_SSH_ALGS
+    return {
+        "options": asyncssh.SSHClientConnectionOptions(**a),
+        "kex_algs": a["kex_algs"],
+        "server_host_key_algs": server_host_key_algs or a["server_host_key_algs"],
+    }
 
 
 class SSHTunnelError(UiError, RuntimeError):
@@ -149,7 +199,7 @@ async def guard_ssh_target(host: str, port: int) -> None:
 
 
 async def fetch_host_key(
-    host: str, port: int = 22, timeout: float = TunnelConfig.timeout,
+    host: str, port: int = 22, timeout: float = TunnelConfig.timeout, algs: dict | None = None,
 ) -> dict[str, str]:
     """連到 host:port 取 server 的 public key，不做認證。
     給 TOFU 流程用 — 把 fingerprint 顯示給 user 確認。
@@ -166,12 +216,7 @@ async def fetch_host_key(
     await guard_ssh_target(host, port)
     try:
         async with asyncio.timeout(timeout):
-            key = await asyncssh.get_server_host_key(
-                host,
-                port=port,
-                # 相容老裝置：get_server_host_key 只吃 options=，把 legacy 演算法帶進去
-                options=asyncssh.SSHClientConnectionOptions(**LEGACY_SSH_ALGS),
-            )
+            key = await asyncssh.get_server_host_key(host, port=port, **host_key_fetch_args(algs=algs))
     except TimeoutError as exc:
         # 這一步是**整條路徑上第一個**連出去的動作，卻曾經是逾時最短的一個（8 秒，
         # 比真正連線的 15 秒還短）—— 於是「連得上、只是第一次慢」會被報成連不上。
@@ -287,3 +332,20 @@ async def open_tunnel(cfg: TunnelConfig) -> AsyncIterator[int]:
                              code="ssh_connect_timeout", seconds=cfg.timeout) from exc
     except asyncssh.Error as exc:
         raise SSHTunnelError(f"asyncssh error: {exc}") from exc
+
+
+async def fetch_host_key_with_fallback(host: str, port: int = 22, timeout: float = TunnelConfig.timeout,
+                                       prefer: str | None = None) -> dict[str, str]:
+    """`fetch_host_key` 用精簡清單；金鑰交換逾時就改用 group1 優先再試一次。回傳多一個 `kex`（成功的那種）。"""
+    last: SSHTunnelError | None = None
+    for name in kex_order(prefer):
+        try:
+            info = await fetch_host_key(host, port, timeout=timeout, algs=KEX_PROFILES[name])
+        except SSHTunnelError as exc:
+            if exc.code != "ssh_kex_timeout":
+                raise
+            last = exc
+            continue
+        return {**info, "kex": name}
+    assert last is not None
+    raise last

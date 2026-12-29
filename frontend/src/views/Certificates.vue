@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { apiErrMsg } from "@/api/client";
 import { srvText } from "@/utils/wsError";
 import { fmtDateTime } from "@/utils/datetime";
@@ -24,6 +24,8 @@ import { getCertExpiryDays } from "@/api/basic";
 import { autoSort } from "@/composables/useTableSort";
 import { useColumnPrefs } from "@/composables/useColumnPrefs";
 import { useTablePagination } from "@/composables/useTablePagination";
+import AgentTrustPicker from "@/components/AgentTrustPicker.vue";
+import { renderTlsState, useAgentTrust } from "@/composables/useAgentTrust";
 import { SUDO } from "@/utils/sudo";
 import ColumnPicker from "@/components/ColumnPicker.vue";
 import ExportButton from "@/components/ExportButton.vue";
@@ -49,6 +51,11 @@ function osText(ns: string, key: string): string {
 }
 const msg = useMessage();
 const router = useRouter();
+// ?tab=agents／push：從 IP 頁、裝置頁的「憑證派送」點過來時直接開到對應頁籤
+const route = useRoute();
+const TABS = ["certs", "agents", "push"];
+const tab = ref(TABS.includes(String(route.query.tab)) ? String(route.query.tab) : "certs");
+watch(() => route.query.tab, (v) => { if (TABS.includes(String(v))) tab.value = String(v); });
 const links = useEntityLinks(router);
 
 const certs = ref<Certificate[]>([]);
@@ -67,13 +74,27 @@ async function loadDeviceOptions() {
 
 // ── 篩選 ──
 const certFilter = ref("");
+// 依簽發者篩選：CA 出事要全面換憑證時，第一個問題就是「哪些是這家簽的」（2026-11-03）
+const certIssuerFilter = ref<string | null>(null);
+const issuerKey = (c: Certificate) => c.current_is_self_signed
+  ? t("certs.issuer_self") : (c.current_issuer_org || c.current_issuer_name || "");
+const issuerOptions = computed(() => {
+  const n = new Map<string, number>();
+  for (const c of certs.value) { const k = issuerKey(c); if (k) n.set(k, (n.get(k) ?? 0) + 1); }
+  return [...n.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([k, cnt]) => ({ label: `${k}（${cnt}）`, value: k }));
+});
 const agentFilter = ref("");
 const agentCertFilter = ref<string | null>(null);  // 依「可取憑證」篩選代理
 const certsFiltered = computed(() => {
   const q = certFilter.value.trim().toLowerCase();
-  if (!q) return certs.value;
-  return certs.value.filter((c) =>
-    c.name.toLowerCase().includes(q) || (c.domains ?? []).some((d) => d.toLowerCase().includes(q)));
+  const iss = certIssuerFilter.value;
+  return certs.value.filter((c) => {
+    if (iss && issuerKey(c) !== iss) return false;
+    if (!q) return true;
+    return c.name.toLowerCase().includes(q) || (c.domains ?? []).some((d) => d.toLowerCase().includes(q))
+      || (c.current_issuer ?? "").toLowerCase().includes(q);
+  });
 });
 const agentsFiltered = computed(() => {
   const q = agentFilter.value.trim().toLowerCase();
@@ -108,8 +129,10 @@ async function loadServerVersion() {
     serverAgentVersionWin.value = sv.windows_version ?? null; }
   catch { /* 非致命 */ }
 }
+// 安裝指令要怎麼確認連到的是真的 jt-ipam（2026-11-04）：見 useAgentTrust
+const trust = useAgentTrust();
 onMounted(() => {
-  void loadGlobalWarnDays(); loadCerts(); loadAgents(); loadServerVersion(); loadDeviceOptions(); });
+  void loadGlobalWarnDays(); loadCerts(); loadAgents(); loadServerVersion(); loadDeviceOptions(); void trust.load(); });
 
 // 代理有兩支（Linux 純 bash / Windows PowerShell）。這個選擇貫穿安裝說明、
 // 支援清單、profile 選項與設定檔產生器 —— 宣告放最前面，因為底下多個 computed 都靠它。
@@ -142,6 +165,9 @@ const PROFILE_OPTIONS_WINDOWS = ["iis", "winrm", "rdp", "store", "files"];
 const PROFILE_OPTIONS = computed(() => isWin.value ? PROFILE_OPTIONS_WINDOWS : PROFILE_OPTIONS_LINUX);
 // IIS 繫結：位址:埠（位址是 IP → 非 SNI；是主機名稱 → SNI）
 const genWinBinding = ref("0.0.0.0:443");
+// Linux：換上後連過去確認的位址（host:port[@連線位址]）。只在有填時才確認 nginx 這類多站台服務；
+// Proxmox / Cockpit / Webmin 一個埠只送一張憑證，代理預設就會確認 127.0.0.1
+const genVerify = ref("");
 const WIN_AGENT = 'C:\\Program Files\\jt-ipam-cert-agent\\jt_ipam_cert_agent.ps1';
 const dryRunCmd = computed(() => isWin.value
   ? `powershell -ExecutionPolicy Bypass -File "${WIN_AGENT}" -DryRun -DebugLog`
@@ -154,7 +180,7 @@ const genAgentName = ref("");
 const genScopeIds = ref<string[]>([]);
 const genCerts = ref<string[]>([]);
 const genProfiles = ref<string[]>([]);
-const genManual = ref({ cert: "", fullchain: "", key: "", chain: "", crt: "", combined: "", reload: "", test: "" });
+const genManual = ref({ cert: "", fullchain: "", key: "", chain: "", crt: "", combined: "", reload: "", test: "", verify: "" });
 // 此代理 scope 內的憑證（依名稱）
 const genCertOptions = computed(() =>
   certs.value.filter(c => genScopeIds.value.includes(c.id)).map(c => ({ label: c.name, value: c.name })));
@@ -165,7 +191,8 @@ function openGen(a: CertAgent) {
   genAgentName.value = a.name;
   genScopeIds.value = (a.scope_cert_ids ?? []).map(String);
   genCerts.value = []; genProfiles.value = [];
-  genManual.value = { cert: "", fullchain: "", key: "", chain: "", crt: "", combined: "", reload: "", test: "" };
+  genManual.value = { cert: "", fullchain: "", key: "", chain: "", crt: "", combined: "", reload: "", test: "", verify: "" };
+  genVerify.value = "";
   showGen.value = true;
 }
 // 各 profile 預設寫入的檔案（kind → 完整路徑），與 agent 端 profile_spec 一致。
@@ -256,6 +283,9 @@ const genConfig = computed(() => {
       if (isWin.value && prof === "iis" && genWinBinding.value) {
         lines.push(`DEPLOY_${n}_BINDING=${genWinBinding.value}`);
       }
+      if (!isWin.value && genVerify.value.trim() && prof !== "files") {
+        lines.push(`DEPLOY_${n}_VERIFY=${genVerify.value.trim()}`);
+      }
       lines.push("");
       n++;
     }
@@ -270,6 +300,7 @@ const genConfig = computed(() => {
     if (m.key) lines.push(`DEPLOY_${n}_KEY=${m.key}`);
     if (m.reload) lines.push(`DEPLOY_${n}_RELOAD=${m.reload}`);
     if (m.test) lines.push(`DEPLOY_${n}_TEST=${m.test}`);
+    if (m.verify) lines.push(`DEPLOY_${n}_VERIFY=${m.verify}`);
   }
   return lines.join("\n").trim();
 });
@@ -384,7 +415,11 @@ async function doCreate() {
 // ── 上傳新版 ──
 const showUpload = ref(false);
 const uploadTarget = ref<Certificate | null>(null);
-const upMode = ref<"file" | "paste">("file");
+const upMode = ref<"file" | "paste" | "pfx">("file");
+const upPfx = ref<File | null>(null);
+const upPfxPassword = ref("");
+// 已經有版本時私鑰可以留空：沿用目前版本的私鑰（CA 重新簽發多半沿用原本的 CSR）
+const keyOptional = computed(() => (uploadTarget.value?.version_count ?? 0) > 0);
 const upCert = ref<File | null>(null);
 const upKey = ref<File | null>(null);
 const upChain = ref<File | null>(null);
@@ -395,32 +430,38 @@ const upAllowExpired = ref(false);
 const upBusy = ref(false);
 function openUpload(c: Certificate) {
   uploadTarget.value = c; upMode.value = "file";
-  upCert.value = upKey.value = upChain.value = null;
+  upCert.value = upKey.value = upChain.value = upPfx.value = null; upPfxPassword.value = "";
   pasteCert.value = pasteKey.value = pasteChain.value = "";
   upAllowExpired.value = false; showUpload.value = true;
 }
-function pick(ev: Event, slot: "cert" | "key" | "chain") {
+function pick(ev: Event, slot: "cert" | "key" | "chain" | "pfx") {
   const f = (ev.target as HTMLInputElement).files?.[0] ?? null;
-  if (slot === "cert") upCert.value = f; else if (slot === "key") upKey.value = f; else upChain.value = f;
+  if (slot === "cert") upCert.value = f; else if (slot === "key") upKey.value = f;
+  else if (slot === "pfx") upPfx.value = f; else upChain.value = f;
 }
 function _pem(text: string, name: string): File {
   return new File([text], name, { type: "application/x-pem-file" });
 }
 async function doUpload() {
   if (!uploadTarget.value) return;
-  let cert: File | null, key: File | null, chain: File | null;
-  if (upMode.value === "paste") {
-    if (!pasteCert.value.trim() || !pasteKey.value.trim()) { msg.warning(t("certs.need_cert_key")); return; }
+  let cert: File | null = null, key: File | null = null, chain: File | null = null, pfx: File | null = null;
+  const needKey = () => { msg.warning(t(keyOptional.value ? "certs.need_cert" : "certs.need_cert_key")); };
+  if (upMode.value === "pfx") {
+    if (!upPfx.value) { msg.warning(t("certs.need_pfx")); return; }
+    pfx = upPfx.value;
+  } else if (upMode.value === "paste") {
+    if (!pasteCert.value.trim() || (!pasteKey.value.trim() && !keyOptional.value)) { needKey(); return; }
     cert = _pem(pasteCert.value, "cert.pem");
-    key = _pem(pasteKey.value, "key.pem");
+    key = pasteKey.value.trim() ? _pem(pasteKey.value, "key.pem") : null;
     chain = pasteChain.value.trim() ? _pem(pasteChain.value, "chain.pem") : null;
   } else {
-    if (!upCert.value || !upKey.value) { msg.warning(t("certs.need_cert_key")); return; }
+    if (!upCert.value || (!upKey.value && !keyOptional.value)) { needKey(); return; }
     cert = upCert.value; key = upKey.value; chain = upChain.value;
   }
   upBusy.value = true;
   try {
-    await uploadVersion(uploadTarget.value.id, { cert, key, chain }, upAllowExpired.value);
+    await uploadVersion(uploadTarget.value.id,
+      { cert, key, chain, pfx, pfxPassword: upPfxPassword.value }, upAllowExpired.value);
     showUpload.value = false; await loadCerts(); msg.success(t("certs.uploaded"));
   } catch (e: any) { msg.error(e?.response?.data?.detail ?? t("errors.server")); }
   finally { upBusy.value = false; }
@@ -645,19 +686,18 @@ const serverOrigin = window.location.origin;
 const installerOneLiner = computed(() => {
   const key = newKey.value || `<${t("certs.key_placeholder")}>`;
   if (isWin.value) {
-    // iex 收不到 -switch，所以旗標一律走環境變數；自簽憑證要先關掉驗證才抓得到 installer
-    return `[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}\n`
-      + `$env:JT_IPAM_SERVER='${serverOrigin}'; $env:JT_IPAM_AGENT_KEY='${key}'; $env:JT_IPAM_INSECURE='1'\n`
+    // iex 收不到 -switch，所以旗標一律走環境變數
+    return `$env:JT_IPAM_SERVER='${serverOrigin}'; $env:JT_IPAM_AGENT_KEY='${key}'\n` + trust.windows.value
       + `iwr -UseBasicParsing "$env:JT_IPAM_SERVER/api/v1/cert-agents/installer.ps1" | iex`;
   }
-  return `curl -fsSLk ${serverOrigin}/api/v1/cert-agents/installer.sh | ${SUDO} env `
-    + `JT_IPAM_URL=${serverOrigin} JT_IPAM_AGENT_KEY=${key} JT_IPAM_INSECURE=1 bash`;
+  const [flags, env] = trust.linux.value;
+  return `curl ${flags} ${serverOrigin}/api/v1/cert-agents/installer.sh | ${SUDO} env `
+    + `JT_IPAM_URL=${serverOrigin} JT_IPAM_AGENT_KEY=${key}${env} bash`;
 });
 const uninstallOneLiner = computed(() => isWin.value
-  ? `[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}\n`
-    + `$env:JT_IPAM_UNINSTALL='1'\n`
+  ? trust.windows.value + `$env:JT_IPAM_UNINSTALL='1'\n`
     + `iwr -UseBasicParsing "${serverOrigin}/api/v1/cert-agents/installer.ps1" | iex`
-  : `curl -fsSLk ${serverOrigin}/api/v1/cert-agents/installer.sh | ${SUDO} env JT_IPAM_UNINSTALL=1 bash`);
+  : `curl ${trust.linux.value[0]} ${serverOrigin}/api/v1/cert-agents/installer.sh | ${SUDO} env JT_IPAM_UNINSTALL=1 bash`);
 const configExampleLinux = `# ── 快速模式（優先）：只設憑證 + 服務 ──
 # 代理會把憑證寫到固定路徑並自動重載，你再把服務設定指過去：
 DEPLOY_1_CERT=wildcard-example-com
@@ -679,6 +719,10 @@ DEPLOY_1_BINDING=0.0.0.0:443
 # ── 只匯入憑證存放區（Exchange / RD 閘道 / 自家程式自己指定 thumbprint）──
 DEPLOY_2_CERT=wildcard-example-com
 DEPLOY_2_PROFILE=store
+
+# 憑證鏈：中繼憑證會自動放進「中繼憑證授權單位」。根憑證預設不裝；
+# 企業自己的私有 CA 才需要加這行，放進「受信任的根憑證授權單位」（公開 CA 的根 Windows 本來就有）：
+#   DEPLOY_2_INSTALL_ROOT=true
 
 # ── 寫成檔案（給會讀 PEM / PFX 的軟體）──
 DEPLOY_3_CERT=wildcard-example-com
@@ -710,13 +754,14 @@ function actBtn(icon: any, label: string, onClick: () => void, props: Record<str
 }
 
 // ── 憑證表格欄位 + 顯示偏好 ──
-const CERT_KEYS = ["name", "domains", "exp_date", "days_left", "version_count", "source", "actions"];
+const CERT_KEYS = ["name", "domains", "issuer", "exp_date", "days_left", "version_count", "source", "actions"];
 const certPg = useTablePagination();
 const agentPg = useTablePagination();
 const certPrefs = useColumnPrefs("certificates", CERT_KEYS, CERT_KEYS);
 const certPickerItems = computed(() => [
   { key: "name", label: t("cols.name") },
   { key: "domains", label: t("certs.domains") },
+  { key: "issuer", label: t("certFiles.issuer") },
   { key: "exp_date", label: t("certs.expiry_date") },
   { key: "days_left", label: t("certs.days_remaining") },
   { key: "version_count", label: t("certs.versions") },
@@ -726,13 +771,14 @@ const certPickerItems = computed(() => [
 const certExportCols = computed(() => [
   { key: "name", label: t("cols.name") },
   { key: "domains", label: t("certs.domains") },
+  { key: "issuer", label: t("certFiles.issuer") },
   { key: "exp_date", label: t("certs.expiry_date") },
   { key: "days_left", label: t("certs.days_remaining") },
   { key: "version_count", label: t("certs.versions") },
   { key: "source", label: t("certSource.col_source") },
 ]);
 const certExportRows = computed(() => certsFiltered.value.map((c) => ({
-  name: c.name, domains: (c.domains ?? []).join("、"),
+  name: c.name, domains: (c.domains ?? []).join("、"), issuer: c.current_issuer ?? "",
   exp_date: c.current_not_after ? fmtDateTime(c.current_not_after).slice(0, 10) : "",
   days_left: c.current_days_remaining != null ? String(c.current_days_remaining) : "",
   version_count: String(c.version_count),
@@ -745,6 +791,14 @@ const certColsAll = computed<DataTableColumns<Certificate>>(() => autoSort([
     sorter: (a, b) => (a.domains?.[0] ?? "").localeCompare(b.domains?.[0] ?? ""),
     render: (c) => h(NSpace, { size: 4 }, () => (c.domains ?? []).slice(0, 4).map(d =>
       h(NTag, { size: "small" }, () => d))) },
+  { title: t("certFiles.issuer"), key: "issuer", minWidth: 250, ellipsis: { tooltip: false },
+    sorter: (a, b) => (a.current_issuer_name ?? "").localeCompare(b.current_issuer_name ?? ""),
+    render: (c) => c.current_issuer_name
+      ? h(NTooltip, null, {
+          trigger: () => h("span", { "data-testid": "cert-issuer" }, c.current_is_self_signed
+            ? t("certs.issuer_self") : (c.current_issuer_name ?? "")),
+          default: () => c.current_issuer ?? "" })
+      : h("span", { style: "opacity:.5" }, "—") },
   { title: t("certs.expiry_date"), key: "exp_date", width: 120,
     sorter: (a, b) => (a.current_not_after ?? "").localeCompare(b.current_not_after ?? ""),
     render: expDateCell },
@@ -759,7 +813,7 @@ const certColsAll = computed<DataTableColumns<Certificate>>(() => autoSort([
         ? h("span", { style: "opacity:.5" }, "—")
         : h(NTag, { size: "small", type: c.last_fetch_error ? "error" : "info" },
             () => c.source_type.toUpperCase()) },
-  { title: t("cols.actions"), key: "actions", className: "col-actions", width: 248, fixed: "right",
+  { title: t("cols.actions"), key: "actions", className: "col-actions", width: 296, fixed: "right",
     render: (c) => h("div", { style: "padding-right:8px" }, h(NSpace, { size: 2, wrapItem: false, wrap: false }, () => [
       c.version_count > 0
         ? actBtn(ExportIcon, t("certFiles.title"), () => openFiles(c))
@@ -787,13 +841,14 @@ const certCols = computed<DataTableColumns<Certificate>>(() =>
   certPrefs.orderColumns(certColsAll.value.filter((c: any) => certPrefs.visibleKeys.value.includes(c.key))));
 
 // ── 派送代理表格欄位 + 顯示偏好 ──
-const AGENT_KEYS = ["name", "enabled", "scope", "agent_version", "source_ip", "last_seen_at", "reported", "actions"];
+const AGENT_KEYS = ["name", "enabled", "scope", "agent_version", "tls", "source_ip", "last_seen_at", "reported", "actions"];
 const agentPrefs = useColumnPrefs("cert_agents", AGENT_KEYS, AGENT_KEYS);
 const agentPickerItems = computed(() => [
   { key: "name", label: t("cols.name") },
   { key: "enabled", label: t("cols.enabled") },
   { key: "scope", label: t("certs.scope") },
   { key: "agent_version", label: t("cols.version") },
+  { key: "tls", label: t("certTrust.col") },
   { key: "source_ip", label: t("cols.source_ip") },
   { key: "last_seen_at", label: t("cols.last_report") },
   { key: "reported", label: t("certs.deployed") },
@@ -805,6 +860,7 @@ const agentExportCols = computed(() => [
   { key: "enabled", label: t("cols.enabled") },
   { key: "scope", label: t("certs.scope") },
   { key: "agent_version", label: t("cols.version") },
+  { key: "tls", label: t("certTrust.col") },
   { key: "source_ip", label: t("cols.source_ip") },
   { key: "last_seen_at", label: t("cols.last_report") },
   { key: "reported", label: t("certs.deployed") },
@@ -817,6 +873,7 @@ const agentExportRows = computed(() => agentsFiltered.value.map((a) => {
     name: a.name, enabled: a.enabled ? "Y" : "N",
     scope: scopeNames.join("、"),
     agent_version: a.agent_version ? `v${a.agent_version}` : "",
+    tls: a.last_seen_at ? t(`certTrust.state_${a.tls_mode ?? "legacy"}`) : "",
     source_ip: a.last_source_ip ?? "",
     last_seen_at: a.last_seen_at ? fmtDateTime(a.last_seen_at) : "",
     reported: `${ok} / ${reps.length}`,
@@ -846,6 +903,10 @@ const agentColsAll = computed<DataTableColumns<CertAgent>>(() => autoSort([
         default: () => names.join("、"),
       });
     } },
+  { title: t("certTrust.col"), key: "tls", width: 130,
+    sorter: (a, b) => (a.tls_mode ?? "").localeCompare(b.tls_mode ?? ""),
+    render: (a) => renderTlsState(!!a.last_seen_at, a.tls_mode, "cert-agent-tls", (st) => t(`certTrust.hint_${st}`), t,
+                                  () => viewAgent(a)) },
   { title: t("cols.version"), key: "agent_version", width: 120,
     render: (a) => {
       if (!a.agent_version) return "—";
@@ -896,11 +957,16 @@ const agentColsAll = computed<DataTableColumns<CertAgent>>(() => autoSort([
       // hover 顯示實際派送了哪些憑證 / 服務與狀態
       return h(NTooltip, null, {
         trigger: () => h("span", { style: "border-bottom:1px dotted currentColor;cursor:help" }, label),
-        default: () => h("div", { style: "display:flex;flex-direction:column;gap:3px" },
-          reps.map(d => h("div", { style: "display:flex;align-items:center;gap:6px;white-space:nowrap" }, [
-            h(NTag, { size: "tiny", type: d.status === "ok" ? "success" : "warning", bordered: false },
-              () => d.status ?? "?"),
-            h("span", `${d.cert ?? "?"} / ${d.profile ?? "?"}`),
+        // 代理回報的訊息一起列：失敗原因（確認失敗已換回、config-test 失敗）與「已確認」都在這裡
+        default: () => h("div", { style: "display:flex;flex-direction:column;gap:6px;max-width:520px" },
+          reps.map(d => h("div", { "data-testid": "cert-agent-report-line" }, [
+            h("div", { style: "display:flex;align-items:center;gap:6px;white-space:nowrap" }, [
+              h(NTag, { size: "tiny", bordered: false,
+                        type: d.status === "ok" ? "success" : d.status === "failed" ? "error" : "warning" },
+                () => d.status ?? "?"),
+              h("span", `${d.cert ?? "?"} / ${d.profile ?? "?"}`),
+            ]),
+            d.message ? h("div", { style: "font-size:12px;opacity:.8;margin-left:2px;word-break:break-word" }, d.message) : null,
           ]))),
       });
     } },
@@ -927,7 +993,7 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
       </n-space>
     </template>
 
-    <n-tabs type="line" animated>
+    <n-tabs v-model:value="tab" type="line" animated>
       <!-- 憑證 -->
       <n-tab-pane name="certs">
         <template #tab><n-icon :component="LockIcon" style="margin-right:5px" />{{ t('certs.tab_certs') }}</template>
@@ -940,6 +1006,8 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
                      :placeholder="t('certs.filter_name')" style="width: 220px">
               <template #prefix><n-icon :component="SearchIcon" /></template>
             </n-input>
+            <n-select v-model:value="certIssuerFilter" :options="issuerOptions" clearable filterable
+                      :placeholder="t('certs.filter_issuer')" style="width: 240px" data-testid="cert-issuer-filter" />
           </n-space>
           <n-space :size="8">
             <ExportButton :columns="certExportCols" :rows="certExportRows" filename="certificates"
@@ -953,7 +1021,7 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
           </n-space>
         </n-space>
         <n-data-table :columns="certCols" :data="certsFiltered" :loading="loading" size="small"
-                      :scroll-x="1008" :pagination="certPg" :row-key="(r:Certificate) => r.id" />
+                      :scroll-x="1306" :pagination="certPg" :row-key="(r:Certificate) => r.id" />
       </n-tab-pane>
 
       <!-- 派送代理 -->
@@ -990,11 +1058,11 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
             </n-button>
           </n-space>
         </n-space>
-        <n-data-table :columns="agentCols" :data="agentsFiltered" size="small" :scroll-x="1041" :pagination="agentPg" :row-key="(r:CertAgent) => r.id" />
+        <n-data-table :columns="agentCols" :data="agentsFiltered" size="small" :scroll-x="1171" :pagination="agentPg" :row-key="(r:CertAgent) => r.id" />
       </n-tab-pane>
       <!-- 推送到設備（0227）：伺服器主動把憑證推到防火牆，不用裝代理 -->
       <n-tab-pane name="push" display-directive="show:lazy">
-        <template #tab><n-icon :component="FirewallIcon" style="margin-right:5px" />{{ t('certpush.tab') }}</template>
+        <template #tab><n-icon :component="FirewallIcon" style="margin-right:5px" />{{ t('certpush.tab') }}<n-tag size="small" type="warning" :bordered="false" style="margin-left:6px" data-testid="certpush-beta">Beta</n-tag></template>
         <CertPushTargets :cert-options="certOptions" />
       </n-tab-pane>
     </n-tabs>
@@ -1036,7 +1104,9 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
     </n-alert>
     <template #footer>
       <n-space justify="end">
-        <n-button size="small" @click="pfxAsk = null">{{ t("common.cancel") }}</n-button>
+        <n-button size="small" @click="pfxAsk = null">
+          <template #icon><n-icon :component="CancelIcon" /></template>{{ t("common.cancel") }}
+        </n-button>
         <n-button size="small" type="primary" :disabled="pfxMismatch" @click="confirmPfx">
           <template #icon><n-icon :component="ExportIcon" /></template>{{ t("certFiles.download") }}
         </n-button>
@@ -1107,12 +1177,25 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
     <n-radio-group v-model:value="upMode" size="small" style="margin-bottom: 12px">
       <n-radio-button value="file">{{ t("certs.mode_file") }}</n-radio-button>
       <n-radio-button value="paste">{{ t("certs.mode_paste") }}</n-radio-button>
+      <n-radio-button value="pfx" data-testid="cert-up-mode-pfx">{{ t("certs.mode_pfx") }}</n-radio-button>
     </n-radio-group>
-    <n-form v-if="upMode === 'file'">
+    <n-alert v-if="keyOptional && upMode !== 'pfx'" type="info" :bordered="false" :show-icon="false"
+             style="margin-bottom: 12px" data-testid="cert-up-key-optional">{{ t("certs.key_optional_hint") }}</n-alert>
+    <n-form v-if="upMode === 'pfx'">
+      <n-form-item :label="t('certs.pfx_file')">
+        <input type="file" accept=".pfx,.p12" data-testid="cert-up-pfx" @change="(e) => pick(e, 'pfx')" />
+      </n-form-item>
+      <n-form-item :label="t('certs.pfx_password')">
+        <n-input v-model:value="upPfxPassword" type="password" show-password-on="click"
+                 :input-props="{ autocomplete: 'off' }" data-testid="cert-up-pfx-password" />
+      </n-form-item>
+      <div style="font-size: 12px; opacity: .7; margin: -8px 0 8px">{{ t("certs.pfx_hint") }}</div>
+    </n-form>
+    <n-form v-else-if="upMode === 'file'">
       <n-form-item :label="t('certs.crt_file')">
         <input type="file" accept=".crt,.pem,.cer" @change="(e) => pick(e, 'cert')" />
       </n-form-item>
-      <n-form-item :label="t('certs.key_file')">
+      <n-form-item :label="keyOptional ? t('certs.key_file_optional') : t('certs.key_file')">
         <input type="file" accept=".key,.pem" @change="(e) => pick(e, 'key')" />
       </n-form-item>
       <n-form-item :label="t('certs.chain_file')">
@@ -1124,7 +1207,7 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
         <n-input v-model:value="pasteCert" type="textarea" :rows="4"
                  placeholder="-----BEGIN CERTIFICATE-----" />
       </n-form-item>
-      <n-form-item :label="t('certs.key_file')">
+      <n-form-item :label="keyOptional ? t('certs.key_file_optional') : t('certs.key_file')">
         <n-input v-model:value="pasteKey" type="textarea" :rows="4"
                  placeholder="-----BEGIN PRIVATE KEY-----" />
       </n-form-item>
@@ -1135,7 +1218,14 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
     </n-form>
     <n-checkbox v-model:checked="upAllowExpired">{{ t("certs.allow_expired") }}</n-checkbox>
     <template #footer>
-      <n-button type="primary" :loading="upBusy" @click="doUpload">{{ t("certs.upload") }}</n-button>
+      <n-space justify="end">
+        <n-button @click="showUpload = false">
+          <template #icon><n-icon :component="CancelIcon" /></template>{{ t("common.cancel") }}
+        </n-button>
+        <n-button type="primary" :loading="upBusy" :disabled="upBusy" data-testid="cert-up-submit" @click="doUpload">
+          <template #icon><n-icon :component="ImportIcon" /></template>{{ t("certs.upload") }}
+        </n-button>
+      </n-space>
     </template>
   </n-modal>
 
@@ -1157,7 +1247,14 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
       </n-form-item>
     </n-form>
     <template #footer>
-      <n-button type="primary" @click="doSelf">{{ selfRenew ? t("certs.renew_action") : t("certs.generate") }}</n-button>
+      <n-space justify="end">
+        <n-button @click="showSelf = false">
+          <template #icon><n-icon :component="CancelIcon" /></template>{{ t("common.cancel") }}
+        </n-button>
+        <n-button type="primary" @click="doSelf">
+          <template #icon><n-icon :component="selfRenew ? RefreshIcon : TokenIcon" /></template>{{ selfRenew ? t("certs.renew_action") : t("certs.generate") }}
+        </n-button>
+      </n-space>
     </template>
   </n-modal>
 
@@ -1226,7 +1323,9 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
             </span>
             <n-popconfirm v-if="pinnedFingerprint" @positive-click="forgetHostKey">
               <template #trigger>
-                <n-button size="tiny" secondary data-testid="cert-src-forget-host-key">{{ t("certSource.host_key_forget") }}</n-button>
+                <n-button size="tiny" secondary data-testid="cert-src-forget-host-key">
+                  <template #icon><n-icon :component="RefreshIcon" /></template>{{ t("certSource.host_key_forget") }}
+                </n-button>
               </template>
               {{ t("certSource.host_key_forget_confirm") }}
             </n-popconfirm>
@@ -1270,9 +1369,10 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
           </n-button>
         </n-space>
       </n-alert>
+      <AgentTrustPicker :trust="trust" />
       <div style="font-weight: 600; margin: 4px 0 6px">{{ t("certHelp.oneliner_label") }}</div>
       <n-space align="center" :wrap="false" :size="8">
-        <code class="help-code">{{ installerOneLiner }}</code>
+        <code class="help-code" data-testid="cert-install-oneliner">{{ installerOneLiner }}</code>
         <n-button size="small" secondary @click="copy(installerOneLiner)">
           <template #icon><n-icon :component="CopyIcon" /></template>{{ t("certHelp.copy") }}
         </n-button>
@@ -1462,6 +1562,14 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
         <div class="help-note" style="margin-top:4px">{{ t("certGen.binding_hint") }}</div>
       </div>
     </n-form-item>
+    <n-form-item v-if="!isWin && genProfiles.length" :label="t('certGen.verify')"
+                 :show-feedback="false" style="margin-top:8px">
+      <div style="width:100%">
+        <n-input v-model:value="genVerify" clearable placeholder="www.example.com:443@127.0.0.1"
+                 data-testid="cert-gen-verify" />
+        <div class="help-note" style="margin-top:4px">{{ t("certGen.verify_hint") }}</div>
+      </div>
+    </n-form-item>
 
     <n-collapse style="margin-top:12px">
       <n-collapse-item :title="t('certGen.advanced')" name="adv">
@@ -1486,6 +1594,8 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
           <n-input v-model:value="genManual.combined" placeholder="COMBINED" />
           <n-input v-model:value="genManual.test" :placeholder="t('certGen.test_ph')" />
         </n-space>
+        <n-input v-model:value="genManual.verify" style="margin-top:8px"
+                 :placeholder="t('certGen.verify_ph')" />
       </n-collapse-item>
     </n-collapse>
 
@@ -1558,8 +1668,12 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
       </n-space>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" @click="showWarn = false">{{ t("common.cancel") }}</n-button>
-          <n-button size="small" type="primary" @click="saveWarn">{{ t("common.save") }}</n-button>
+          <n-button size="small" @click="showWarn = false">
+            <template #icon><n-icon :component="CancelIcon" /></template>{{ t("common.cancel") }}
+          </n-button>
+          <n-button size="small" type="primary" @click="saveWarn">
+            <template #icon><n-icon :component="SaveIcon" /></template>{{ t("common.save") }}
+          </n-button>
         </n-space>
       </template>
     </n-modal>
@@ -1577,7 +1691,7 @@ const agentCols = computed<DataTableColumns<CertAgent>>(() =>
 .help-step-title { font-weight: 600; line-height: 1.6; }
 .help-code {
   display: block;            /* 改 block：padding 對每一行一致，第一行不再被縮排 */
-  flex: 1; min-width: 0; word-break: break-all;
+  flex: 1; min-width: 0; word-break: break-all; white-space: pre-wrap;  /* 多行指令（Windows）手動反白複製也保有換行 */
   background: var(--n-color-embedded, rgba(0,0,0,.05)); padding: 9px 10px;
   border-radius: 6px; font-size: 12px; line-height: 1.5;
 }

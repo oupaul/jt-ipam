@@ -40,12 +40,18 @@ the uuid is only compared on this host and is never forwarded, stored or logged.
 anything that disconnects a session or changes client settings. Switched off: the port is not opened.
 
 Auto-update: each poll returns the server's agent.py sha256. If it differs from this running copy, the
-agent downloads the new agent.py (checked against that sha256), overwrites itself and re-executes.
+agent downloads the new agent.py and agent.py.sig, and only installs it (then re-executes) when the
+signature verifies against the jt-ipam signing key built into this file.
 
 Environment variables (/etc/jt-ipam-rustdesk-agent.env):
   JT_IPAM_URL           e.g. https://ipam.example.com    (required)
   JT_IPAM_AGENT_KEY     agent key of this RustDesk server, shown in jt-ipam (required)
-  JT_IPAM_INSECURE      =1 to skip TLS verification (self-signed server)
+  JT_IPAM_PIN           sha256//<base64> of the jt-ipam server's public key (the install command shown in
+                        jt-ipam sets it): talk only to that server, also with a self-signed certificate
+  JT_IPAM_INSECURE      =1 to skip TLS verification entirely (not recommended; use JT_IPAM_PIN)
+  JT_IPAM_AUTO_PIN      =0 to keep the settings above as they are. By default an agent that does not verify
+                        jt-ipam switches to verifying it by itself and follows a certificate change signed by
+                        this jt-ipam (what it learned is kept in jt-ipam-trust next to this program)
   JT_IPAM_AUTO_UPDATE   =0 to disable self-update (default on)
   JT_IPAM_RUSTDESK_DIR  hbbs working directory when it is not the official deb's /var/lib/rustdesk-server
   JT_RD_ALLOW_DELETE    =1 to allow deleting old registrations (written by the installer's --allow-delete)
@@ -54,6 +60,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import hmac
 import http.server
 import ipaddress
@@ -74,7 +81,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-AGENT_VERSION = "1.2.0"
+AGENT_VERSION = "1.4.0"
 SERVER = os.environ.get("JT_IPAM_URL", "").rstrip("/")
 KEY = os.environ.get("JT_IPAM_AGENT_KEY", "")
 INSECURE = os.environ.get("JT_IPAM_INSECURE", "") in ("1", "true", "yes")
@@ -85,14 +92,269 @@ POLL_SECONDS_RANGE = (5, 300)
 API_BASE = "/api/v1/rustdesk/agent"
 
 
+# ── 伺服器身分（2026-11-04）──────────────────────────────────────────────────
+# 安裝指令帶 jt-ipam 憑證公鑰的指紋（JT_IPAM_PIN=sha256//<base64>，跟 curl --pinnedpubkey 同格式）：代理只跟
+# 出示這把公鑰的伺服器講話，握手完、送出金鑰之前就比對。沒有指紋時用系統 CA 驗證；JT_IPAM_INSECURE 才完全不驗。
+# 以前的安裝指令一律 INSECURE：能攔截網路的人可以假冒 jt-ipam，拿走金鑰、推一支以 root 執行的「新版代理」。
+# 這一段在掃描代理與 RustDesk 代理裡一字不差（tests/test_python_agent_trust.py 比對）。
+PIN = os.environ.get("JT_IPAM_PIN", "").strip()
+# 自我更新只裝用 jt-ipam 簽章金鑰簽過的版本（RSA-3072、PKCS#1 v1.5、SHA-256；私鑰不在程式庫裡）
+AGENT_SIGNING_N = int.from_bytes(base64.b64decode(
+    "58yoM59293eHgMFKcrE6nWfpIWVQqHr7SJIhyXmCjaAQVoqwCY2VNqinJIMGGDE2wAiKKjxm8xSi+0Cx89/fF/hNAs59s+T9m8q4pV7f39QW/AeREcMj+1qk3Y+f4XbarAh2kd82f9eNx4mQ7P+1AIpyFTfPRsX/lzcNVZ8L9PcwgOA08qydmiuJ0yLNR987OMaWuc2wRIXjcYmwjYLXrpqxDC+jCccY2Ni25nCrJzJIoqGbhWJP5Ddu3lq/gD37DiNoqmleNYiDeEAM1/w7LtplmMF0Pn4QsMvcRzgORMwYoBFrT09ouC3iKiIcZNlDnlg9dBvpE1QmyY2EwLVxS7Y+FmMPyfgTvKQyT2s63+3KrXhR3nOESdfolZdbjW09dEybI6TPSRjAlQKl7cuIKyJeySlxeFu4ARscP6HcmoBNVpqLZP2epoDz0mORCeGG9U2K4yDDHZwrmI+U+/BvO7LX+hO8YXbYeONCuztgg1MiwFyWdPk+xg0/jC651a2N"), "big")
+AGENT_SIGNING_E = 65537
+_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def _tls_mode() -> str:
+    """回報給伺服器（X-Agent-Tls）：pinned / ca / insecure。http 根本沒加密，算 insecure。"""
+    if not SERVER.startswith("https"):
+        return "insecure"
+    return "pinned" if PIN else ("insecure" if INSECURE else "ca")
+
+
 def _ctx() -> ssl.SSLContext | None:
     if not SERVER.startswith("https"):
         return None
     ctx = ssl.create_default_context()
-    if INSECURE:
+    # 代理連回伺服器一律 TLS 1.2 以上（CodeQL #43）。Python 3.10 起預設就是，明寫出來不靠預設值
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if PIN or INSECURE:
+        # 釘選時身分由 _check_pin 比對公鑰（自簽憑證、用 IP 連都可以）；只有 INSECURE 是真的不驗
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     return ctx
+
+
+def _der_tlv(der: bytes, i: int) -> tuple[int, int, int]:
+    """DER 的一個 TLV → (tag, 內容起點, 結尾)。"""
+    tag, n = der[i], der[i + 1]
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(der[i:i + k], "big")
+        i += k
+    return tag, i, i + n
+
+
+def _spki_pin(der: bytes) -> str:
+    """憑證 DER → sha256//<base64>（SubjectPublicKeyInfo 的 SHA-256）。標準函式庫取不出公鑰，自己走 X.509 結構。"""
+    _, i, _ = _der_tlv(der, 0)                 # Certificate
+    _, i, _ = _der_tlv(der, i)                 # TBSCertificate 的內容
+    tag, _, end = _der_tlv(der, i)
+    if tag == 0xA0:                            # [0] version（v1 憑證沒有這欄）
+        i = end
+    for _ in range(5):                         # serialNumber, signature, issuer, validity, subject
+        i = _der_tlv(der, i)[2]
+    end = _der_tlv(der, i)[2]                  # subjectPublicKeyInfo 整段
+    return "sha256//" + base64.b64encode(hashlib.sha256(der[i:end]).digest()).decode()
+
+
+def _check_pin(sock: ssl.SSLSocket, pin: str | None = None) -> None:
+    want = PIN if pin is None else pin                 # pin：還沒採用、先試連一次的候選公鑰
+    if not want:
+        return
+    try:
+        got = _spki_pin(sock.getpeercert(binary_form=True) or b"")
+    except (IndexError, ValueError):
+        got = ""
+    if not hmac.compare_digest(got.encode(), want.encode()):
+        sock.close()
+        raise ssl.SSLError("server certificate does not match JT_IPAM_PIN "
+                           "(not the jt-ipam server this agent was installed for)")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    pin: str | None = None
+
+    def connect(self) -> None:
+        super().connect()
+        _check_pin(self.sock, self.pin)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # type: ignore[no-untyped-def]
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):  # type: ignore[no-untyped-def]
+    """連回伺服器的 HTTP(S) 都走這裡：釘選時在送出請求（與金鑰）之前比對公鑰。"""
+    if PIN and SERVER.startswith("https"):
+        return urllib.request.build_opener(_PinnedHTTPSHandler(context=_ctx())).open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout, context=_ctx())  # noqa: S310
+
+
+def _verify_signature(data: bytes, sig_b64: str) -> bool:
+    """自我更新的簽章：jt-ipam 的程式簽章金鑰（內建在這支程式裡）。"""
+    return _rsa_verify(AGENT_SIGNING_N, AGENT_SIGNING_E, data, sig_b64)
+
+
+# ── 不必重裝就改成驗證 jt-ipam（2026-11-07）──────────────────────────────────────
+# 1.0.20 以前裝的代理不驗證伺服器。與其要客戶逐台重跑安裝指令，代理自己來（JT_IPAM_AUTO_PIN，預設開）：
+# 抓 jt-ipam 的信任資料（目前憑證的公鑰，用這台 jt-ipam 自己的身分金鑰簽章；抓的時候不帶代理金鑰），
+# 先試一般 CA 驗證、不行就釘選公鑰，**用新設定真的連得上才換**。同時記下身分金鑰：之後 jt-ipam 換憑證，
+# 新的公鑰要有那把身分金鑰的簽章、而且用它真的連得上，才跟著換。
+# 學到的存在程式旁邊的 jt-ipam-trust（RustDesk 代理只有程式目錄可寫），優先於環境變數；安裝程式會清掉。
+AUTO_PIN = os.environ.get("JT_IPAM_AUTO_PIN", "true").strip().lower() not in ("0", "false", "no", "off")
+TRUST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jt-ipam-trust")
+TRUST_IDENTITY: tuple[int, int] | None = None          # 身分公鑰 (n, e)
+_PIN_FORMAT = re.compile(r"sha256//[A-Za-z0-9+/]{43}=")
+_TRUST_NEXT = {"maintain": 0.0, "recover": 0.0}
+
+
+def _rsa_verify(n: int, e: int, data: bytes, sig_b64: str) -> bool:
+    """RSA PKCS#1 v1.5 / SHA-256 驗章，純 Python：不靠 openssl，也就不會因為主機沒裝而跳過。"""
+    try:
+        sig = base64.b64decode(sig_b64.strip(), validate=True)
+    except (ValueError, TypeError):
+        return False
+    k = (n.bit_length() + 7) // 8
+    s = int.from_bytes(sig, "big")
+    if len(sig) != k or s >= n:
+        return False
+    t = _SHA256_DIGEST_INFO + hashlib.sha256(data).digest()
+    if k < len(t) + 11:
+        return False
+    want = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+    return hmac.compare_digest(pow(s, e, n).to_bytes(k, "big"), want)
+
+
+def _trust_load() -> None:
+    global PIN, INSECURE, TRUST_IDENTITY
+    try:
+        with open(TRUST_FILE, encoding="utf-8") as f:
+            kv = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    except OSError:
+        return
+    mode, pin = kv.get("TRUST_MODE"), kv.get("TRUST_PIN", "")
+    if mode == "pinned" and _PIN_FORMAT.fullmatch(pin):
+        PIN, INSECURE = pin, False
+    elif mode == "ca":
+        PIN, INSECURE = "", False
+    else:
+        return
+    try:
+        TRUST_IDENTITY = (int.from_bytes(base64.b64decode(kv["TRUST_N"], validate=True), "big"),
+                          int.from_bytes(base64.b64decode(kv["TRUST_E"], validate=True), "big"))
+    except (KeyError, ValueError):
+        TRUST_IDENTITY = None
+
+
+def _trust_save(mode: str, pin: str, n_b64: str, e_b64: str) -> bool:
+    tmp = TRUST_FILE + ".new"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"TRUST_MODE={mode}\nTRUST_PIN={pin}\nTRUST_N={n_b64}\nTRUST_E={e_b64}\n")
+        os.replace(tmp, TRUST_FILE)
+    except OSError as exc:
+        print(f"[trust] cannot save {TRUST_FILE}: {exc}", file=sys.stderr, flush=True)
+        return False
+    _trust_load()
+    return True
+
+
+def _trust_get(how: str, pin: str = "") -> bytes | None:
+    """jt-ipam 的信任資料；how = insecure / ca / pin。不帶代理金鑰（還不確定對面是誰）。"""
+    req = urllib.request.Request(f"{SERVER}/api/v1/agent-trust", method="GET")  # noqa: S310
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if how != "ca":
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        if how == "pin":
+            conn = type("_TrustPinned", (_PinnedHTTPSConnection,), {"pin": pin})
+            handler = _PinnedHTTPSHandler(context=ctx)
+            handler.https_open = lambda r: handler.do_open(conn, r, context=ctx)  # type: ignore[method-assign]
+            resp = urllib.request.build_opener(handler).open(req, timeout=20)
+        else:
+            resp = urllib.request.urlopen(req, timeout=20, context=ctx)  # noqa: S310
+        with resp:
+            return resp.read(65536)
+    except (OSError, ValueError):
+        return None
+
+
+def _trust_parse(raw: bytes | None) -> dict[str, str] | None:
+    """一行一個 key=value，最後是 sig=（簽的是它之前的所有位元組）；格式不對 → None。"""
+    try:
+        text = (raw or b"").decode("ascii")
+        i = text.index("\nsig=")
+        f = dict(line.split("=", 1) for line in text[:i].split("\n") if "=" in line)
+        f["_body"], f["_sig"] = text[:i + 1], text[i + 5:].strip()
+        f["_n"] = str(int.from_bytes(base64.b64decode(f["identity_n"], validate=True), "big"))
+        f["_e"] = str(int.from_bytes(base64.b64decode(f["identity_e"], validate=True), "big"))
+        if f.get("jt-ipam-agent-trust") != "1" or not _PIN_FORMAT.fullmatch(f.get("spki_pin", "")):
+            return None
+        return f
+    except (ValueError, KeyError, UnicodeDecodeError):
+        return None
+
+
+def _trust_maintain() -> None:
+    """記下 jt-ipam 的身分（一次）；不驗證的代理也趁這時改成驗證。失敗一小時後再試，絕不丟例外。"""
+    if not SERVER.startswith("https://") or not AUTO_PIN or TRUST_IDENTITY is not None:
+        return
+    now = time.monotonic()
+    if now < _TRUST_NEXT["maintain"]:
+        return
+    _TRUST_NEXT["maintain"] = now + 3600
+    try:
+        mode = _tls_mode()
+        f = _trust_parse(_trust_get("pin", PIN) if mode == "pinned" else _trust_get(mode))
+        if f is None or not _rsa_verify(int(f["_n"]), int(f["_e"]), f["_body"].encode(), f["_sig"]):
+            return
+        n_b64, e_b64, pin = f["identity_n"], f["identity_e"], f["spki_pin"]
+        if mode == "pinned":
+            if pin == PIN:
+                _trust_save("pinned", pin, n_b64, e_b64)
+        elif mode == "ca":
+            _trust_save("ca", "", n_b64, e_b64)
+        elif f.get("auto_pin") != "1":
+            pass                                         # jt-ipam 關掉了自動改成驗證
+        elif _trust_get("ca") is not None:
+            if _trust_save("ca", "", n_b64, e_b64):
+                print("[trust] now verifying jt-ipam's certificate (certificate authorities)", flush=True)
+        elif _trust_get("pin", pin) is not None:
+            if _trust_save("pinned", pin, n_b64, e_b64):
+                print(f"[trust] now only talking to the jt-ipam server with public key {pin}", flush=True)
+    except Exception as exc:  # noqa: BLE001 — 這只是加強，不能讓代理停下來
+        print(f"[trust] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+
+
+def _trust_cert_error(exc: BaseException) -> bool:
+    reason = getattr(exc, "reason", exc)
+    return isinstance(exc, ssl.SSLError) or isinstance(reason, ssl.SSLError)
+
+
+def _trust_recover() -> bool:
+    """驗證過的連線因為憑證失敗：jt-ipam 換了憑證、而且有記下的身分簽章 → 跟著換（True＝換了，馬上重試）。"""
+    if TRUST_IDENTITY is None or _tls_mode() == "insecure":
+        return False
+    now = time.monotonic()
+    if now < _TRUST_NEXT["recover"]:
+        return False
+    _TRUST_NEXT["recover"] = now + 300
+    try:
+        f = _trust_parse(_trust_get("insecure"))
+        if f is None or (int(f["_n"]), int(f["_e"])) != TRUST_IDENTITY:
+            return False
+        if not _rsa_verify(*TRUST_IDENTITY, f["_body"].encode(), f["_sig"]):
+            print("[trust] the server's certificate changed but the change is not signed by this jt-ipam; "
+                  "not following it", file=sys.stderr, flush=True)
+            return False
+        pin = f["spki_pin"]
+        if pin == PIN or int(f.get("not_after", "0")) <= time.time() or _trust_get("pin", pin) is None:
+            return False
+        if _trust_save("pinned", pin, f["identity_n"], f["identity_e"]):
+            print(f"[trust] jt-ipam changed its certificate; following it (signed by this jt-ipam): {pin}", flush=True)
+            return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[trust] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    return False
+
+
+_trust_load()
 
 
 def _req(method: str, path: str, body: dict | None = None,
@@ -104,12 +366,13 @@ def _req(method: str, path: str, body: dict | None = None,
     req = urllib.request.Request(url, data=data, method=method)  # noqa: S310
     req.add_header("X-Agent-Key", KEY)
     req.add_header("X-Agent-Version", AGENT_VERSION)
+    req.add_header("X-Agent-Tls", _tls_mode())
     if extra_headers:
         for k, v in extra_headers.items():
             req.add_header(k, v)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as resp:  # noqa: S310
+    with _urlopen(req, timeout) as resp:
         return json.loads(resp.read().decode() or "{}")
 
 
@@ -117,7 +380,8 @@ def _get_bytes(path: str) -> bytes:
     req = urllib.request.Request(f"{SERVER}{path}", method="GET")  # noqa: S310
     req.add_header("X-Agent-Key", KEY)
     req.add_header("X-Agent-Version", AGENT_VERSION)
-    with urllib.request.urlopen(req, timeout=30, context=_ctx()) as resp:  # noqa: S310
+    req.add_header("X-Agent-Tls", _tls_mode())
+    with _urlopen(req, 30) as resp:
         return resp.read()
 
 
@@ -138,6 +402,11 @@ def _maybe_self_update(server_sha: str | None) -> None:
         new = _get_bytes(f"{API_BASE}/agent.py")
         if hashlib.sha256(new).hexdigest() != server_sha:
             print("[update] downloaded sha mismatch; skip this round", flush=True)
+            return
+        # 只裝 jt-ipam 簽章金鑰簽過的版本：sha256 是同一台伺服器給的，假冒或被入侵的伺服器照樣算得出來
+        sig = _get_bytes(f"{API_BASE}/agent.py.sig").decode("ascii", "replace")
+        if not _verify_signature(new, sig):
+            print("[update] SIGNATURE CHECK FAILED; keeping the current agent", file=sys.stderr, flush=True)
             return
         tmp = AGENT_PATH + ".new"
         with open(tmp, "wb") as f:
@@ -1537,9 +1806,10 @@ def main() -> int:
         print(f"ERROR: JT_IPAM_URL must start with https:// (or http://), got: {SERVER}", file=sys.stderr)
         return 2
     print(f"jt-ipam RustDesk agent v{AGENT_VERSION} -> {SERVER}  data_dir={_rustdesk_dir()} "
-          f"insecure={INSECURE} auto_update={AUTO_UPDATE}", flush=True)
+          f"tls={_tls_mode()} auto_update={AUTO_UPDATE}", flush=True)
     while True:
         try:
+            _trust_maintain()
             wait = poll_once()
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
@@ -1553,7 +1823,7 @@ def main() -> int:
                 wait = 30
         except Exception as exc:  # noqa: BLE001 — stay resilient, retry
             print(f"[poll] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-            wait = 30
+            wait = 1 if _trust_cert_error(exc) and _trust_recover() else 30
         time.sleep(wait)
 
 

@@ -18,7 +18,7 @@ import {
   type DataTableColumns,
 } from "naive-ui";
 import { NIcon } from "naive-ui";
-import { RequestsIcon, OkIcon, CancelIcon, SendIcon } from "@/icons";
+import { RequestsIcon, OkIcon, CancelIcon, SendIcon, FailIcon } from "@/icons";
 import {
   listRequests,
   createRequest,
@@ -98,6 +98,7 @@ const allColumns = computed<DataTableColumns<IPRequest>>(() => autoSort([
       h(NTag, { size: "small", type: tagType(r.status) }, () => statusLabel(r.status)),
   },
   { title: t("requests.col_subnet"),   key: "subnet_id", width: 160,
+    sortValue: (r) => r.subnet_cidr ?? r.subnet_id,
     render: (r) => links.subnet(r.subnet_id, r.subnet_cidr ?? (r.subnet_id.slice(0, 8) + "…")) },
   // 申請的位址（2026-10-25：清單以前看不到申請的是哪個 IP，要點進去才知道）；沒指定的由核准時自動配發
   { title: t("requests.col_requested_ip"), key: "requested_ip", width: 150,
@@ -319,8 +320,8 @@ onMounted(() => {
     </n-form>
     <template #action>
       <n-space>
-        <n-button @click="showReject = false">{{ t("common.cancel") }}</n-button>
-        <n-button type="error" @click="doReject">{{ t("request_detail.reject_btn") }}</n-button>
+        <n-button @click="showReject = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
+        <n-button type="error" @click="doReject"><template #icon><n-icon><FailIcon /></n-icon></template>{{ t("request_detail.reject_btn") }}</n-button>
       </n-space>
     </template>
   </n-modal>

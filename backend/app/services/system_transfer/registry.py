@@ -41,11 +41,18 @@ CATEGORY: dict[str, str] = {
     # 復原碼只存 argon2 雜湊，搬到別台照樣能用
     "user_recovery_codes": "users_rbac",
     "user_preferences": "users_rbac",
+    # 拓樸圖的儲存版面與預設（個人＋全站；全站的 owner_id 是 NULL）跟著帳號走
+    "topology_layouts": "users_rbac",
+    "topology_layout_defaults": "users_rbac",
     "permissions": "users_rbac",
     # core — IPAM
     "customers": "core",
     "locations": "core",
+    "device_models": "core",               # 站台用到的裝置型號（圖片檔不隨匯出檔搬，更新型號庫時自動補抓）
+    "card_models": "core",                 # 站台用到的擴充卡型號，與裝在哪台的哪一槽
+    "device_cards": "core",
     "racks": "core",
+    "rack_reservations": "core",
     "sections": "core",
     "vrfs": "core",
     "vlan_domains": "core",
@@ -55,12 +62,20 @@ CATEGORY: dict[str, str] = {
     "ip_ranges": "core",
     "ip_addresses": "core",
     "devices": "core",
+    # 裝置群組（堆疊／HA／叢集，0241）：與 devices 互相指（代表裝置 ↔ 所屬群組），匯入時往後指的那邊延後補
+    "device_groups": "core",
     "nat_translations": "core",
     "custom_field_definitions": "core",
     # core — DNS（伺服器定義屬設定，但記錄/區域是核心資料，一起放 core 較單純）
     "dns_servers": "core",
     "dns_zones": "core",
     "dns_records": "core",
+    "cf_tunnels": "core",                  # Cloudflare Tunnel：使用者指定的「cloudflared 跑在哪台」在這裡
+    "cf_tunnel_ingress": "synced",
+    "cf_tunnel_routes": "synced",
+    "cf_access_apps": "synced",
+    "cf_zone_security": "synced",
+    "dns_public_changes": "operational",    # 公開 DNS 異動的歷史
     "dns_compare_groups": "core",          # 比對群組設定（成員是 dns_servers.compare_group_id）
     "dns_compare_group_diffs": "synced",   # 比對結果：下一輪同步就重算
     "integration_own_addresses": "synced",  # 整合回報的設備自身位址：下一輪同步就重抓
@@ -73,7 +88,9 @@ CATEGORY: dict[str, str] = {
     "cables": "core",
     "cable_terminations": "core",
     "device_ports": "core",
+    "cable_suggestions": "core",           # 佈線自動推斷的建議與「已忽略」（人的決定，搬機要帶走）
     "device_power_ports": "core",
+    "device_power_profiles": "core",
     "power_panels": "core",
     "power_feeds": "core",
     "power_outlets": "core",
@@ -89,6 +106,13 @@ CATEGORY: dict[str, str] = {
     "providers": "core",
     "circuit_types": "core",
     "circuits": "core",
+    "circuit_addresses": "core",
+    "device_leases": "core",
+    "domains": "core",
+    "ip_path_hops": "core",
+    "maintenance_windows": "core",
+    "maintenance_scopes": "core",
+    "maintenance_suppressions": "operational",
     "asns": "core",
     "wireless_ssids": "core",
     "wireless_links": "core",
@@ -107,6 +131,14 @@ CATEGORY: dict[str, str] = {
     "scan_agents": "integrations",
     "zabbix_instances": "integrations",
     "zabbix_hosts": "synced",
+    "checkmk_instances": "integrations",
+    "checkmk_hosts": "synced",
+    "k8s_clusters": "integrations",
+    "k8s_nodes": "synced",
+    "k8s_service_ips": "synced",
+    "k8s_ip_pools": "synced",
+    "k8s_cidrs": "synced",
+    "k8s_hostnames": "synced",
     # 探測工作是執行紀錄（工具頁的兩分鐘就過期；IP 探測的歷次結果也屬歷史），與稽核／背景作業同歸短暫資料
     "agent_probe_jobs": "operational",
     # 掃描代理每一輪的耗時（負載面板的趨勢，只保留 7 天）
@@ -130,8 +162,21 @@ CATEGORY: dict[str, str] = {
     "isoinsight_leases": "synced",
     "isoinsight_sync_runs": "operational",
     "rustdesk_servers": "integrations",
+    # 轉送節點：金鑰只存雜湊，搬到別台後節點照樣認得（網址不變的話）；連線紀錄是歷史
+    "relay_nodes": "integrations",
+    "relay_node_scopes": "integrations",
+    "relay_sessions": "operational",
+    # Sunshine 的 PC 設定、配對資料與誰可以連：搬到別台後不必重新配對
+    "sunshine_pairings": "integrations",
+    "sunshine_hosts": "integrations",
+    "sunshine_grants": "integrations",
     "fortigate_firewalls": "integrations",
     "paloalto_firewalls": "integrations",
+    "sophos_firewalls": "integrations",
+    "vyos_routers": "integrations",
+    "openwrt_routers": "integrations",
+    "draytek_routers": "integrations",
+    "draytek_acs_servers": "integrations",
     # Check Point：管理伺服器設定跟著整合走；閘道／物件／規則是可重新拉的鏡像
     "checkpoint_servers": "integrations",
     # 第二階段：每台閘道的 Gaia API 連線跟著整合走；DHCP 子網路鏡像可以重新拉
@@ -165,8 +210,20 @@ CATEGORY: dict[str, str] = {
     "pfsense_synced_aliases": "synced",
     "fortigate_policies": "synced",
     "fortigate_address_objects": "synced",
+    "fortigate_sdwan_members": "synced",
+    "fortigate_sdwan_health": "synced",
+    "fortigate_sdwan_rules": "synced",
     "paloalto_policies": "synced",
     "paloalto_address_objects": "synced",
+    "sophos_rules": "synced",
+    "sophos_host_objects": "synced",
+    "vyos_rules": "synced",
+    "vyos_groups": "synced",
+    "openwrt_rules": "synced",
+    "openwrt_ipsets": "synced",
+    "draytek_ports": "synced",
+    "draytek_vlans": "synced",
+    "draytek_acs_devices": "synced",
     "checkpoint_gateways": "synced",
     "checkpoint_objects": "synced",
     "checkpoint_rules": "synced",
@@ -211,6 +268,8 @@ CATEGORY: dict[str, str] = {
     "impact_dependency_members": "core",
     # RustDesk 客戶端回報的連線／檔案／告警稽核：與 jt-ipam 自己的稽核記錄同性質
     "rustdesk_audit_events": "operational",
+    # Sunshine 每次連線的紀錄與獨占鎖：只對這台主機有意義
+    "sunshine_sessions": "operational",
     # RustDesk「刪除舊註冊」的請求與結果：執行紀錄（等待中的過一天就逾時），不是要跟著搬的設定
     "rustdesk_peer_deletes": "operational",
     "ip_change_log": "operational",
@@ -223,6 +282,8 @@ CATEGORY: dict[str, str] = {
     "ip_request_stage_approvals": "operational",
     "background_tasks": "operational",
     "notifications": "operational",
+    # 憑證更換成功、等著合併成一則通知的記錄（services/cert_deploy_digest）
+    "cert_deploy_notices": "operational",
     "ai_chat_conversations": "operational",
     "ai_chat_messages": "operational",
     # 巡檢發現是對「某一刻的資料」下的推測，搬到另一台機器未必還成立 —— 屬歷史紀錄，
@@ -235,6 +296,8 @@ CATEGORY: dict[str, str] = {
     "oui_vendors": "oui",
     # Recog 指紋庫：每一列是一整個指紋檔，合併匯入時整檔覆蓋，不會出現兩版混在一起
     "recog_databases": "oui",
+    "device_library": "oui",               # 社群裝置型號庫：每一列是一個型號，可重新匯入
+    "module_library": "oui",               # 同一個型號庫的擴充卡與電源模組
     # 中央機密（特別處理；分類僅供 validate 檢查完整性）
     ENCRYPTED_SECRETS_TABLE: "_secrets",
 }

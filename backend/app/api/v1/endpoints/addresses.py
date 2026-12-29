@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
-from typing import Annotated, Any
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -245,6 +245,8 @@ async def list_addresses(
                           description="模糊搜尋所有文字欄位（IP / hostname / MAC / "
                                       "description / owner / switch_port / note / state）"),
     exact: bool = Query(False, description="完全符合：IP / hostname 須與 q 完全相等"),
+    live: Literal["online", "stale", "offline", "unknown"] | None = Query(
+        None, description="上線狀態，與清單燈號、儀表板的數字同一套規則"),
     sort: str | None = Query(None, description="排序欄位：ip/hostname/mac/state/owner/switch_port/note/discovery_source"),
     order: str = Query("asc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1, le=10_000),
@@ -269,6 +271,13 @@ async def list_addresses(
         # 跨 subnet 取 device 的 IP 清單；底下還會逐筆檢查 subnet 權限
         stmt = stmt.where(IPAddress.device_id == device_id)
         count_stmt = count_stmt.where(IPAddress.device_id == device_id)
+    if live is not None:
+        from app.services.agent_scope import live_kind_expr
+        from app.services.system_config import get_liveness_config
+        kind = live_kind_expr(await get_liveness_config(session))
+        ids = select(IPAddress.id).join(Subnet, Subnet.id == IPAddress.subnet_id).where(kind == live)
+        stmt = stmt.where(IPAddress.id.in_(ids))
+        count_stmt = count_stmt.where(IPAddress.id.in_(ids))
     if subnet_id is None:
         # 全域/跨子網路清單：排除「已歸檔子網路」的 IP（直接檢視某子網路時不套用，供檢視/還原）
         active_subnets = select(Subnet.id).where(Subnet.archived_at.is_(None))
@@ -387,6 +396,8 @@ async def list_addresses(
         it.subnet_scan_enabled = scan_map.get(r.subnet_id)
         if r.device_id:
             it.device_name = dev_map.get(r.device_id)
+    # 共用給裝置群組的 IP：設備欄顯示群組名稱
+    await _fill_group_names(session, items, rows)
     # 特殊角色旗標（閘道 / DHCP 範圍 / DHCP 伺服器）→ 清單視覺化
     await _enrich_special_flags(session, items, rows)
     total = int(await session.scalar(count_stmt) or 0)
@@ -412,6 +423,54 @@ async def list_unmanaged(
     for r in rows:
         r["vendor"] = vendors.get(mac_prefix(r["mac"]) or "") if r.get("mac") else None
     return rows
+
+
+@router.get("/unmanaged-summary")
+async def unmanaged_summary(
+    user: CurrentUser,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """掃描代理最近看到、但 IPAM 沒有記錄的位址有幾個（看得到的子網路裡），給「IP 位址」總表的提示用。
+
+    客戶 2026-11-11：新站台開了掃描，IP 位址頁卻是空的 —— 掃描代理預設不自動收錄（未授權 IP 偵測才有意義），
+    掃到的只記成「未納管」，只在子網路頁出現，畫面上沒有任何地方說要去哪裡開。
+    一個分組查詢（不逐子網路算）；管理員另外附上有幾台代理開了自動收錄（一般帳號不給代理設定的資訊）。
+    """
+    from sqlalchemy import exists, func
+
+    from app.models.scan_agent import ScanAgent
+    from app.models.subnet import Subnet
+    from app.models.unmanaged_sighting import UnmanagedSighting
+    from app.services.permission import visible_ids
+    from app.services.unmanaged import GRID_WINDOW
+
+    since = datetime.now(UTC) - GRID_WINDOW
+    vis = await visible_ids(session, user=user, object_type="subnet", required="read")
+    host = func.host(UnmanagedSighting.ip)
+    registered = exists().where(IPAddress.subnet_id == UnmanagedSighting.subnet_id, func.host(IPAddress.ip) == host)
+    n = func.count(func.distinct(host))
+    stmt = (select(UnmanagedSighting.subnet_id, Subnet.cidr, n.label("n"))
+            .join(Subnet, Subnet.id == UnmanagedSighting.subnet_id)
+            .where(UnmanagedSighting.source == "scanner", UnmanagedSighting.last_seen_at >= since,
+                   Subnet.archived_at.is_(None), ~registered)
+            .group_by(UnmanagedSighting.subnet_id, Subnet.cidr)
+            .order_by(n.desc(), Subnet.cidr))
+    if vis is not None:
+        if not vis:
+            return {"count": 0, "subnets": [], "agents_total": None, "agents_auto_create": None}
+        stmt = stmt.where(in_values(UnmanagedSighting.subnet_id, vis))
+    rows = (await session.execute(stmt)).all()
+    agents_total = agents_auto = None
+    if user.is_admin:
+        agents_total = int(await session.scalar(select(func.count()).select_from(ScanAgent)) or 0)
+        agents_auto = int(await session.scalar(
+            select(func.count()).select_from(ScanAgent).where(ScanAgent.auto_create_ips.is_(True))) or 0)
+    return {
+        "count": sum(int(r.n) for r in rows),
+        "subnets": [{"subnet_id": str(r.subnet_id), "cidr": str(r.cidr), "count": int(r.n)} for r in rows[:5]],
+        "agents_total": agents_total,
+        "agents_auto_create": agents_auto,
+    }
 
 
 @router.get("/export.csv")
@@ -804,6 +863,72 @@ async def _seen_integrations(session: AsyncSession) -> dict[str, bool]:
             for key, model in (("librenms", LibreNMSInstance), ("adguard", AdGuardInstance))}
 
 
+async def _fill_group_names(session: AsyncSession, items: list[Any], rows: list[Any]) -> None:
+    """共用給裝置群組的 IP 帶上群組名稱（設備欄顯示「群組（共用）」；設備欄本身是群組的代表裝置）。"""
+    gids = {r.device_group_id for r in rows if getattr(r, "device_group_id", None)}
+    if not gids:
+        return
+    from app.models.device_group import DeviceGroup
+    names = dict((await session.execute(
+        select(DeviceGroup.id, DeviceGroup.name).where(in_values(DeviceGroup.id, list(gids))))).all())
+    for it, r in zip(items, rows, strict=False):
+        if getattr(r, "device_group_id", None):
+            it.device_group_name = names.get(r.device_group_id)
+
+
+@router.get("/{address_id}/trace-candidates")
+async def trace_candidates(
+    address_id: uuid.UUID,
+    user: CurrentUser,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """從 IP 詳情追線：沿 IP 既有的關聯找可以追的連接埠（交接包 physical-v1.2 CABLING.md）。
+    不從 IP 在不在線推定實體線路；看不到的裝置不列。"""
+    import re
+
+    from app.models.device import Device
+    from app.models.physical import DevicePort
+    from app.services.permission import visible_ids
+    obj = await session.get(IPAddress, address_id)
+    if obj is None:
+        raise HTTPException(status_code=404, detail="Address not found")
+    await _require_subnet_perm(session, user, obj.subnet_id, "read")
+    vis = await visible_ids(session, user=user, object_type="device")
+
+    def ok(dev_id: uuid.UUID | None) -> bool:
+        return dev_id is not None and (vis is None or dev_id in vis)
+
+    def mac_key(m: object) -> str:
+        return re.sub(r"[^0-9a-f]", "", str(m or "").lower())
+
+    out: dict[str, Any] = {"device": None, "candidates": [], "device_ports": []}
+    dev = await session.get(Device, obj.device_id) if ok(obj.device_id) else None
+    ports: list[Any] = []
+    if dev is not None:
+        out["device"] = {"id": str(dev.id), "name": dev.name}
+        ports = list((await session.execute(select(DevicePort).where(DevicePort.device_id == dev.id)
+                                            .order_by(DevicePort.position, DevicePort.name))).scalars())
+        # 1) 這台裝置上 MAC 跟這個 IP 相同的網卡
+        if obj.mac:
+            for p in ports:
+                if p.mac_address and mac_key(p.mac_address) == mac_key(obj.mac):
+                    out["candidates"].append({"port_id": str(p.id), "device_id": str(dev.id), "device": dev.name,
+                                              "port": p.name, "reason": "mac_match"})
+    # 2) FDB 學到的交換器埠：「交換器 / 埠」對得到 jt-ipam 的裝置與埠才列
+    if obj.switch_port and " / " in obj.switch_port:
+        sw_name, port_name = (x.strip() for x in obj.switch_port.rsplit(" / ", 1))
+        hit = (await session.execute(
+            select(DevicePort, Device.name).join(Device, Device.id == DevicePort.device_id)
+            .where(Device.name == sw_name, DevicePort.name == port_name).limit(1))).first()
+        if hit is not None and ok(hit[0].device_id):
+            out["candidates"].append({"port_id": str(hit[0].id), "device_id": str(hit[0].device_id), "device": hit[1],
+                                      "port": hit[0].name, "reason": "switch_port"})
+    # 3) 只有裝置關聯、沒有候選：列那台裝置的埠讓人選
+    if dev is not None and not out["candidates"]:
+        out["device_ports"] = [{"port_id": str(p.id), "port": p.name, "type": p.type} for p in ports]
+    return out
+
+
 @router.get("/{address_id}", response_model=IPAddressRead)
 async def get_address(
     address_id: uuid.UUID,
@@ -816,6 +941,7 @@ async def get_address(
     await _require_subnet_perm(session, user, obj.subnet_id, "read")
     out = IPAddressRead.model_validate(obj)
     out.mac_vendor = await vendor_for_mac(session, obj.mac)
+    await _fill_group_names(session, [out], [obj])
     # 閘道／DHCP 範圍／固定分配明細／排除區間：跟清單同一套推導（以前詳細資料沒有，兩邊標示不一致）
     await _enrich_special_flags(session, [out], [obj])
     # 虛擬化對應：IP 或 MAC 命中 VM 網卡 → 標示為虛擬機（顯示用，不寫回資料）
@@ -842,6 +968,12 @@ async def get_address(
         out.rustdesk["connect_uri"] = None
         out.rustdesk["web_available"] = False
         out.rustdesk["file_available"] = False
+    from app.services.permission import can_use_sunshine
+    out.sunshine_available = await can_use_sunshine(session, user=user, ip=obj)
+    from app.services.cert_delivery import for_host as cert_delivery_for_host
+    out.cert_delivery = await cert_delivery_for_host(
+        session, user, ip_texts=[str(obj.ip).split("/")[0]], device_id=obj.device_id,
+        hostnames=[obj.hostname] if obj.hostname else [])
     # 算出此 IP 實際會被執行的探測（子網路要跑 − IP 略過 ∩ 代理能力）給詳細資料頁顯示
     out.effective_probes = await _effective_probes_for(session, obj)
     # OS 依來源優先序（scanner/librenms/wazuh）解析有效值 + 來源
@@ -1115,6 +1247,12 @@ async def get_address_hostname_sources(
     # 逐台回報（客戶 2026-10-11：要看得出名字是哪一台代理／哪個整合給的）。observed_at 只在名稱改變時才動，
     # 「最後一次有人回報」要看 reports 的 last_seen_at；沒有逐台記錄的（手動）退回 observed_at
     reports = await reports_by_source(session, address_id)
+    # 掃描代理的名稱是查反解來的：有全域讀取權限的人看得到是哪一筆 PTR（與 /dns 同一個門檻）
+    from app.services.permission import has_global_read
+    from app.services.reverse_dns import explain_reverse_name
+    scanned = next((r.hostname for r in rows if r.source == "scanner"), None)
+    rdns = (await explain_reverse_name(session, ip=str(obj.ip), name=scanned, current=obj.hostname)
+            if scanned and await has_global_read(session, user) else None)
     return {
         "effective": obj.hostname,
         "pin": obj.hostname_source_pin,
@@ -1124,7 +1262,8 @@ async def get_address_hostname_sources(
              "observed_at": r.observed_at.isoformat(),
              "last_seen_at": max((x["last_seen_at"] for x in reports.get(r.source, []) if x["last_seen_at"]),
                                  default=r.observed_at.isoformat()),
-             "reports": reports.get(r.source, [])}
+             "reports": reports.get(r.source, []),
+             **({"reverse_dns": rdns} if rdns and r.source == "scanner" else {})}
             for r in rows
         ],
     }

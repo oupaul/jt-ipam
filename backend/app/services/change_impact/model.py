@@ -19,7 +19,9 @@ ENGINE_VERSION = "1"
 # 4：DHCP 範圍發給用戶端的閘道／DNS／NTP／WINS（Technitium，2026-10-08）
 # 5：正式站台評估逐筆稽核後修正（2026-10-21）：追 CNAME 鏈、LXC 設定裡的靜態位址要改、
 #    沒綁固定位址的 Wazuh 代理只是參考
-RULES_VERSION = "5"
+# 6：電路的 WAN 位址關聯到 IPAM、租用設備除役要歸還、對外路徑上手動插入的設備（客戶許願清單，2026-10-29）
+# 8：Cloudflare Tunnel 的服務、連線主機與私有路由；維護時哪些公開名稱會連不到（2026-12-23）
+RULES_VERSION = "8"
 
 
 @dataclass(frozen=True)
@@ -56,11 +58,24 @@ RULES: dict[str, Rule] = {
                                         "NEW_IP_RESERVED_FOR_SAME_MAC"),
     "activity.new_ip_seen": _r("activity", "potential_disruption", "high", "blocker", "corroborated", "NEW_IP_RECENTLY_SEEN"),
     "network.cross_subnet": _r("ipam", "unknown", "medium", "review", "explicit", "CROSS_SUBNET_CHECK"),
+    # 主機接的交換器埠（0256 的埠 VLAN 設定）沒有新子網路的 VLAN：不改埠，新位址連不出去
+    "network.port_vlan": _r("ipam", "change_required", "high", "review", "explicit", "PORT_VLAN_CHANGE"),
     # ── 舊 IP／裝置 IP 的引用 ──
     "dns.address_record": _r("dns", "change_required", "medium", "review", "explicit", "OLD_IP_IN_ADDRESS_RECORD"),
     "dns.ptr_record": _r("dns", "change_required", "low", "review", "explicit", "OLD_IP_PTR_RECORD"),
     # 經 CNAME（可能好幾層）指到舊位址的 A 記錄：別名本身不用改，但改完要一起驗證
     "dns.cname_chain": _r("dns", "reference_only", "low", "informational", "explicit", "DNS_CNAME_CHAIN"),
+    # 公開 DNS（Cloudflare）：改的是網際網路上的人連進來的位址；經過代理的，改的是 Cloudflare 去連的來源站
+    "dns.public_record": _r("dns", "change_required", "high", "review", "explicit", "PUBLIC_DNS_RECORD"),
+    "dns.public_origin": _r("dns", "change_required", "high", "review", "explicit", "PUBLIC_DNS_ORIGIN"),
+    # 經過 NAT 連到這台的公開名稱：DNS 不用改（指向防火牆），但 NAT 改完要一起驗證
+    "dns.public_name": _r("dns", "reference_only", "low", "informational", "explicit", "PUBLIC_NAME_VIA_NAT"),
+    # Cloudflare Tunnel：發布的服務直接寫著這個位址（要改）；用名稱指到這台（內部 DNS 改了就跟著走，要驗證）；
+    # cloudflared 跑在這台（停了整條 tunnel 就斷）；給 WARP 使用者的私有路由涵蓋舊位址、不含新位址
+    "dns.tunnel_service": _r("dns", "change_required", "high", "review", "explicit", "TUNNEL_SERVICE"),
+    "dns.tunnel_service_name": _r("dns", "reference_only", "low", "informational", "explicit", "TUNNEL_SERVICE_BY_NAME"),
+    "dns.tunnel_host": _r("dns", "potential_disruption", "high", "review", "inferred", "TUNNEL_HOST"),
+    "dns.tunnel_route": _r("dns", "change_required", "medium", "review", "explicit", "TUNNEL_ROUTE"),
     # AdGuard 的 DNS 改寫或用戶端設定有這個位址（從主機名稱觀測得知）
     "dns.adguard_entry": _r("dns", "change_required", "medium", "review", "explicit", "ADGUARD_ENTRY"),
     "dhcp.reservation": _r("dhcp", "change_required", "medium", "review", "explicit", "OLD_IP_DHCP_RESERVATION"),
@@ -83,18 +98,37 @@ RULES: dict[str, Rule] = {
     "fw.rule_disabled": _r("firewall", "reference_only", "info", "informational", "explicit", "FW_RULE_DISABLED"),
     # 反向比對（「不是這些位址」）：不估算通行結果，列為未知（規格 §5.3）
     "fw.rule_negated": _r("firewall", "unknown", "medium", "review", "explicit", "FW_RULE_NEGATED"),
+    # FortiGate SD-WAN：成員的下一跳閘道或來源位址是這個 IP（改了那條 WAN / 覆蓋線路就斷）；
+    # 效能 SLA 的探測目標是這個 IP（改了探測失敗，SD-WAN 會把線路判成壞掉、流量被切走）
+    "fw.sdwan_gateway": _r("firewall", "potential_disruption", "critical", "review", "explicit", "SDWAN_GATEWAY"),
+    "fw.sdwan_source": _r("firewall", "potential_disruption", "high", "review", "explicit", "SDWAN_SOURCE"),
+    "fw.sdwan_health_server": _r("firewall", "potential_disruption", "high", "review", "explicit",
+                                 "SDWAN_HEALTH_SERVER"),
     "fw.object_member": _r("firewall", "change_required", "high", "review", "explicit", "FW_OBJECT_MEMBER"),
     "fw.object_shared": _r("firewall", "change_required", "high", "review", "explicit", "FW_OBJECT_SHARED"),
     "nat.translation": _r("nat", "change_required", "high", "review", "explicit", "NAT_TRANSLATION"),
     "nat.translation_disabled": _r("nat", "reference_only", "info", "informational", "explicit", "NAT_TRANSLATION_DISABLED"),
     "monitoring.zabbix_host": _r("monitoring", "change_required", "medium", "review", "explicit", "ZABBIX_HOST"),
+    "monitoring.checkmk_host": _r("monitoring", "change_required", "medium", "review", "explicit", "CHECKMK_HOST"),
+    # Kubernetes：節點 IP 綁在 kubelet 憑證與 etcd 上，改址要重建節點 → 高；LB 位址要改 Service 或集區
+    "virt.k8s_node": _r("virt", "change_required", "high", "review", "explicit", "K8S_NODE"),
+    "virt.k8s_service_ip": _r("virt", "change_required", "medium", "review", "explicit", "K8S_SERVICE_IP"),
+    "virt.k8s_pool": _r("virt", "change_required", "medium", "review", "explicit", "K8S_POOL"),
+    # Ingress／Gateway／Route 的名稱指向這個位址：DNS 記錄（或外部 DNS）要跟著改，否則名稱連不到服務
+    # API 位址本身是 IP：每份 kubeconfig、API 伺服器憑證的 SAN 都寫著它
+    "virt.k8s_apiserver": _r("virt", "change_required", "high", "review", "explicit", "K8S_APISERVER"),
+    "virt.k8s_hostname": _r("virt", "change_required", "medium", "review", "explicit", "K8S_HOSTNAME"),
     # 代理會自己回報新位址；綁了固定位址（registerIP）的另有 wazuh_register_ip 要覆核
     "monitoring.wazuh_agent": _r("monitoring", "reference_only", "low", "informational", "explicit", "WAZUH_AGENT"),
+    # 裝置上填的遠端管理位址（iDRAC、iLO、IPMI…）寫著這個位址
+    "config.device_mgmt_address": _r("config", "change_required", "low", "review", "explicit", "DEVICE_MGMT_ADDRESS"),
     "monitoring.librenms_device": _r("monitoring", "change_required", "medium", "review", "explicit", "LIBRENMS_DEVICE"),
     "monitoring.ocs_inventory": _r("monitoring", "reference_only", "info", "informational", "explicit", "OCS_INVENTORY"),
     "monitoring.wazuh_register_ip": _r("monitoring", "potential_disruption", "high", "review", "explicit",
                                        "WAZUH_REGISTER_IP"),
     "monitoring.rustdesk_peer": _r("monitoring", "reference_only", "info", "informational", "explicit", "RUSTDESK_PEER"),
+    # 憑證派送代理從這個位址回報：代理改址後自己會從新位址回報，限制代理來源的防火牆規則要一起改
+    "monitoring.cert_agent": _r("monitoring", "reference_only", "info", "informational", "explicit", "CERT_AGENT"),
     "virt.vm_interface": _r("virt", "reference_only", "info", "informational", "inferred", "VM_INTERFACE"),
     # 位址寫在虛擬化平台的設定裡（Proxmox LXC 的 net0 ip=…）：改址就是改這裡
     "virt.config_static_ip": _r("virt", "change_required", "medium", "review", "explicit", "VM_CONFIG_STATIC_IP"),
@@ -103,6 +137,8 @@ RULES: dict[str, Rule] = {
     "config.subnet_gateway": _r("config", "potential_disruption", "critical", "review", "explicit", "SUBNET_GATEWAY"),
     "config.subnet_dns_server": _r("config", "change_required", "high", "review", "explicit", "SUBNET_DNS_SERVER"),
     "config.jump_host": _r("config", "change_required", "high", "review", "explicit", "JUMP_HOST"),
+    # Sunshine 的配對綁在位址上：改址後配對會凍結，要重新配對才能從瀏覽器連線
+    "config.sunshine_host": _r("config", "change_required", "low", "review", "explicit", "SUNSHINE_HOST"),
     "config.vpn_endpoint": _r("config", "change_required", "high", "review", "explicit", "VPN_ENDPOINT"),
     "config.integration_endpoint": _r("config", "change_required", "high", "review", "explicit", "INTEGRATION_ENDPOINT"),
     "config.dhcp_server_ip": _r("config", "potential_disruption", "high", "review", "explicit", "DHCP_SERVER_ADDRESS"),
@@ -113,6 +149,9 @@ RULES: dict[str, Rule] = {
                                    "SERVICE_ENDPOINT_ADDRESS"),
     "config.system_endpoint": _r("config", "change_required", "high", "review", "explicit", "SYSTEM_ENDPOINT"),
     "config.circuit_address": _r("config", "change_required", "high", "review", "explicit", "CIRCUIT_ADDRESS"),
+    # 電路的 WAN 位址關聯（circuit_addresses）：指到這個 IP＝要一起改；只是落在電路的位址段裡＝參考
+    "config.circuit_wan_address": _r("config", "change_required", "high", "review", "explicit", "CIRCUIT_WAN_ADDRESS"),
+    "config.circuit_wan_block": _r("config", "reference_only", "info", "informational", "explicit", "CIRCUIT_WAN_BLOCK"),
     "text.hint": _r("text", "unknown", "low", "review", "inferred", "TEXT_MENTIONS_ADDRESS"),
     "activity.old_ip_active": _r("activity", "reference_only", "info", "informational", "corroborated", "IP_RECENTLY_ACTIVE"),
     # ── 裝置除役 ──
@@ -128,6 +167,9 @@ RULES: dict[str, Rule] = {
     "device.cert_agent": _r("cert", "change_required", "medium", "review", "explicit", "DEVICE_CERT_AGENT"),
     "device.vpn_tunnel": _r("config", "change_required", "high", "review", "explicit", "DEVICE_VPN_TUNNEL"),
     "device.circuit": _r("physical", "change_required", "medium", "review", "explicit", "DEVICE_CIRCUIT"),
+    "device.lease_return": _r("physical", "change_required", "medium", "review", "explicit", "DEVICE_LEASE_RETURN"),
+    # 手動插在某個 IP 對外路徑上的設備（ip_path_hops）：拆掉後那條路徑要更新
+    "device.path_hop": _r("physical", "change_required", "low", "review", "explicit", "DEVICE_PATH_HOP"),
     "device.nat_device": _r("nat", "change_required", "high", "review", "explicit", "DEVICE_NAT"),
     "device.no_ips": _r("ipam", "reference_only", "info", "informational", "explicit", "DEVICE_HAS_NO_IPS"),
     # ── M2：交換器維護／節點停機（adapters_m2）──
@@ -147,6 +189,10 @@ RULES: dict[str, Rule] = {
                                         "SERVICE_REDUNDANCY_UNVERIFIED"),
     "service.dependencies_hold": _r("service", "reference_only", "info", "informational", "explicit",
                                     "SERVICE_DEPENDENCIES_HOLD"),
+    # 公開 DNS 上的名稱（經過 NAT 或 Cloudflare Tunnel）連到這次會停的主機
+    "service.public_name_down": _r("service", "modeled_disruption", "high", "review", "explicit", "PUBLIC_NAME_DOWN"),
+    "service.public_name_unverified": _r("service", "redundancy_unverified", "medium", "review", "explicit",
+                                         "PUBLIC_NAME_UNVERIFIED"),
     "service.cycle": _r("service", "unknown", "medium", "review", "explicit", "SERVICE_DEPENDENCY_CYCLE"),
 }
 

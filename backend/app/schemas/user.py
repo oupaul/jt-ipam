@@ -16,8 +16,9 @@ class UserMe(StrictModel):
 
     id: uuid.UUID
     username: str
-    # 不用 EmailStr — 內部部署常用 .local / .lan TLD（reserved domains）
-    email: Annotated[str, StringConstraints(min_length=3, max_length=255)]
+    # 不用 EmailStr — 內部部署常用 .local / .lan TLD（reserved domains）。
+    # 可以是空的：email 從 2026-10-22 起是選用的，以前這裡還要求至少 3 個字元，沒填 email 的帳號一登入就 500
+    email: Annotated[str, StringConstraints(max_length=255)]
     display_name: str | None
     auth_provider: str
     is_active: bool
@@ -33,8 +34,13 @@ class UserMe(StrictModel):
     has_visibility: bool = True
     # 是否具「全域讀取」（管理員或任一類型有萬用授權）；前端用來隱藏全域基礎設施選單
     has_global_read: bool = True
+    # 看得到哪些物件類型（全域或至少一筆物件授權）；前端照它決定選單與能不能進頁面（GitHub issue #61：
+    # 只被授權某個單位的人以前看不到「單位」頁，因為選單與路由只看 is_admin）
+    visible_types: list[str] = []
     # 是否擁有任一 write/admin 授權；前端用來反灰「新增/編輯/刪除」按鈕（純唯讀→False）
     can_edit: bool = True
+    # 可以新增的物件類型（照角色授權；2026-11-12 以前機房／機櫃／裝置的新增只看 is_admin）
+    create_types: list[str] = []
     # 獨立的「連線管理權限」：可對可檢視且已啟用 SSH/RDP 的 IP 開連線
     can_ssh: bool = False
     # 後端是否裝了 RDP/VNC 選用相依（aardwolf）；前端用來隱藏對應入口

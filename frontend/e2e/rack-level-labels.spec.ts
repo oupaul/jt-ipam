@@ -46,10 +46,9 @@ test("層位挑選器：標題講層位，且列得出「頂」那一層", async
 
   await expect(page.locator(".n-card-header__main", { hasText: "挑選層位" }).first())
     .toBeVisible();
-  const labels = await page.locator(".upick-rack .upick-u").allInnerTexts();
-  // 9 層的木架 + 開放頂 = 10 列，由上而下：頂、9、8…1
-  expect(labels.map((s) => s.trim()))
-    .toEqual(["頂", "9", "8", "7", "6", "5", "4", "3", "2", "1"]);
+  // 9 層的木架 + 開放頂 = 10 列，由上而下：頂、9、8…1（挑選器先開、機櫃資料後到，所以要等）
+  await expect(page.locator(".upick-rack .upick-u"))
+    .toHaveText(["頂", "9", "8", "7", "6", "5", "4", "3", "2", "1"]);
 });
 
 test("挑選器要講得出「該層第幾個位置」，不能只給名字", async ({ page }) => {
@@ -63,17 +62,19 @@ test("挑選器要講得出「該層第幾個位置」，不能只給名字", as
   await page.locator("button[title='挑選層位']").first().click();
   await page.locator(".upick-rack").waitFor({ timeout: 10_000 });
 
+  await expect(page.locator(".upick-row .upick-u")).toHaveCount(10);
   const texts = await page.locator(".upick-row .upick-body").allInnerTexts();
   const byLabel = new Map<string, string>();
   const labels = await page.locator(".upick-row .upick-u").allInnerTexts();
   labels.forEach((l, i) => byLabel.set(l.trim(), texts[i].trim()));
 
+  // 只檢查標示的寫法，不寫死設備名稱（這支跑在實際的層架上，名稱不放進原始碼）
   // 佔左半又只佔下半的那一台，兩個方向都要講
-  expect(byLabel.get("頂")).toBe("srv-top-01（左半·下半）");
+  expect(byLabel.get("頂")).toMatch(/^\S+（左半·下半）$/);
   // 只切上下的就只講上下
-  expect(byLabel.get("9")).toBe("switch-003（下半）");
+  expect(byLabel.get("9")).toMatch(/^\S+（下半）$/);
   // 同一層兩台並排：由左而右，各自標位置
-  expect(byLabel.get("2")).toBe("das5（左半）、nas2（右半）");
+  expect(byLabel.get("2")).toMatch(/^\S+（左半）、\S+（右半）$/);
   // 佔滿整層的不要畫蛇添足
-  expect(byLabel.get("1")).toBe("pc-001");
+  expect(byLabel.get("1")).toMatch(/^[^（、]+$/);
 });

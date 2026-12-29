@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignOwners, gridPositions, multiHomed, nodeLabels, packRows, ringPositions, segmentsFor } from "../topologyLayout";
+import { assignOwners, deviceGroupLinks, gridPositions, multiHomed, nodeLabels, packRows, ringPositions, segmentsFor, placeSaved, tunnelLayer } from "../topologyLayout";
 
 describe("主機歸屬哪一台交換器（接入群組）", () => {
   it("直連的埠優先；兩邊都學到的另一條只算待確認，不當成雙接", () => {
@@ -47,15 +47,22 @@ describe("雙接（不同網卡各接一台交換器）", () => {
       { id: "b", source: "h", target: "s2" },
     ], ["s1", "s2"]).size).toBe(0);
   });
+
+  it("網卡綁定（後端標 bond）：同一個 MAC 插在兩台也是雙接", () => {
+    expect(multiHomed([
+      { id: "a", source: "nas-a", target: "s2", port: "Gi1/0/7", mac: "aa:aa:aa:aa:aa:01", bond: true },
+      { id: "b", source: "nas-a", target: "s1", port: "Gi1/0/5", mac: "aa:aa:aa:aa:aa:01", bond: true },
+    ], ["s1", "s2"]).get("nas-a")).toEqual({ switches: ["s1", "s2"], edges: ["b", "a"] });
+  });
 });
 
 describe("節點名稱", () => {
   it("同名的補上 IP 才分得出來；不同名的不加", () => {
     const m = nodeLabels([{ id: "1", label: "ap-lobby", ip: "192.0.2.31" }, { id: "2", label: "ap-lobby", ip: "192.0.2.32" },
-                          { id: "3", label: "nas3", ip: "192.0.2.5" }]);
+                          { id: "3", label: "nas-03", ip: "192.0.2.5" }]);
     expect(m.get("1")).toBe("ap-lobby\n192.0.2.31");
     expect(m.get("2")).toBe("ap-lobby\n192.0.2.32");
-    expect(m.get("3")).toBe("nas3");
+    expect(m.get("3")).toBe("nas-03");
   });
 
   it("同名又沒有 IP：標同名 i/n", () => {
@@ -124,5 +131,78 @@ describe("依子網路排版：同網段靠近、不同網段拉開", () => {
     // 超過寬度才換列
     expect(pos.get("a")!.y).toBe(pos.get("b")!.y);
     expect(pos.get("c")!.y).toBeGreaterThan(pos.get("a")!.y);
+  });
+});
+
+describe("裝置群組（堆疊／HA）在拓樸圖上的連線", () => {
+  const n = (id: string, gid: string | null, order: number | null, label = id) =>
+    ({ id, label, group_id: gid, group_name: gid ? `G-${gid}` : null, group_kind: "stack", group_order: order });
+
+  it("同一群組的成員依序號串成一條鏈，標群組名稱；只有一台在圖上就不畫", () => {
+    const links = deviceGroupLinks([n("b", "g1", 2), n("a", "g1", 1), n("c", "g1", 3), n("x", null, null), n("solo", "g2", 1)]);
+    expect(links.map((l) => [l.source, l.target])).toEqual([["a", "b"], ["b", "c"]]);
+    expect(links[0]).toMatchObject({ kind: "device_group", group_id: "g1", label: "G-g1" });
+    expect(new Set(links.map((l) => l.id)).size).toBe(2);
+  });
+
+  it("沒有序號的排在有序號的後面，再依名稱", () => {
+    const links = deviceGroupLinks([n("z", "g1", null, "sw-z"), n("y", "g1", null, "sw-a"), n("w", "g1", 1)]);
+    expect(links.map((l) => [l.source, l.target])).toEqual([["w", "y"], ["y", "z"]]);
+  });
+});
+
+describe("placeSaved（套用儲存的版面，客戶 2026-12-16）", () => {
+  const saved = { a: [0, 0], b: [400, 0] } as Record<string, [number, number]>;
+
+  it("版面裡有的節點放回存的位置", () => {
+    const out = placeSaved(saved, [{ id: "a", neighbours: [] }, { id: "b", neighbours: [] }]);
+    expect(out.get("a")).toEqual({ x: 0, y: 0 });
+    expect(out.get("b")).toEqual({ x: 400, y: 0 });
+  });
+
+  it("新節點排在它連到的已放好節點旁邊，不疊在一起", () => {
+    const out = placeSaved(saved, [
+      { id: "a", neighbours: [] }, { id: "b", neighbours: [] },
+      { id: "n1", neighbours: ["a"] }, { id: "n2", neighbours: ["a"] }, { id: "n3", neighbours: ["a", "b"] },
+    ]);
+    const n1 = out.get("n1")!, n2 = out.get("n2")!, n3 = out.get("n3")!;
+    expect(Math.hypot(n1.x, n1.y)).toBeLessThan(200);           // 在 a 附近
+    expect(Math.hypot(n1.x - n2.x, n1.y - n2.y)).toBeGreaterThan(50);   // 兩個新節點分開
+    expect(Math.abs(n3.x - 200)).toBeLessThan(150);             // 連到 a 和 b 的放在中間附近
+  });
+
+  it("什麼都沒連到的新節點排在既有版面下方一列", () => {
+    const out = placeSaved(saved, [{ id: "a", neighbours: [] }, { id: "b", neighbours: [] },
+      { id: "x", neighbours: [] }, { id: "y", neighbours: [] }]);
+    expect(out.get("x")!.y).toBeGreaterThan(0);
+    expect(out.get("y")!.y).toBe(out.get("x")!.y);
+    expect(out.get("y")!.x).not.toBe(out.get("x")!.x);
+  });
+
+  it("版面裡的節點一個都不在畫面上 → 不套用（回空的，維持自動排版）", () => {
+    expect(placeSaved(saved, [{ id: "z", neighbours: [] }]).size).toBe(0);
+  });
+});
+
+describe("Cloudflare Tunnel 那一層", () => {
+  it("在整張圖上方：Cloudflare、tunnel、只有 tunnel 連得到的位址，由上往下", () => {
+    const p = tunnelLayer(-200, [{ id: "a", label: "a", xs: [0, 100] }], [{ id: "h", label: "h", tunnels: ["a"] }]);
+    expect(p.get("a")!.x).toBe(50);
+    expect(p.get("cloudflare")!.y).toBeLessThan(p.get("a")!.y);
+    expect(p.get("a")!.y).toBeLessThan(p.get("h")!.y);
+    expect(p.get("h")!.y).toBeLessThan(-200);
+  });
+  it("連到同一處的幾條 tunnel 不互疊，底下的位址也不互疊", () => {
+    const tunnels = Array.from({ length: 5 }, (_, i) => ({ id: `t${i}`, label: `t${i}`, xs: [0] }));
+    const targets = Array.from({ length: 30 }, (_, i) => ({ id: `h${i}`, label: `h${i}`, tunnels: [`t${i % 3}`] }));
+    const p = [...tunnelLayer(0, tunnels, targets).values()];
+    expect(p).toHaveLength(5 + 30 + 1);
+    for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) {
+      expect(Math.abs(p[i].x - p[j].x) >= 100 || Math.abs(p[i].y - p[j].y) >= 60).toBe(true);
+    }
+  });
+  it("沒有 tunnel 就不放任何東西；什麼都沒連到的 tunnel 也有位置", () => {
+    expect(tunnelLayer(0, [], []).size).toBe(0);
+    expect(tunnelLayer(0, [{ id: "a", label: "a", xs: [] }], []).get("a")).toEqual({ x: 0, y: -150 });
   });
 });

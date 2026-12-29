@@ -4,6 +4,1034 @@ All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/); versions track
 `frontend/package.json` / `backend/app/version.py`.
 
+## [Unreleased]
+
+### Fixed
+- **Slot names of a model**: long, repetitive names no longer slow processing down.
+
+## [1.0.36] - 2026-12-28
+
+### Added
+- **Floor plan redesigned** (migration 0280): it no longer needs a background image. Enter the width and depth of the room and racks are drawn at their real size and direction.
+  - **To scale**: a 60 cm floor grid, rulers in metres, and the distance to the neighbours in centimetres while dragging. The background image is optional and its opacity can be set. On existing plans with an image the racks stay where they are, and change to their real size once the room size is filled in.
+  - **See the state at a glance**: colour racks by space used, power load, problems or type, with a legend. Racks with offline devices or alerts always show the number.
+  - **Find a device**: type a rack or device name and the matching racks light up. Point at a rack for the key figures, click it for a summary, then "Open rack".
+  - **Easier editing**: zoom with the wheel or two fingers, move several racks together, align, distribute, line up, type an angle, nudge with the arrow keys, undo and redo. Overlapping racks get a red outline.
+  - **Automatic arrangement**: set the racks per row and the aisle width to place them all front to front, mark cold and hot aisles, and enlarge the room when they do not fit.
+  - **Room objects**: doors, walls, columns, cooling, power panels, UPS units, cold and hot aisles and text.
+  - **Export and print**: PNG, SVG or straight to the printer, with a title and legend.
+  - **Phones**: zoom, tap for the summary, and place, drag and rotate racks.
+- **Devices can record their expansion cards** (migration 0277): the device page has an "Expansion slots" panel with the card in every slot, its ports and where their cables go. Installing, removing, replacing and moving cards is for administrators only for now.
+  - **Choosing a card**: common cards (used at this site, and built-in network, BOSS, SAS and graphics cards), the library, or a quick custom card (number of ports and connector).
+  - **See the effects first**: which ports will be created, renamed or deleted and which cables are affected, before anything is changed.
+  - **Map existing ports**: ports the system already has can be mapped to the card and keep their names. Ports of the same name are mapped automatically, and consecutive MAC addresses are offered as a suggestion.
+  - **Cables never disappear silently**: removing a card keeps connected ports and their cables unless "Delete the cables too" is chosen. When a card is moved or replaced, cables stay with the same socket.
+  - **Integrations do not delete the ports of a card**: LibreNMS, Hyper-V and cable inference skip them when they clear old ports.
+- **Cards in the device drawings**: the slots of the Dell PowerEdge R640, R740 and R750, HPE DL380 Gen10 and Cisco Catalyst 9300 and 9200 were redrawn where they are on the real device, and show the installed cards, in racks too. Point at a socket to see its port and the other end.
+- **Slots can be edited in a model**: write one slot per line for your own models, and cards can then be installed in the devices.
+- **Drawings for about 3,860 more models**: rack models that are still laid out from their specifications drop from about 2,700 to 13. Desktop devices, mini PCs, DIN rail devices, power strips, UPS units, NAS, tower servers, blade modules and mainboards are drawn as well, except for about 45 models without a usable picture. Cameras, access points, phones and printers keep the drawing of their shape.
+  - **Desktop devices**: routers, switches and firewalls of TP-Link, Ubiquiti, MikroTik, AVM FRITZ!Box, DrayTek, D-Link, Cisco, Palo Alto, Netgear, Zyxel, Protectli, Peplink, Sophos and others in the colours and proportions of the real cases.
+  - **Arista, Extreme and Juniper**: front and rear redrawn after the real devices; the rear shows the fan modules in their colour (red, blue or orange marks the airflow).
+  - **Cisco**: the Catalyst 4500, 6500, 9400 and 9600 and Nexus 7000, 7700 and 9500 chassis, ISR, ASR, Firepower, ASA, the ME, industrial IE and 8000 series and Meraki MS130.
+  - **Servers and storage**: ASUS, AIC, Dell blade enclosures, Infortrend, IBM Storwize, TrueNAS, ASUSTOR, Hitachi VSP, Huawei Dorado, Dell Data Domain and HPE 3PAR.
+  - **Network and security**: HPE and Aruba, Juniper MX and PTX, H3C, Edgecore, UfiSpace, Palo Alto, Check Point, SonicWall, Opengear, Lantronix, MikroTik, TRENDnet, Ciena, Nokia, Eltex, FS, Brocade MLXe and Nexcom.
+  - **Industrial and chassis**: Rockwell, Avalue, Chenbro, SilverStone, Schweitzer Engineering Laboratories, Phoenix Contact and Advantech industrial PCs.
+  - **Power and remote management**: power strips, transfer switches and UPS units of APC, CyberPower, Vertiv, Raritan and Eaton, and WTI and Avocent console servers.
+  - **DIN rail and mini PCs**: Moxa, Siemens, Phoenix Contact, PLANET, EtherWAN, Allied Telesis, Rockwell ControlLogix, Shelly, LEX, Avalue and Shuttle.
+  - **Vertical power strips**: Raritan, APC, Server Technology, Panduit, Eaton and others with every outlet in its place.
+  - **Modules and boards**: blade servers, NetApp, HPE and Dell storage controllers, Supermicro nodes and mainboards, Raspberry Pi.
+- **Models with removable power supplies get their power ports**: for about 1,980 models, such as the Dell R740 and R750, Cisco C9300 and HPE DL380 Gen10, the specification lists power supply slots but no power supplies, so applying the model left nothing to attach a power cable to.
+  - **One power port per slot**: when choosing the model you can set the number that is actually fitted.
+  - **Devices that already exist**: edit the device, choose the model again and save to add the power ports. Devices that already have power ports get no extra ones.
+- **The library includes expansion cards and power modules** (migration 0276): about 2,160 network cards, switch uplink modules and power supplies, updated every week with the library. They prepare for the coming expansion card feature.
+  - **More detail about slots**: every slot records its kind, its position and whether it is full height or low profile. Models with an edited specification only get the slots; the rest stays as it is.
+  - **Offline updates**: library files exported by an older version can still be imported. To import a file exported by this version, upgrade the offline host first.
+- **The model library has two update sources**: the NetBox community library, and the jt-ipam project on GitHub.
+  - **No need to wait for an upgrade**: models and corrections newly added by jt-ipam arrive with the weekly check.
+  - **Updated separately**: when one source cannot be reached, the other is still updated. The Models page lists both sources with the date of their data.
+- **Click a device drawing to enlarge it**: on the Models page and in the library. The large view shows front and rear, and the front with its bezel when the model has one.
+- **Rack names line up with the rack**: in the room view and on the dashboard the name is centred over the rack body, regardless of the U numbers on the left and the group labels on the right; the rack thumbnail on a device page is always scaled to fit completely.
+- **Every device page shows the device drawing**: devices linked to a model show front and rear, with the expansion slots listed below when there are any.
+- **Open the remote management interface from the device page** (migration 0279): iDRAC, iLO, XCC, IPMI, Intel vPro and others; one click opens its web page in a new tab.
+  - **Enter it yourself**: "Remote management address" in the device form takes an IP address, a host name or a URL. Separate management networks that jt-ipam cannot reach, and addresses without a record, are fine.
+  - **Found automatically**: IP records that are clearly the management interface of the device are listed too, for example named `esx01-idrac` or `idrac-<service tag>`, or with the MAC address of its iDRAC port.
+  - **Elsewhere**: available as a column of the device list and in import and export; the IP change assessment points out devices that still hold the old address.
+- **Choose the drive bays of a server**: when a model is sold with several chassis (for example 24 × 2.5 in or 12 × 3.5 in), pick one above the drawing on the device page or in the edit window; the rack diagram follows.
+- **The device count on the Models page is a link**: it lists the devices that use the model.
+- **Thumbnail view when browsing the model library**: switch between list and thumbnails; the browser remembers the choice.
+- **Device drawings with measured positions**: each part can be placed where it was measured on the real device, and round or soft-cornered cases can be drawn.
+- **Weekly model library updates are checked automatically**: nobody has to confirm them; an update that looks wrong is not taken and the installed data stays.
+  - **What is checked**: height, number of ports, power supplies, outlets, slots, weight and wattage, and whether a specification verified by jt-ipam would be undone.
+  - **Reasons are shown**: updates that did not pass are listed at the top of Devices → Models. They are taken automatically once the library has repaired them.
+  - **Licence**: the models and corrections added by jt-ipam are released under CC0.
+- **26 more storage models in the library**: NetApp ASA and StorageGRID, IBM Storwize and tape, the Hitachi VSP G and F series and Huawei OceanStor.
+- **About 660 more models in the library**: rack and desktop NAS of Synology and QNAP, the TrueNAS M, R, F and H series and shelves, CASwell and Deciso firewall platforms, and KVM switches and rack console drawers of ATEN, KINAN and Rextron.
+- **121 new models announced in the fourth quarter of 2026**, all with drawings:
+  - **Networking and security**: the Zyxel GS1915 v2 series and CX3800, MikroTik RB6011 and CRS306, Ubiquiti industrial switches and access points, Sophos XGS 2380 to 5580, WatchGuard T175, Peplink, Teltonika and DrayTek.
+  - **Servers and storage**: HPE DL525 and DL585a Gen13, Lenovo SR755 and SC755 V5, DE6500 and DE6800, Synology PAS3600, QNAP, TerraMaster and Buffalo TeraStation.
+  - **Industrial computers**: Advantech and Cincoze.
+- **485 missing models added**, all with drawings:
+  - **Switches**: the D-Link DGS-1510 (including the -28X), 1210, 3130, 3630 and DXS series, Netgear M4250, M4300 and M4350, TP-Link Omada, PLANET, Zyxel, MikroTik, Ubiquiti, EnGenius, Edimax and HPE Aruba.
+  - **Mini computers**: Minisforum, GEEKOM, Beelink, GMKtec, ASUS NUC and Intel NUC.
+- **Two more settings in the rack toolbar**, kept in your own browser and used for exported drawings too:
+  - **Hide groups**: hides the device group brackets and labels on the right of the rack.
+  - **Names on the left, centered or on the right**: until you choose, the site default from the system settings applies.
+- **Point at an expansion slot to see what fits**: an empty slot shows how many kinds of cards fit, in total and by type; an occupied slot shows the card, its ports and where the cables go.
+- **Device drawings redrawn from photos and maker drawings**: every part sits where it was measured, and front, rear, colours and socket order were compared with the real device.
+  - **Network and security**: Cisco, Arista, Extreme, Juniper, HPE Aruba, Fortinet, CASwell, Deciso and ShareTech.
+  - **Servers and storage**: Dell PowerEdge and storage, HPE ProLiant, Supermicro, Lenovo ThinkSystem, TrueNAS, Synology and QNAP.
+  - **Power, KVM and industrial computers**: APC, CyberPower, Eaton, ATEN, KINAN, Shuttle, LEX, Advantech and Avalue.
+  - **Routers and wireless**: DrayTek, Ubiquiti, MikroTik, TP-Link, Zyxel, D-Link, LANCOM, TRENDnet, Netgear and Cambium; the shape of every camera model was checked as well.
+- **Planned power comes with the model**: the models page has a "Planned power" column, and choosing a model fills it in.
+  - **The source is shown**: the maximum power stated by the maker is used; without one it is estimated from the power supply ratings, and the form says so.
+  - **Your own value wins**: a number you changed is not overwritten by library updates.
+  - **On devices**: the maker's figure or your own is copied to the planned power of the device; estimates are not, so they are not taken for a real load.
+- **Open bezels show the drives this device really has**: behind the hexagon bezel of Dell servers and similar ones, the drives follow the chosen drive layout instead of fixed vertical bars.
+- **Drive layout in the large view**: when a model has several chassis, choose one at the top and the front, rear and bezel change together.
+- **Every expansion slot can be clicked in the drawing**: slots of about 340 more models are matched to their position; slots without a known position are listed in a row below the drawing and work the same way.
+- **Front and rear of tall devices side by side**: access points, NAS, tower computers and routers with aerials no longer leave a large empty area in the large view; narrow screens show them one below the other.
+
+### Fixed
+- **No outline when pointing at a device in a rack**: the device drawing covered it. It is now drawn on top and frames the whole device.
+- **The outline of a rack on the dashboard had no top edge**; the cut-off name and the extra scroll bar of narrow racks are fixed as well.
+- **Contacts and frame of network sockets**: the RJ45 contacts stay inside the socket on small devices; the front and rear of the DGX Spark are redrawn from photos.
+- **Message for a wrong remote management address**: it now says what can be entered instead of showing a program message.
+- **A Linux PC stayed silent after a Sunshine connection**: when the screen was off as the connection began, or Sunshine was restarted meanwhile, it did not switch the sound back.
+  - **Switched back automatically**: when nobody is connected, the watch service on the PC gives the sound back to the device used before; during a connection it changes nothing.
+  - **To apply it**: run the Linux setup command from "Sunshine settings" on the PC once more.
+- **The weekly library update asks only for the folder with the models**: the file list of the whole upstream repository is close to the 7 MB that GitHub returns at most, and the weekly update would fail beyond it. If the list of that folder gets too long as well, the update asks only for the makers that changed.
+- **Fibre panels**: the fibre ports of passive panels and wavelength filters are drawn as coloured couplers and matched to the port names.
+- **Devices seen from one side only**: the other side shows the ports and power inlets that are not drawn yet, and draws none of them twice.
+- **Outlets and supplies**: outlets named in a drawing are found by their name, and both supplies of a DIN rail device with a single terminal block are matched to that block.
+- **Devices with a USB charging port**: the power inlet is matched to its place in the drawing.
+- **Slots of the R640 and R750**: the library lacked the NDC and the two power supply slots of the R640 and the BOSS slot of the R750; they were added.
+- **Corrected library specifications**: the upstream data of these models was wrong and now follows the documents of the makers.
+  - **Height**: the Cisco Catalyst 4503 is 7U, the ASA 5585-X 2U and the IE-4010 1U; the HPE external LTO drive is a desktop unit; the Check Point QLS250 and Certa C400R are 2U, the Adtran Total Access 5000 (23-inch) 9U, and the APC Back-UPS 450 (BN450M) a desktop unit; the Citrix SDX-14000 is 2U, the SEL-2242 chassis 5U and the SEL-451-5 3U and the MikroTik RB1200 and Raritan PX2-5205R 1U; the 3Com 3C16792C, Orient SWP-5504POE and Sprinter TX 48 are desktop units, the FS IES3110-8TF-R and Ericsson GRU0401 DIN rail units and the Inelt SPI-UPS-33-010 a free-standing cabinet.
+  - **Ports**: Cisco ME 3750-24TE, N9348Y2C6D and Meraki MS130-12X, HPE 1920S-48G and S5100-24P-EI, Huawei CE5855-48T4S2Q, Juniper QFX3500, Dell PowerEdge T110, Allied Telesis GS970M/10, D-Link DES-1005C and DES-1008D, Eaton EATS16 and APC AP7811B; the 10GbE port of the Buffalo TeraStation TS5420 is LAN 3; Alcatel-Lucent OS2260-P24, Allied Telesis 8000GS/48, FS FHU-FPP48FLCSMF, ALLNET ALL95100, Palo Alto PA-410R and PA-455R-5G, TP-Link Archer MR550 and TL-WR740N v4 Tenda i29, MikroTik hAP lite, RB750r2 and PowerBox Pro and the FRITZ!Box 7490, 6890 LTE and 5530; Cisco IR1101, Allied Telesis IE300-12GT and IE340 (the SFP slots come first), NetApp FAS2650, HPE Virtual Connect Flex-10/10D and FlexFabric-20/40 F8, Supermicro X12SCA-5F, SYS-2028TP-HC1R and SYS-6028TP-HTR, D-Link DIS-M100G-SW, QNAP TS-1685 and Dell PowerEdge T310; the consoles of the Infoblox TE-805, TE-1410 and TE-1420 (DB9), Patton SN4170 and SN4658 and Zastava-150 (RJ-45) and UniFi Switch Industrial DIN 8 (USB-C); the APC SMX3000HVNC has its network card.
+  - **Power inlets**: Cisco C891F and CSF220, Ericsson R6672, Chatsworth 12816-701, APC Smart-UPS X 1000VA 230V and the Aten PE6108 and PE8108, SonicWall TZ250, Nexthop AI NH-4010-F and NH-5010-F, Palo Alto PA-540, Qotom Q330G4, TRENDnet TEG-S50g, Wellink WPE-108, Cisco FPR1010, DrayTek Vigor2860, MikroTik RB750r3 and RB951G, SNR ERD-2S, Lanner NCA-4025 and MSI CX271-S4056-HE.
+  - **Outlets**: APC BN450M and Bachmann 333.402 have six, the APC SMT1000 eight; the C13 and C19 outlets of the Raritan PX2-5205R, PX3-5497V, PX3-5516 and PX3-5724V, Server Technology PRO3X-C3WG36RL, Panduit P36G18M and Eaton EBAB05 are in their real order.
+  - **About 300 more models corrected in December 2026**: number and kind of ports, console connectors and power inlets of Cisco, Arista, HPE, Dell, Juniper, Fortinet, Ubiquiti, Zyxel, D-Link and others.
+- **Models with "-" as power**: the specification of about 310 models, such as the CASwell CAR-6011 and Dell PowerVault MD3200, listed no power supply. The inlets were added from the maker's drawings, so applying the model creates power ports to cable.
+- **The library stayed on one maker after its text was cleared**: clearing or changing the text on the left now returns the list to all makers.
+- **Front and rear drawings of different size**: models whose sides differ in height, such as routers with aerials, are now shown at one scale.
+- **Sockets drawn flattened on low desktop devices**: about 230 drawings, such as the Ubiquiti ER-X, Netgear GS108 and MikroTik hEX, now show them in their real proportions.
+- **Sockets drawn too small on 48-port models**: the Extreme 5320-48P-8XE and 5320-48T-8XE, Meraki MS390-48P and MS390-48UX2, and UniFi Switch 48 Gen1 and 48 PoE Gen1 now show them at normal size.
+
+## [1.0.35] - 2026-12-27
+
+### Added
+- **The rack diagram draws removable front bezels** (migration 0275):
+  - **Models with a bezel**: Dell PowerEdge and Unity, Everpure FlashArray and FlashBlade, NetApp AFF and FAS, HPE ProLiant, Lenovo ThinkSystem, NVIDIA DGX and others, each drawn in the style of its maker.
+  - **Device setting**: the device form has a "Front bezel" field for fitted or not fitted. When it is not set, the model default applies: fitted when the bezel ships with the model, not fitted when it is optional (Dell, for example).
+  - **Rack diagram**: the toolbar opens or closes all bezels at once, and pointing at one device lets you switch only that one.
+- **More device drawings follow the real device**:
+  - **Drawn one by one**: about 800 more models, drawn only after looking at the maker's photos or manuals, such as Everpure, DrayTek, NVIDIA DGX, Sophos XGS, WatchGuard, Palo Alto and UniFi.
+  - **Series drawings**: about 1,400 models that used to be laid out from their specifications (Cisco Catalyst and Nexus, Meraki, Aruba, Extreme, Juniper, Arista, MikroTik, LANCOM, Zyxel, D-Link, QNAP, APC, Eaton and others) now use the colours and the arrangement of the real series. About 1,100 more use the case colour of their maker.
+  - **Rear panels**: network devices with a case of one colour have a rear in that colour, and rack devices whose specification lists no power supply show a power inlet.
+- **About 730 more models in the library**:
+  - **NVIDIA**: DGX, Quantum and Spectrum switches, Jetson, and the GB10 desktops of several makers.
+  - **Taiwanese makers**: DrayTek, ShareTech, Axiomtek, CASwell, Shuttle, Altos, ADLINK, Avalue, DFI, IBASE, Nexcom, LEX, QCT, Wiwynn, Inventec and Tyan.
+  - **Firewalls and networking**: Deciso, Netgate, UniFi, SMC Networks, WatchGuard and Check Point.
+  - **Chassis and enclosures**: GeneSys chassis, and external drive enclosures from OWC, ORICO, SilverStone, Digifusion, STARDOM and others.
+- **Industrial and rackmount PC chassis in the model library** (166 models, specifications from the public pages of each maker):
+  - **Makers**: Advantech, iEi, Siemens, Chenbro, Inter-Tech, Sliger and Rosewill.
+  - **Drawings**: the front shows external 5.25-inch and 3.5-inch bays, slim optical bays and drive trays; the rear shows upright expansion slots and the power supply.
+- **218 more models in the library**: SilverStone and AIC chassis; ASRock Rack, Tyan, MSI and AIC servers; Thecus NAS; Edimax, TRENDnet and Repotec switches; ShareTech, Nexcom, Lanner and CASwell network appliances; and PowerCom UPSs.
+- **110 more storage models in the library**: NetApp ASA, AFF A1K, FAS70 and 90 and StorageGRID; Dell SC and PowerVault MD3 series; IBM FlashSystem 5045 to 9600; Hitachi VSP G and One Block; Promise VTrak and Vess; HPE 3PAR 9450; and Lenovo DE, DM and DG series.
+- **Drawings know the position and number of every drive bay**: numbered the way each vendor does it (Dell from 0 going down, Synology from 1 going right, Supermicro going up), front first and then rear, ready for locating drives later.
+
+### Fixed
+- **One spelling per maker**: the source of the model library spells some makers two or three ways (GL-iNet and GL.iNet, for example). They are merged on import, so the maker list no longer splits them. Installed libraries are tidied during the upgrade.
+- **The maker pane of the library browser keeps only its background**; the single line on its right side is gone.
+- **Device drawings show the number of drive bays in the specification**:
+  - 2U models with 25 bays, such as Dell PowerStore, were drawn with 24.
+  - 4U models with 48 bays, such as NetApp AFF A800, showed only vents. They now show two rows of drives.
+  - QNAP models that mix 3.5-inch and 2.5-inch bays show only the 3.5-inch bays on the front.
+- **Every device drawing was compared with its specification** (19,338 models; a program compares ports, power inlets, outlets, drive bays, fans and height):
+  - **Servers and NAS**: the number of network, management and serial ports and PCIe slots follows the specification. Where the network ports are on an optional card, that position is drawn as an empty slot.
+  - **Switches**: the uplink module of Catalyst 9200, 9300 and 3850 is an empty slot. Management ports, USB console holes and stacking ports were added or removed for several Aruba, Juniper, Huawei, Extreme and Mellanox series.
+  - **Power**: DC models show a terminal block or a DC jack instead of an AC inlet, and large chassis show as many power supplies as specified.
+  - **Ports**: a port that runs at two speeds (Juniper `ge-` and `xe-`) is drawn once, and blade backplane ports, which have no physical hole, are not drawn.
+  - **Outlets in their real shape**: C13, C19, NEMA, Schuko and locking outlets of PDUs and UPSs each look different, C20 inlets are drawn larger, and transfer switches no longer show power supply modules and fans.
+  - **Multi-node and dual-controller models**: the nodes of Dell C6400, HPE Apollo and Supermicro BigTwin are on the rear with the drives on the front. HPE MSA and P2000 show LFF or SFF drives according to their name.
+  - **Expansion module slots of 1U network devices**: drawn to the right of the ports, for example on Catalyst 3850, Check Point 9700 and Juniper SSG 140.
+  - **Tape libraries**: magazines and a display on the front, with the tape drives on the rear instead of disk bays.
+  - **Tower servers and servers of 3U and more**: expansion slots stand upright.
+  - **Extreme VSP, A10 Thunder and Supermicro switches**: network ports are back on the front.
+  - **Industrial equipment** (Rockwell, Moxa, Siemens and others): no fans, and DC terminals for power.
+  - **Outline of 121 models without a rack height**: cameras, blade servers and motherboards drawn as something else (IndigoVision BX400 as a UPS, for example), DIN rail switches drawn as desktop ones, and PoE injectors, mini PCs, modems and wall access points. Installed libraries are corrected during the upgrade.
+- **All 2,295 automatic layouts were also checked by eye**, and these were corrected:
+  - **Fibre ports listed as transceiver bays**: 65 models that showed no fibre ports (Extreme FabricEngine, UfiSpace, Nokia 7250 IXR, Dell Z9332F and others) now show them, and each port can be located by name.
+  - **New connectors**: coax ports are round, and the rear of copper patch panels shows punch-down blocks. The front and the rear of a patch panel are separate positions even when both use the same port name.
+  - **Drive bays read from the model name**: ASUS RS and ESC servers and UGREEN NAS.
+  - **Ports on the rear**: video recorders, Cisco security appliances, HP workstations, Mac Studio and Dell EqualLogic.
+  - **Small devices with an external adapter**: two-digit FortiGate, MikroTik, Opengear and others show DC jacks instead of power supply modules and fans.
+  - **Router module slots**: Cisco PIM, NIM, SM, WIC and SPA, Juniper RE and CB, and similar slots are drawn.
+- **Desktop and rail devices listed as 1U or more are drawn in their real, narrow outline** (about 560 models), standing in their rack units without rack ears:
+  - **Small desktop devices**: about 430 light models with few ports, such as FortiGate 70G, EdgeRouter X, Meraki MX67 and small D-Link switches.
+  - **DIN rail devices**: Rockwell CompactLogix and Stratix, Cisco IE-2000, 3000 and 4000, Moxa EDS. Power is drawn as a terminal block.
+  - **Desktop NAS and mini PCs**: UGREEN, Mac mini, Mac Studio, EliteDesk Mini, ThinkCentre Tiny and Minisforum.
+- **Ports drawn on the side where the real device has them**, checked against vendor documents:
+  - **Desktop firewalls and branch routers**: most FortiGate, SonicWall TZ, WatchGuard Firebox T, Sophos XGS, Check Point SG, Meraki MX and Cisco 800 and 1100 models have ports and power on the rear, with only the name and LEDs on the front.
+  - **Cisco ISR 1800 to 4000 series**: ports and module slots are on the rear, with the power inlet on the front of the 2811 to 3945 and 4331 to 4461. HPE MSR1000 and MSR3012 to 3024 have ports and power on the front and module slots on the rear.
+  - **Large chassis**: the power supplies are on the rear of Juniper MX and EX9200, Cisco ASR 1000 and Nexus 7009 and 7010, Arista 7500 and HPE 5400, and on the front of Cisco Catalyst 9400, Nexus 7700 and 9500 and NCS 5500. Aruba 6400, SwitchBlade x8100 and MLXe have the modules on the front and the power inlets on the rear.
+  - **Console servers and KVM switches**: Avocent and Vertiv ACS, Raritan Dominion, Lantronix SLC, Perle IOLAN, Opengear IM7200, CM7100 and ACM7000, ATEN KN series, Digi CM and Tripp Lite B064 and B072 have their ports on the rear; Tripp Lite B096 and B097 have the serial ports on the front.
+  - **Other devices**: Riverbed SteelHead, Thales Luna HSM, Meinberg LANTIME M300, Avaya IP Office 500, Netgate 8200 and 8300, Cisco 1720, 1721, 1751 and AS2511-RJ, Meraki MX67, MX68 and MX75, Lantronix EMG and Aruba EdgeConnect EC-XS and EC-US.
+  - **Power supplies at both ends of the rear**: Arista 7020, 7050, 7060, 7160, 7170 and 7280, Nokia 7220 IXR-D, Extreme SLX 9240 and VSP 7200, with the fans between them.
+  - **Ports and outlets whose name states a side**: `Rear Outlet 3`, `Front USB1` or `PSU front` are drawn on that side, which moves the outlets of 19 Eaton, CyberPower and Vertiv PDUs to the rear and puts the USB ports of IBM x3550 and x3650 on the front.
+  - **Fan modules of 1U switches**: one to six, as many as the specification has (at most four before).
+  - **Juniper switches and routers**: the number of fan modules follows the hardware guides, and EX4650 and QFX5130-48C have the management and console ports on the rear. On EX2300-24MP and 48MP they are on the front.
+  - **Extreme Networks 4120 to 7830**: the number of fan modules follows the installation guides, and 4120 has the management and console ports on the rear.
+  - **NVIDIA and Palo Alto Networks**: fan modules of SN2201, SN3420, SN3700, SN5600, QM9700 and PA-1400 follow the manuals, PA-415, PA-445 and PA-455 have the power inlets on the front, and PA-5400 has a power supply at both ends of the rear.
+  - **Allied Telesis x330, x510, x530 and x950**: power inlets, vents and modules on the rear sit where the installation guides show them.
+  - **Fortinet FortiGate**: 69 models follow the quick start guides, such as power inlets at both ends (120G, 200F, 200G, 700G), power supplies at the left (1200D, 1500D, 3000D), the redundant power connector (100D to 600D), the grille above the ports of 2U models, and the ports of 50G, 70F, 70G, 80E and 80F on the rear.
+  - **Fortinet FortiSwitch, FortiWeb, FortiADC and FortiAnalyzer 810G**: rear ports, inlets, fans and power supplies follow the quick start guides, and FortiWeb and FortiAnalyzer 810G show their drive bays.
+  - **NetApp and Lenovo DE, DM and DG storage**: the rear shows the real controllers, such as two stacked controllers (A250, A30, A400), four vertical slots on each side (A70, A90, A1K), or fan modules at both sides (60-drive shelves).
+  - **HPE ProLiant, Apollo, Primera, Alletra, Nimble, 3PAR, D2000/D3000 and StoreOnce**: rear ports, slots and power supplies follow the vendor parts guides, model by model (for example DL380p Gen8 has its two power supplies one above the other, DL180 G6 has them on the left).
+  - **Dell PowerEdge (9th to 17th generation), Lenovo ThinkSystem and System x, Cisco UCS C-Series and Fujitsu PRIMERGY RX**: rear ports, slots and power supplies follow the vendor manuals, for example power supplies at both ends (R650, R770, SR650 V4), side by side on the right (R550, R750xs) or on the left (RX2530, C220 M3).
+  - **Dell PowerVault MD and ME, SC, PowerStore, Unity and PowerScale, IBM FlashSystem, Storwize and SAN Volume Controller, Promise VTrak E5000**: rear controllers, fans and power supplies follow the vendor guides.
+  - **More front drive bays**: QCT D43KQ and D53XQ, MSI CX270, Supermicro 5019S-M and 120C-TR, Thomas-Krenn RA1112 and RI1208, QNAP TVS-EC1580MU, Lenovo SR675 V3 and SR680a V3.
+  - **One built-in and one removable power supply**: 31 models (Extreme 5420F, Alcatel-Lucent OS6450 and others) show an inlet beside the module slot.
+  - **Hints in the upstream library**: Alcatel-Lucent OS6900-X20 and X40 have one module slot on each side, Opengear CM7196 has 48 serial ports on each side, and FortiSwitch 424E and 448E have the console port on the rear.
+  - **Redundant power connectors**: switches with a socket for an external redundant supply (Meraki MS210, ProCurve 2800 and 2910al, FortiGate 100D and others) show that socket and one inlet, not two power supply modules.
+  - **From their own guides**: Opengear OM2200 (serial, network and console ports on the front, eight USB ports and power on the rear), Dell PowerConnect 6200 and N3200, NETGEAR M5300 and M4350, HPE ProCurve 2600 and 2910al, and ICX 6650.
+  - **Drive bays from data sheets**: FortiAnalyzer 3100G, HPE DL120 Gen7 and DL320 Gen6, QCT D43K, D44N, D54X and D54Q, and two Supermicro 24-bay storage servers showed only vents.
+  - **Juniper SRX100, 110, 210, 300 and 320**: drawn at desktop size; the SRX300 and SRX320 with their external adapter.
+  - **Management, console and stacking ports of 1U switches**: Juniper EX and QFX, Cisco Catalyst 2960, 3560, 3650, 3750, 9300 and C9350, Nexus 3000, Meraki MS, Arista 7050, 7060 and 7280 and Extreme 5520, 5720 and Summit show them on the rear where the installation guide does.
+  - **Module slots of 1U switches**: 48-port models also show their slot, next to the ports or on the rear (Aruba 2920, 2930M and 3810M, H3C and HPE 5500, x930, Summit X460).
+  - **Front-facing appliances**: Stormshield, CASwell, Dell VEP4600, Infoblox TE-800 and the Supermicro front I/O models have their ports on the front.
+  - **Enclosures that only have slots**, such as fibre enclosures, keystone panels and converter chassis, are drawn with their slots instead of a blank panel.
+- **Drive bays and power supplies checked against the model name and the bays in the specification**:
+  - **Drives**: Supermicro 847BE1C4, 6049P-E1CR36 and 640P-E1CR36 show 36 bays, 24 on the front and 12 on the rear; DS2015xs shows 8.
+  - **Redundant power**: Synology RS822RP+, RS820RP+ and RS1221RP+, HPE DL20, Huawei S5731 and S5735 and PA-850 show two power supplies.
+  - **PowerVault ME4084 and ME5084**: the rear shows five fans, two controllers and two power supplies.
+- **Nine wireless devices no longer take 1U**: Extreme AP4020, LANCOM LN and OAP, MikroTik wAP and GL-AR150 were listed as 1U rack models.
+- **Power inlets added** to seven D-Link DGS-1520 and DXS-1210 models.
+- **Five model specifications corrected**: Synology RX1217 is 2U (it said 1U), RS4021xs+ is 3U with 16 bays (it said 1U), RS822+ has four RJ-45 ports (it said SFP), Cisco Catalyst 3850-24S has 24 SFP ports (it said RJ-45), and Yamaha SWX2110-16G has 16 ports (it said 8). If the community library corrects its own data later, that is used instead.
+
+## [1.0.34] - 2026-12-26
+
+### Added
+- **Live status numbers on the dashboard are links** (customer: the dashboard showed "Unknown 1" and it could not be found in the IP list): click Online, Recently seen, Offline or Unknown to open the IP address list with exactly those addresses. The list has a filter by light too, and the API takes `live`.
+
+### Fixed
+- **The dashboard and the IP list now use the same rule**: an address in a scanned subnet that was never seen counted as Unknown on the dashboard while its light in the list was red. It is Offline in both places now, and its details say "Offline (never seen)".
+  - **Unknown** means the address is not probed and no other source has seen it recently.
+  - **Recently seen** (the yellow light) has its own number instead of being part of Offline. The war room statistics page shows the same four numbers.
+  - Archived subnets are left out of these numbers, as they are in the list.
+
+## [1.0.33] - 2026-12-26
+
+### Added
+- **Relay nodes** (user request: share the load with other hosts when there are many connections; optional, migration 0271): install a node on another Linux host and it carries RDP, VNC and Sunshine remote desktops, with browsers connecting to it directly. **Without a node nothing changes**: the jt-ipam server handles every connection.
+  - **Managed in the web UI**: under Admin → Relay nodes, add nodes, get the install command, see connections and host load, and disconnect a session.
+  - **A node can only be enabled when every check passes**: version, components, certificate, and one real connection from your browser.
+  - **Scopes**: a node can handle selected sections or subnets only, with a priority and a connection limit; otherwise the least busy node is used.
+  - **When no node is available**, the jt-ipam server takes over by default, or the connection is refused with the reason.
+  - **Security**: accounts, permissions and auditing stay with jt-ipam. A node only receives what one connection needs and stores no passwords. Disabling an account, signing out or withdrawing a permission ends connections on nodes within seconds.
+  - **Certificates and updates take care of themselves**: a certificate managed in jt-ipam is replaced after renewal, and nodes follow jt-ipam's version, installing signed releases only.
+- **Device model library** (user request: it must update itself; migration 0269): on Devices → Models, over 18,000 models from the NetBox community's public data.
+  - **Pick a model when adding or editing a device**: make, model and U height are filled in, and admins can add the ports and power supplies in the same step.
+  - **Find models for existing devices**: exact matches are ticked for you and similar ones wait for your confirmation. Only missing U heights are filled in; values you entered are never changed.
+  - **Browse without searching first**: makers on the left, models on the right, and several can be added at once. Editing a device, finding space and reserving it have a "Browse" button too.
+  - **Device drawings on the rack diagram and the Models tab**, drawn from the specifications: realistic, line drawing or hidden. The model editor and the library show front and rear. You can also upload your own pictures.
+    - **Models covered**: about 800 mainstream server, network and storage models show their drive bays and sockets, from Dell, HPE, Lenovo, Cisco, Supermicro, Huawei, Aruba, Juniper, Arista, Extreme, Fortinet, Palo Alto, MikroTik, Ubiquiti, NetApp, Synology, QNAP and IBM. Other models are drawn from the ports, power supplies and slots in their specifications, in the colours of the brand.
+    - **Equipment that is not rack mounted has its own shape**: cameras (bullet, dome, turret, PTZ, fisheye and more), access points, desktop switches, NAS, vertical PDUs, DIN rail devices, printers and others. The shape is worked out from the model; cameras that cannot be told apart get a generic drawing.
+    - **Rack ears** (migration 0274): the mounting ears on both sides of the front panel cover the rack holes, drawn to scale. If a device has none, turn them off when editing the device and only the chassis is drawn.
+    - **Rear of the rack**: devices as deep as the rack show their rear panel when you switch to the rear view, together with the brackets of their device groups.
+    - **Our own drawings**: they are illustrations, not manufacturer images, and contain no vendor logos.
+  - **Common models the community data does not have**: more than 700, with specifications from each manufacturer's public pages; what they do not state is left empty.
+    - **Taiwanese brands**: Synology, QNAP, ASUSTOR, QSAN, Infortrend, ASUS, Gigabyte, QCT, Advantech, Axiomtek, Zyxel, D-Link, DrayTek, PLANET, EnGenius, Edgecore, Moxa, ORing, ATEN, CyberPower, Delta and others.
+    - **Storage**: Everpure (formerly Pure Storage), NetApp, Dell (PowerStore, Unity XT, PowerVault, PowerScale, PowerProtect), HPE (Alletra, Primera, Nimble, MSA, 3PAR), IBM FlashSystem and Storwize, Lenovo ThinkSystem DE and DM, Hitachi VSP, Infortrend, TrueNAS and others.
+  - **Detect the model**: "Detect" on the device form finds the model in the library from the hardware details OCS, LibreNMS and SNMP report for that device. If the sources disagree you choose; if nothing matches it says what was reported.
+  - **Hide names**: "Hide names" on the rack diagram removes the name labels that cover the device drawings. Devices without a drawing keep their name.
+  - **Updated automatically every week**, downloading only the models that changed. A model you edited is not overwritten and existing devices are not touched. Offline hosts can import a file.
+- **Racks have a colour**: gray, white or black for standard and industrial cabinets, chosen when adding or editing a rack. The page, exported images and the embedded rack diagram all follow it. Gray is the default and existing racks look the same.
+- **Asset lifecycle** (migration 0273): devices now have an asset status, asset tag, purchase date, and the end of warranty and support.
+  - **Status**: planned, in use, in stock or retired. Anything other than "in use" is marked next to the name in the list.
+  - **Notices**: administrators are notified 90, 30 and 7 days before the end of warranty or support, and on the day. Devices ending together share one notice, and retired devices are left out.
+  - **Filter the list** by devices ending within 90 days, already ended or without dates, and search by asset tag.
+  - **In bulk**: select several devices and set them together, or import from CSV or Excel.
+  - The AI chat and MCP can look it up too.
+- **Find rack space and reserve it** (migration 0269): "Find space and reserve" on the Racks page.
+  - **Find space**: enter how many U and watts you need, or pick a model, to list the racks that fit with their free units. When power data is incomplete it says so instead of claiming there is enough.
+  - **Reserve**: reserved units are hatched on the rack diagram and no other device can be placed there. A reservation can expire and is then released by itself.
+  - **When the device arrives**: click the reserved space and choose the device; it is placed there and the reservation ends.
+  - The rack tool in AI chat and MCP can also find space and show reservations.
+- **DNS can be granted per server and per zone** (user: with the Cloudflare integration, it must be possible to set who sees which; migration 0267). The advanced grants under "Admin → Permissions" have three new types, all read only:
+  - **DNS server**: every zone on that server. One Cloudflare account is one server, including its tunnels.
+  - **DNS zone**: only the records, encryption and certificates, and DNS changes of that zone. Tunnels are not shown, because they belong to the whole account.
+  - **Global data**: firewalls, NAT, VPN, virtualization, VLAN, VRF, certificates and all DNS, granted only as a whole.
+  - **The same everywhere**: DNS records, search, Investigate, AI chat and MCP filter with the same grants. When you may see a record but not the IP it points to, it says "No permission to view" instead of claiming there is no match.
+- **Firewalls can be granted one by one, and virtualization platforms per cluster** (migration 0268). Showing someone a single firewall used to require granting all "Global data". The advanced grants under "Admin → Permissions" have two new types, both read only:
+  - **Firewall / router**: the rules and objects of that device, plus the NAT rules and site-to-site VPNs synced from it. Every supported vendor can be chosen. NAT rules and VPNs created by hand belong to no device and still need "Global data".
+  - **Virtualization platform**: the virtual machines of that cluster and the Proxmox VE host firewall.
+  - **The menu shows only the pages with something to see**, and search, AI chat and MCP filter with the same grants. Addresses written in rules and network cards are still shown, but the IP records and devices behind them are linked only with their own permission.
+- **The DNS Records page has Cloudflare tabs**: tunnels, encryption and certificates, and DNS changes, following the grants. Without Cloudflare the page looks the same as before.
+- **The Sunshine remote desktop tells you which part is slow** (user: when the picture is not smooth, it must be possible to see where right away): click the fps figure in the toolbar while connected.
+  - It names the slow part (the PC, the network, the jt-ipam server, decoding, display or the browser) and suggests what to do.
+  - A timeline shows the time spent in each part over the last 30 or 120 seconds.
+- **A site-wide frame rate limit for the Sunshine remote desktop** (user: administrators must be able to set the highest fps): in the Sunshine card of System Settings, 30 to 240, **30 by default**. Each PC already had its own limit; the lower of the two applies, from the next connection. After upgrading, connections run at 30 at most until this setting is raised in System Settings.
+
+### Changed
+- **Grants such as "all subnets" no longer include global data such as firewalls and DNS**: grant "Global data" separately.
+  - The upgrade adds it for the accounts and groups that could see this data, so what they see does not change. Importing an export from an older version does the same.
+  - The built-in roles include it (except Department Administrator, as before).
+
+### Fixed
+- **The list of system packages guacd needs is now verified before it is installed**: it is downloaded from the same place as the program, and only the program used to be checked.
+- **The audit chain could be reported as broken after actions from IPv6 addresses**, when the address was written differently from how the database returns it.
+- **The decode time of the Sunshine remote desktop could stay at 0**: after a jump in the PC's frame times, the statistic no longer updated.
+- **The virtualization page did not open for non-admins**: accounts with permission got an error and empty lists, because the page also read the connection settings that only administrators may see.
+- **The menu of non-admins had a "Firewall (OPNsense)" item that led nowhere**: that page is for administrators only and is no longer listed.
+- **The NAT and virtualization pages offered non-admins buttons that were then refused**: only administrators can make these changes, so other accounts now only get "View".
+- **Permissions took long to open with many objects**: it now opens first and loads the object lists in the background.
+- **Permissions listed only the first 500 objects**: with more subnets or devices, the rest could not be chosen, and existing grants on them showed only part of an ID.
+- **On phones, the close button of dialogs was below the title on the left**: it is back on the title line, on the right.
+- **Sunshine pairing data is now stored encrypted**: in 1.0.32 it was in a file of the gateway, protected by file permissions only (the installation guide wrongly said it was encrypted).
+  - It is now encrypted in the database, handed to the gateway only when used, and removed afterwards.
+  - Backups and the system export include it, so moving to another host does not need pairing again.
+  - The upgrade moves existing pairings automatically and then deletes the old file. Nothing has to be paired again.
+
+## [1.0.32] - 2026-12-24
+
+### Added
+- **Sunshine remote desktop (Beta)** (user request: connect to Sunshine from the browser, for work that needs smooth graphics, such as 3D drawing and games; migration 0265). Do 3D drawing, play games or work on a PC's desktop without installing anything on the user's computer. Off by default; turn it on under "Admin → System Settings":
+  - **Picture and control**: up to 120 fps with H.264 / HEVC / AV1; up to 4 gamepads with vibration; a game mouse mode; Esc goes to the game in full screen where the browser supports it; text can be sent to the PC (as key presses on Linux hosts, which handle pasted text poorly; a character may still be repeated or dropped there).
+  - **Setting up a PC**: edit the IP, turn on "Enable Sunshine remote desktop" (a switch like the other consoles), open "Sunshine settings", pair with a PIN (entered on the PC's own admin page), choose the applications that may be opened and the quality limits. "Check" says at which step it stopped.
+  - **A separate permission**: only users and groups on the list may connect, and administrators have to be listed too; being able to see the IP or to use RDP or VNC does not grant it.
+  - **Disconnecting is not ending**: after a disconnect the application is kept as set, then jt-ipam ends it and displays changed on the PC (a virtual monitor) are restored; administrators are told when that fails. A PC in use by a native Moonlight client is shown as busy and never taken over.
+  - **Limits and records**: one person per PC, 1 to 4 across the site; a warning comes before the idle and maximum time end a connection; start, end, failures and settings changes are audited, keystrokes and pictures are not. The history is on the Connections page.
+  - **Network**: the browser only uses HTTPS to jt-ipam and the jt-ipam host connects to the PC; jump hosts and scan agent relays are not supported.
+  - **Sunshine gateway**: install and upgrade download moonlight-web-stream 3.1.0 (GPL-3.0-or-later, unmodified, a separate service bound to this host only) and check its hash; a failure is only a warning. Use `--sunshine-tarball` on offline hosts; `doctor` shows its state.
+  - **IP change assessment**: readdressing lists the Sunshine pairing tied to the address.
+  - **Automatic setup for Linux PCs** (user: nobody can go and press Allow every time): the settings window offers a one-line command. Run once on the PC, KDE no longer asks before the screen is shared, and older Sunshine versions are restarted automatically when they hang. It can be checked and undone.
+  - **Says what is wrong**: a PC that is on but not running Sunshine and a PC that cannot be reached are two different messages.
+- **Hostname disagreements now say why** (user: the scan agent reported an old name and jt-ipam did not show the reason):
+  - "Scanner" is now called **Reverse DNS (scan agent)**: the name comes from a PTR record, the host did not report it itself.
+  - When the name does not match, the IP page, Investigate and its exports say **which PTR record it is, on which DNS server, and where that name resolves to**, also when DNS is already corrected and only the next lookup is missing.
+  - It uses the DNS records already synchronised and draws no conclusion when they are not enough. DNS details need global read access; IPs set to ignore PTR are not flagged.
+- **NAT rules have an External address column**: for OPNsense, pfSense, FortiGate, MikroTik, VyOS, OpenWrt and DrayTek. When a port is an alias, the content of the alias now decides which public names reach it.
+- **Step-by-step instructions for the Cloudflare token** (user: not clear enough): they follow the current Cloudflare screens, list the Zone and Account permissions separately and link straight to the page.
+
+### Fixed
+- **OPNsense NAT rules lacked the external address, and the external port could be wrong**: the current API uses different field names, so the external address was not stored; when the external and internal ports differ (18006 forwarded to 8006, for example), the internal one was recorded as external; 1:1 NAT was not matched to its internal host. With two public addresses on one interface, public DNS names were therefore listed under unrelated hosts. The next firewall sync after the upgrade corrects this.
+- **nginx 1.25.1 and later warned about `listen ... http2` on every configuration test** (customer screenshot): harmless, but it read like a broken configuration. Install and upgrade now write `http2 on;` when the installed nginx knows it and keep the old form on older nginx; the previous file is kept and put back if nginx refuses the new one.
+
+## [1.0.31] - 2026-12-24
+
+### Added
+- **Cloudflare integration (public DNS, Beta; read only)** (user request: pull external DNS; migration 0262). Add a server under "Admin → External integrations → DNS", choose Cloudflare and paste an API token (it only needs "Zone / Zone / Read" and "Zone / DNS / Read"). jt-ipam only reads and never changes anything at Cloudflare:
+  - **DNS records** lists the public records (A, AAAA, CNAME, MX, NS, SRV, TXT, CAA), their comments and whether they are **proxied** (orange cloud). Public records are not compared with IPAM, are not used as host names, and cannot share a comparison group with internal DNS.
+  - **Exposed services** shows which public names reach each opening: public name → public address of the firewall → NAT → internal host. With several public addresses the interface decides; when it cannot be decided the name is marked "maybe". Proxied names only count for the ports Cloudflare forwards.
+  - **FQDN tab** lists every public name with how it is published (direct, proxied by Cloudflare, pointing to an external service), its origin and its external DNS status. Names on the public DNS are checked even when no public domains are configured, and proxied names are no longer reported as "not ours".
+  - **Anomaly detection: public DNS settings** (new category, can notify): public names pointing to internal addresses, origin addresses leaked by names that are not proxied, CNAMEs pointing to a service that no longer resolves, domains that receive mail without SPF or DMARC, SPF that allows everyone.
+  - **IP change assessment** lists the records and origins to change at Cloudflare, and the public names behind NAT to verify from outside afterwards.
+  - **Domains** can add missing domains "from public DNS"; IP details and AI answers include the names on the internet.
+- **Cloudflare Tunnel (Beta; read only)** (user request: tunnels too, together with the topology map; migration 0263). cloudflared connects out to Cloudflare from the inside, so the firewall has no opening and NAT and rules alone do not show these services. They are read with the same token when it also has "Account / Cloudflare Tunnel / Read"; without it public DNS keeps working:
+  - **"Cloudflare Tunnel" tab** (Exposed services page): the status of each tunnel, the services it publishes and the internal host each one goes to, the connected cloudflared instances with their versions, and the private network routes used by WARP. The host that runs cloudflared is worked out from its connection address or name; when it cannot be, an administrator can set it (stored in jt-ipam only).
+  - **Exposed services and inbound paths** count services published through a tunnel as exposed: public name → Cloudflare → host running cloudflared → internal service.
+  - **Topology** has a "Cloudflare Tunnel" layer with Cloudflare, the hosts running cloudflared, the internal hosts they reach and the routed subnets. It is off by default, and sites without tunnels do not see the option.
+  - **Anomaly detection** (public DNS settings category): names pointing to a tunnel that no longer exists, tunnels without a service for a name that points to them, tunnels without any connected cloudflared, a cloudflared connecting from an unknown public address (the tunnel key may have leaked), and outdated cloudflared versions.
+  - **Notifications**: new event "Cloudflare Tunnel down / back", sent after two consecutive reads and muted while the host running cloudflared is under maintenance.
+  - **IP change assessment** lists the service addresses and routes to change in the tunnel; when the assessed host runs cloudflared it lists the public names that go down with it.
+- **Cloudflare sign-in protection, certificates and DNS changes (Beta; read only)** (user request: other useful Cloudflare features; migration 0264). All three are optional permissions; a missing one only hides its own part, and the pages and "Test connection" say what to add:
+  - **Sign-in (Cloudflare Access)** (Account / Access: Apps and Policies / Read): every public name and tunnel service shows whether people outside have to sign in first, including settings that protect nothing (a policy that bypasses everyone, one that allows anyone, a name that is not proxied). What cannot be read is shown as "Not readable", never as "No sign-in".
+  - **"Encryption and certificates" tab** (Zone / Zone Settings / Read, Zone / SSL and Certificates / Read): for each zone whether the connection to the origin is encrypted, the minimum TLS version, when certificates expire and which names no certificate covers.
+  - **"DNS changes" tab**: every sync is compared with the previous one and lists the public names that were added, removed or pointed somewhere else. Kept for 90 days, searchable, sortable and exportable. A new event, "Public DNS changed", can send notifications; validation records for certificates and dynamic DNS names that change all the time are recorded without notifying.
+  - **Anomaly detection** (public DNS settings category) gains nine findings: a remote administration service published by a tunnel without sign-in, Access bypassing sign-in, Access allowing everyone, an Access application on a name that is not proxied, a domain whose encryption mode is off, clear text to the origin, a certificate that expires within 14 days with no replacement, names without a certificate, and a firewall that lets every source reach the origin directly (Cloudflare can be bypassed).
+  - **The path from the internet, AI triage and the AI chat** include the sign-in state; the AI chat can also answer when certificates expire and what changed in public DNS recently.
+- **OCS Inventory 3.x** (customer: after installing OCS 3.1.0 the integration only got "404 Not Found"; verified on a real 3.1.0 server). OCS 3.x is a rewrite without `/ocsapi/v1`, so an integration now has an **OCS version** (migration 0260; existing ones stay on 2.x):
+  - **3.x** reads the backend API (port 8081 by default, not the web interface) with an OCS account; an account that is only in the built-in "user" group (read only) is enough. Computers from 3.x agents and from 2.x agents reporting to the legacy endpoint are both matched, with the same fields as before (host name, OS, serial, model, CPU, memory, disks, tag).
+  - **"Test connection"** and the sync error say what is wrong: the server is 3.x but the integration is set to 2.x (or the other way round), the URL is the web interface instead of the backend API, the account may not read a resource, templates without a network section, credentials sent over plain http.
+  - **Several OCS servers**: inventory now remembers which server wrote it, so two servers that number their computers the same way no longer mix up links and clean-up; deleting an integration clears the inventory it wrote.
+  - An optional web interface URL makes "View in OCS" on the device page open the 3.x asset page.
+
+### Changed
+- **GeoIP lookups only use the databases on the server** (user request). Until now, a site that had entered a MaxMind account without downloading a database sent every queried IP to MaxMind's web service. That lookup is removed:
+  - The MaxMind account is only used to download the databases; the queried IP is never sent out.
+  - **After upgrading**, sites that entered an account but never downloaded a database get no GeoIP results until an administrator clicks "Update now" (or turns on auto-update) under "Admin → System Settings → GeoIP (MaxMind)". The Tools page says so.
+  - Sites that only use the paid GeoIP2-ISP database now get the ASN from that file.
+- **A wrong LLM provider now says what to change**: with the provider set to Ollama while the server is LiteLLM or vLLM (or the other way round),
+  every feature only got a "404". AI chat, interpretation, the model list, "Check dimension" and "Thinking check" now say what the server is and which
+  "LLM provider" option to choose. The API key is never sent while checking for the other kind of API.
+- **Embedding models with longer vectors are asked for 768 dimensions** (OpenAI-compatible servers): models that support shortening, such as
+  Qwen3-Embedding, work with semantic search without being replaced; "Check dimension" says when shortening was requested. Requests to models that already return 768 are unchanged.
+- **Topology: several VPN tunnels between the same two routers are one line that shows them all** (customer: a branch has a main and a backup tunnel to the head office). The line used to take the first tunnel read and drop the rest, so with the main tunnel down the whole link looked offline. The line is now active when any tunnel is active, shows the type with "×2" when there are two tunnels, takes a missing endpoint address from the other end, and its panel lists every tunnel profile with its remote name and status, each opening its VPN page. The AI topology tool also gets the tunnel count.
+
+### Fixed
+- **DrayTek Vigor: routers without a device in jt-ipam paired no VPN at all** (customer: none of the newly added branch and head-office routers paired): a tunnel needs its router's device on both ends, and the integration only looked devices up. A sync now uses the device linked to the management address's IP record or the device with the same name, and otherwise creates a router device (vendor DrayTek, model and serial from `sys version`) and links the management address's IP record to it. Fields of an existing device are only filled in when empty.
+- **LibreNMS 26.11 and later: every FDB entry lost its VLAN** (GitHub issue #65): LibreNMS replaced the FDB field `vlan_id` (an internal row id) with `vlan` (the dot1q VLAN number), and jt-ipam only read `vlan_id`, so each MAC and port got an extra entry without a VLAN while the entries with a VLAN stopped updating; VLAN counts, topology and anomaly checks that need the VLAN saw less and less. The new field is now read directly (older LibreNMS still goes through the VLAN table), and the empty-VLAN entries left behind are removed when the same MAC and port come back with a VLAN.
+- **Site-to-site VPN: the two ends are paired by their networks too** (customer, two Vigor 2962): the dial-in end could not read the peer address from the router (see the garbled address below), so only one side found the other. A tunnel whose local and remote networks are exactly the other tunnel's remote and local networks is now paired with it ("network match", best effort; migration 0259 stores the networks). It only fills in what public keys or endpoint addresses could not pair, skips 0.0.0.0/0, and pairs nothing when more than one tunnel matches. The VPN detail page shows both ends' networks and the pairing method in words.
+- **DrayTek Vigor: SSH that hangs in the key exchange is retried with Diffie-Hellman group 1 first** (user report: newer PuTTY shows a black screen on some Vigor firmware until group 1 is moved to the top of its list). When the login or "Fetch host key" times out, jt-ipam tries once more with group 1 first and remembers per router which order worked; routers that work with the default order keep it, so they are not moved to the weaker group 1. Wrong passwords and host key changes are not retried. The page waits up to 75 seconds for the host key.
+- **DrayTek Vigor: a garbled peer address was stored as is** (customer, Vigor 2962): the CLI printed a dial-in profile's remote gateway 198.51.100.221 as `198.51.100.2200000000000000000`, and the VPN pages showed that. The peer is now kept only when it is a valid IP address or host name; anything else is left empty (and not used for pairing) rather than guessed, since cutting the zeros would give the wrong .220. The same check applies to the dial-out server.
+- **Site-to-site VPN pairing finds a router on any of its WAN addresses** (customer question: when both Vigors of a site-to-site VPN are added, are the two ends recognised as one tunnel?). They are: a tunnel is paired when its peer address is a known address of another router, and for a DrayTek dial-in profile the peer is now the remote gateway it accepts (1.0.30). The known addresses of a Vigor now include every WAN address, not only the first online one, so a VPN that runs over WAN2 is paired too.
+- **OCS page: a long error message ran out of the table on one line** (customer screenshot): long URLs in the last-error column now wrap, and the name, URL and error columns keep a readable width.
+- **OCS sync log counted a network card once per address row**: a card with an IPv4 and an IPv6 row counted twice in `matched_ips` (last sync cost and log). It now counts the matched IP records.
+- **"Newly exposed services" never reported anything**: the check read the wrong field, so its baseline was always empty. It now notifies and keeps the entry in the list for 24 hours. The first run after the upgrade only rebuilds the baseline, so existing services are not reported as new.
+- **Zones deleted on a DNS server stayed forever**: only zones that were read were processed, so a deleted zone and its records kept feeding host names, anomaly detection and comparison groups. A sync now removes them. When a server suddenly reports no zones at all nothing is removed, and the sync result says so.
+- **Selecting CAA in a comparison group made the whole DNS pull fail**: the type constraint in the database did not include CAA (migration 0262).
+- **Editing a BIND9 DNS service emptied its zone list**: the form now keeps the zones.
+- **War room: the anomaly category for DNS comparison had no name**: the label was added.
+- **The model list error on the LLM settings page was cut after 80 characters**, just before it said what to do. It is now shown in full above the field.
+- **Restarting the backend often waited 20 seconds and was then killed**: open consoles, AI chats and agent long polls never end by themselves. It now waits
+  10 seconds at most and then closes the audit log and connections properly.
+- **OCS inventory could not resolve its foreign key when only part of the models was loaded**: OCS is now in the model registry, with a guard test.
+
+### Security
+- **OIDC sign-in encodes the token request properly**: every field is encoded as the specification requires, so a value received from outside cannot affect other fields. Client secrets containing characters such as `&`, `+` or `%` now work too. Security advisory: [GHSA-p93j-35qm-2r5j](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-p93j-35qm-2r5j). Reported by Ugur Celik (ucsurf).
+- Frontend `axios` 1.22 (GHSA-6746-99mh-37fc, high: with a polluted object prototype, the fetch cancel cleanup throws an uncaught exception); build tool `postcss-selector-parser` 7.1.8 or later (GHSA-67xj-gfww-g738, moderate, not in the shipped files).
+
+## [1.0.30] - 2026-12-17
+
+### Added
+- **Saved topology layouts, personal and site-wide** (customer request: "save the layout I arranged and make it the default, so I do not have to rearrange it every time"; migration 0258):
+  - The new **Layout** menu on the topology page saves where every node is, separately for each view (subnets, access layer, switch-centred, automatic). Positions are stored per node, so the same node stays in place under any subnet filter.
+  - **Defaults**: everyone can make a layout their own default; administrators can also save site layouts (everyone sees them, only administrators change them) and set a site default. The page opens with the personal default, then the site default, then the automatic layout.
+  - **New nodes**: nodes that appear after the layout was saved are placed next to the nodes they connect to; nodes that are gone are ignored.
+  - Overwrite, rename, delete (with its defaults) and "back to automatic" from the same menu; every change is audited; layouts move with accounts in system export / import.
+- **Replace the server's own SSL certificate from the web, with automatic rollback** (direct mode, where uvicorn serves HTTPS itself). System settings › Server SSL certificate shows the certificate in use; **Replace certificate** takes a PEM certificate and key (an encrypted key with its password), a PFX, or a certificate from Certificates, and checks it first without touching anything:
+  - **Refused**: a key that does not match, expired or not yet valid, RSA below 2048, key types browsers do not accept.
+  - **Warnings**: the site's host name is not covered, the chain cannot be followed to a root (missing intermediates are filled from the system trust store when possible), self-signed, expiring within 30 days.
+  - **Apply**: a small root helper (`jt-ipam-tls-apply`, started by a systemd path unit; the backend itself cannot write the certificate or restart) backs up the current files, installs the new ones, restarts the service and connects to it to check the new certificate is served. Any failure puts the old certificate back at once.
+  - **Confirm**: the administrator then has 2 to 15 minutes to click **Keep**. Without it (for example the browser does not trust the new certificate and the page can no longer connect) the old certificate comes back on its own, also after a reboot in between, so nobody is locked out. **Restore previous certificate** goes back later; 5 earlier certificates are kept.
+  - Agents follow the new certificate on their own (server identity key). Every step is audited.
+  - **nginx mode is not changed**: the card explains that the certificate belongs to nginx and points to certificate distribution (install a distribution agent on the host with the nginx profile).
+  - Install and upgrade add `jt-ipam-tls-apply.path` / `.service` and `/usr/local/libexec/jt-ipam-tls-apply`; `doctor` checks them.
+
+### Fixed
+- **DrayTek Vigor: LAN-to-LAN profiles beyond 32 were never read, and dial-in profiles had the wrong type** (customer, Vigor 2952 and 2962):
+  - **All profiles**: routers hold up to 200 profiles, not 32. The profile list (`vpn list`) is read first and only the profiles in use are read in detail (one command instead of 32); when the list cannot be read, profiles 1 to 32 are read as before.
+  - **Dial-in profiles**: their dial-out fields are unused defaults (a dial-in profile showed "PPTP" or "IPsec" from them). The type and peer now come from the dial-in settings (`vpn list <n> in`: the allowed dial-in type, and the allowed peer address when one is specified); with several allowed types the type is left as "other" and the allowed types are listed in the description. Usernames, passwords and pre-shared keys in those settings are dropped while parsing, as for dial-out settings.
+  - **Fewer commands, and the page says so** (customer: the Vigor log forwarded to their NAS showed every SSH command): a sync now sends about 10 commands plus 3 per profile in use, instead of reading all 32 profiles one by one. The DrayTek page and the documentation say that each sync logs in over SSH and that every command appears in the router's system log, with how to filter it.
+  - **Live status**: on firmware 4.4.x the profile list reports whether each profile is connected, so a tunnel is "active" only when it is online; on 3.9.x the status still means the profile is enabled.
+- **Topology: VPN remote sites were named "1", "2", "3" and marked "same name 1/2"** (customer, two Vigor routers): a remote site without a peer address (a dial-in LAN-to-LAN profile) was named after the last part of the tunnel name, which for DrayTek is the profile number, so both routers' profile 1 collided. VPN tunnels now carry a remote name (migration 0257; DrayTek fills in the profile name), and a site is named by the remote name, then the peer address, then the full tunnel name (which includes the router name). The site-to-site VPN list and detail page show the remote name too (under the tunnel name).
+- **DrayTek Vigor: Port Redirection ports were wrong, and rules from two routers could not be told apart** (customer, Vigor 2952 and 2962):
+  - **Wrong ports**: on real routers `srv nat showall` prints Port Redirection ports byte-swapped (25 as 6400, 443 as 47873, 8080 as 36895) and the protocol of many rules as `---`, so the NAT page and "Exposed services" showed the wrong ports and "any". Port Redirection now comes from `srv nat portmap table` (ports, protocol, Service Name), with the WAN address and enabled flag still taken from `srv nat showall`; Open Ports and DMZ are unchanged (their ports print correctly). When the table cannot be read, Port Redirection rules keep their addresses but no ports, and the NAT dataset is "partial" with the raw output, instead of showing the wrong numbers.
+  - **Service Name in the description**: a rule's description is now its Service Name plus the router index, for example `smtp 142 10.0.0.17 (DrayTek R01)`.
+  - One more query command is sent: `srv nat portmap table` (read only).
+- **DrayTek Vigor: sync failed with `duplicate key value violates unique constraint "nat_origin_external_unique"`** (customer, a third Vigor): an Open Ports group can hold several ports, and `srv nat showall` prints one line per port with the same index (`O01 UDP 53`, `O01 TCP 25`, …). Every line was stored under `O01`, so the second one collided and the whole sync failed. The first line of a group keeps its index, the others get `O01#2`, `O01#3` (existing rows are not rebuilt). An entry whose ports are all 0 is an empty slot that opens nothing: it is skipped instead of failing the port range check.
+- **Exposed services: the firewall column showed only "draytek", not which router** (customer with a Vigor 2952 and a 2962): the list had its own table of NAT sources and DrayTek was missing from it, so the instance name was never looked up. The NAT page and the exposed services list now share one table of NAT sources (`app/services/nat_sources.py`), and a guard test fails when an integration that writes NAT rules is not in it.
+- **DrayTek Vigor: ports and LAN subnets were "format unknown" on real routers** (customer's Vigor 2952 / 2962): `port status` prints one line per port in two layouts (`% port 2-SFP : link DOWN, speed= ---- bps, duplex= ----` on 4.4.x, `% port 1 : link UP , speed= 1000 Mbps, duplex= FULL, FlowControl= ON` and `% WAN1 : …` on 3.9.x), which the manual never showed; `show lan` has an upper-case header (`Status IP Mask DHCP Start IP Pool Gateway`) where the manual's is lower case. Both are parsed now, so LAN subnets and DHCP pools come in again. A "format unknown" or incomplete dataset now keeps the router's raw output (up to 8,000 characters): click its tag on the DrayTek page to see and copy it. The page says which models were verified and that Linux-based models (Vigor 2960, 3900) are not supported.
+- **DrayTek Vigor: the key exchange never finished** (customer, DraySSH_2.0 on Vigor 2133 / 2952 / 2962): the router's SSH server stops answering when the client's algorithm list is long. jt-ipam sent about 2.6 KB (34 key exchange methods alone: the library defaults plus the legacy additions), while the customer's OpenSSH got the router's offer at once. DrayTek now uses a short explicit list (about 0.4 KB) that covers what DraySSH offers (diffie-hellman-group1/14-sha1, ssh-rsa / ssh-dss, CTR / CBC, hmac-sha1) and a few modern methods for newer firmware, for both "Fetch host key" and collection. Tested against a proxy that stops forwarding a long first packet, in front of a DrayOS-like server.
+- **DrayTek Vigor "Fetch host key" only said "Connection failed, please try again later"** (customer report after 1.0.29, Vigor 2952 / 2962): the browser gave up after 15 seconds, the same time the server allowed the router for the key exchange, so the server's explanation (unreachable, key exchange timed out) never reached the screen. The router now gets 30 seconds and the page waits 60. Errors without an explanation also say what happened: a timeout says so, and a server error shows its HTTP status, instead of "Connection failed".
+
+## [1.0.29] - 2026-12-14
+
+### Added
+- **Source code scanning scope** for third-party SAST: `SECURITY.md` (and the zh-TW / ja versions) lists the paths that are not product code (test code, test targets and install gates, the vendored guacamole-common-js, the documentation site, development and release tools, the lock file) and what is always in scope (backend, migrations, frontend, agents, deploy, the install / upgrade scripts, CI workflows). The same list is set for SonarQube (`sonar-project.properties`, test code marked as tests), Semgrep (`.semgrepignore`), Snyk Code (`.snyk`), Bandit (`[tool.bandit]`, now excluding only tests: migrations run on the customer's database) and GitHub linguist (`.gitattributes`); `backend/tests/test_scan_exclusions.py` fails when they disagree, when an excluded path is gone, or when product code is excluded.
+
+### Changed
+- **No longer Beta**: VMware ESXi / vCenter, Microsoft Hyper-V / SCVMM, Windows DHCP Server and ISOinsight. The Beta badge and the "not verified on real hardware" notice are removed from their pages, the README and the documentation site.
+
+### Security
+- **SMTP "no encryption" never upgraded to TLS** (internal source code scan: Insecure Transport: Mail Transmission). The option is now "Not required": when the server offers STARTTLS the connection is still encrypted, verified with the same certificate settings (the verify switch and CA field now show in this mode too); when it does not, mail is sent without logging in, and with a username and password set sending is refused with the code `smtp_plaintext_auth_refused`, so credentials never travel in cleartext. Sites on STARTTLS or SSL/TLS are unaffected. **Upgrade note**: a site on "no encryption" whose relay offers STARTTLS with a self-signed certificate now gets `smtp_cert_verify_failed`: paste its certificate or turn verification off; one whose relay has no STARTTLS but a username set gets the new refusal: clear the username or move to STARTTLS.
+- **Docker image installs no OS packages** (internal source code scan: Dockerfile Misconfiguration: Dependency Confusion): the backend stage no longer runs `apt-get install` (every Python dependency ships a prebuilt wheel, `pip install --only-binary=:all:`; the entrypoint waits for PostgreSQL with asyncpg instead of `pg_isready`), and the web stage is based on the Debian `nginx:stable` image, which already has the openssl used for the first-run self-signed certificate, instead of `nginx:alpine` plus `apk add openssl`.
+
+### Fixed
+- **DrayTek Vigor: "Fetch host key" failed on every router** (customer report: Vigor 2135, 2952 and 2962 on current firmware): DrayOS offers a DSA (`ssh-dss`) host key with `diffie-hellman-group1/14-sha1` key exchange. The host key fetch put the compatibility algorithms only in the connection options, and `asyncssh.get_server_host_key` overrides the key exchange and host key algorithms from options with its own defaults, so the old algorithms were never offered ("Unable to find compatible server host key"); `ssh-dss` was also missing from the compatibility list. Both are fixed, and the same override is fixed in the SSH console's host key check (key exchange half). Tested against an SSH server that behaves like DrayOS (DSA host key only, group1 / group14-sha1, CBC): the host key is fetched, and login with that key pinned runs a command. Use the router's SSH port (22 by default), not its web management port.
+- **Edit account: the password field read "Password (≥ 12 characters) (optional)"** (customer report): it is now "New password (only to change it; at least 12 characters)", and a new password shorter than 12 characters is rejected before saving, as when creating an account.
+- **Sorting by Source IP, Destination IP or Device on the NAT page gave a scrambled order** (GitHub issue #64): those columns are keyed by the IP / device id, and sorting compared the ids (UUIDs) instead of the IP or device name shown. Columns can now say what to sort by, and the NAT columns sort by IP address (numerically) and device name. The same fix covers 19 other columns that show a name for an id: tenant / contact groups, circuit provider, type and device (Advanced), location, panel, rack and feed (Physical), cluster (Virtualization), firewall (Firewall), subnet (IP requests), and the linked / has-IP columns of Zabbix, Checkmk, DrayTek and DNS records. A guard test fails when a new id-keyed column shows something else and does not say how to sort.
+- **Outbound HTTPS trusts the operating system's certificate store** (customer report: LiteLLM behind nginx with an internal CA certificate; jt-doc-tools listed the models with the same URL, jt-ipam failed with CERTIFICATE_VERIFY_FAILED). Certificate checks used only the CA list built into the Python library, so an internal CA installed with `update-ca-certificates` / `update-ca-trust` was never trusted. Checks now use the system store plus that built-in list (nothing that verified before stops verifying), for the LLM server and every integration with "Verify TLS" on; a CA added to the system is picked up within 5 minutes without a restart. New troubleshooting entry.
+
+## [1.0.28] - 2026-12-07
+
+### Added
+- **Per-port VLAN settings of switches** (migration 0256). Each device port now carries its VLAN mode (access / trunk), PVID and untagged / tagged VLANs, read only:
+  - **Sources**: SNMP collection (scan agent 1.24.0, read together with the interfaces item: Q-BRIDGE-MIB, or the VLAN-membership and VTP trunk tables of classic Cisco IOS), MikroTik (bridge port PVID and bridge VLAN table) and LibreNMS (PVID only, never overriding full membership). Agents update themselves to 1.24.0.
+  - **Device detail › Ports / cabling**: a new VLAN column (consecutive VLANs collapsed to ranges, full list and source on hover), included in exports.
+  - **VLAN page**: a "Configured ports" count next to the MAC-table count (now called "Observed ports"); the members dialog lists the switch ports configured with the VLAN as untagged, tagged or PVID.
+  - **IP detail**: the switch position shows the VLAN setting of the host's port, with a warning when the port does not carry the VLAN registered for the subnet.
+  - **IP change assessment**: moving an address to a subnet in another VLAN flags the host's switch port, which has to change too.
+
+### Fixed
+- **Redis does not start: Failed to configure LOCALE for invalid locale name** (same customer, Ubuntu 26.04): the host's default locale named a locale that was never generated (only `zh_TW.UTF-8` generated while `LANG` is `en_US.UTF-8`); Redis 8 exits at start when applying it, while a manual start from SSH works. Install and upgrade now give the Redis / Valkey service a systemd drop-in pinning it to the C locale (jt-ipam does not use Redis collation); upgrade restarts it only when the drop-in is new and Redis is not running. When Redis does not start, install prints who holds the port, Redis's own log (on Debian / Ubuntu it is `/var/log/redis/redis-server.log`, not the journal) and one foreground start. New troubleshooting entry.
+- **Install stopped at "Configuring Redis": redis-server.service failed** (customer report on Ubuntu 26.04, the step after the PostgreSQL fix): install set Redis to `bind 127.0.0.1 ::1`, and on a host without IPv6 Redis cannot bind `::1` and refuses to start. It now writes `bind 127.0.0.1 -::1` (skip ::1 without IPv6; supported since Redis 6.0.9 and by Valkey, checked on EL9's 6.2 and Ubuntu 26.04's 8.0) and prints Redis's log when it does not start. On a host booted with IPv6 disabled, the nginx site also drops its `listen [::]` lines, which would otherwise stop nginx next. New troubleshooting entry.
+- **Install stopped at "Configuring PostgreSQL": `.s.PGSQL.5432` No such file or directory** (customer report on Ubuntu 26.04, seen by other customers before): on Debian / Ubuntu the `postgresql` service is an empty umbrella, so it starting does not mean a cluster runs; when the package install created no cluster, the cluster was stopped, or another version held 5432, the next psql found no socket. Install now makes sure a cluster really accepts connections on 5432: it creates one with C.UTF-8 if there is none, starts a stopped one and waits until it is ready (up to 60 s), names the cluster holding 5432 if ours got another port, and otherwise prints the cluster list and its log. `doctor`'s hint for an unreachable database now points at the clusters themselves (`pg_lsclusters`, `postgresql@*`) instead of `systemctl status postgresql`, which shows active anyway. New troubleshooting entry.
+- **Availability bar cells "merged" when zoomed** (customer report, 1920×1080 at 100% and below): the cells were flex-divided with a 1px gap, so with non-integer widths and zoom levels where 1px is less than one device pixel some gaps rounded to zero and neighbouring cells stuck together. Cell widths and gaps are now allotted in device pixels from the container width and pixel ratio (every gap at least one device pixel) and drawn as SVG. Applies to the dashboard "Availability tracking" card and the IP / device detail availability bar; it recalculates when the zoom changes.
+
+### Security
+- Frontend `vue-i18n` upgraded to 11.4.25 (GHSA-9qc3-h48f-7h96, high: sanitizeTranslatedHtml bypass; GHSA-786j-gfwp-vhm5, moderate: escapeParameter leaves elements). jt-ipam does not enable those options (the few translations with HTML are fixed help text with no user input), but the library ships in the page served to browsers, so it is upgraded.
+
+## [1.0.27] - 2026-12-03
+
+### Added
+- **DrayTek Vigor integration** (Beta, read-only), under Admin > External integrations > DrayTek Vigor. **Built from the vendor's CLI manual and VigorACS REST documentation and not yet verified on real hardware; no model is certified.**
+  - **Routers over SSH**: only a constant list of query commands is sent (`sys version`, `port status`, `vlan status`, `show lan`, `ip arp status`, `srv dhcp status`, `srv nat showall`, `wan status`, `vpn list 1-32 com / out / net`). It reads model and firmware, ports, VLANs (member ports only), LAN subnets with DHCP pools and leases, ARP, NAT (Port Redirection / Open Ports / DMZ, into the shared NAT page) and WAN.
+  - **Site-to-site VPN**: LAN-to-LAN profiles become VPN tunnels, shown on the VPN tunnels page and the IP topology map like OPNsense's, and paired when both ends are in jt-ipam. The status means the profile is enabled, not a live connection state. Passwords and pre-shared keys in the profiles are never stored.
+  - **SSH safeguards**: the account may not be read only, so adding, changing the username / password / address, or re-enabling needs the administrator to confirm a notice (who, when and which version is recorded). The host key is fetched, checked by the administrator and pinned; if it changes, collection stops. A wrong password stops scheduled retries.
+  - **Per-dataset status**: each dataset reports ok, partial, not provided, denied, format unknown, incomplete or error. Output whose layout is not recognised is not written, and a dataset that fails keeps its last good data.
+  - **VigorACS 3**: device inventory and offline list over the REST API (HTTPS Basic Auth); reading model / firmware / WAN address per device is optional and off by default (System Administrator accounts only). "Not in the offline list" is shown as such, never as online. Devices are linked to jt-ipam devices by serial, then by a unique name.
+- **FortiGate SD-WAN** (Beta, read-only; built from Fortinet documentation, not yet verified on real hardware). On by default (`sync_sdwan`), so existing FortiGates start reading it after the upgrade; a device without SD-WAN simply has no rows.
+  - **What it reads**: members (interface, zone, gateway, priority / cost), performance SLA settings and each member's state (latency, jitter, packet loss, SLA targets met, ADVPN shortcuts as their own rows), and SD-WAN rules. Per VDOM, GET only; FortiOS 6.2 falls back to `virtual-wan-link`.
+  - **Where**: a new SD-WAN tab on the FortiGate firewall view, and an SD-WAN (Beta) toggle in the FortiGate settings. The connection test now checks 12 endpoints.
+  - **IP change assessment**: an SD-WAN member's next-hop gateway (critical), its source address, and a performance SLA probe target (high) are listed.
+  - **Failure handling**: unreadable settings keep the previous data; unreadable state keeps the last SLA state while the settings still update.
+
+### Security
+- Python dependency floors: `authlib` 1.9.1, `dnspython` 2.9.2, `pyasn1` 0.6.5 (via ldap3), `joserfc` 1.7.6 (via authlib), `opentelemetry-api` 1.45.2 (via mcp), plus the development-only `filelock` 4.2.1 and `msgpack` 1.2.3. All are advisories pip-audit started reporting on 2026-12-02; the floors make existing sites pick up the fixed versions on upgrade.
+
+## [1.0.26] - 2026-12-02
+
+### Added
+- **Install on RHEL / Rocky Linux / AlmaLinux 9 and 10** (x86_64). `jt-ipam.sh install` and `upgrade` are the same commands as on Debian / Ubuntu:
+  - **Packages**: dnf, with EPEL enabled for two guacd libraries (`libvncserver`, `libssh2`); no CRB. PostgreSQL 16 from the distribution (the `postgresql:16` module stream on EL9) with its `pgvector`, Valkey 8 in place of Redis (RHEL 10 ships no Redis), Python 3.12 and Node.js 22 from the distribution (NodeSource's RPM repository only as a fallback).
+  - **PostgreSQL**: the cluster is initialised, and the two `ident` lines for 127.0.0.1 / ::1 in `pg_hba.conf` become `scram-sha-256`, which the backend's password login needs (a copy is kept as `pg_hba.conf.pre-jt-ipam`).
+  - **SELinux stays enforcing**: the installer sets `httpd_can_network_connect`, labels the built UI `httpd_sys_content_t` (again after every frontend build) and adds port 8088 to `http_port_t`. `doctor` reports a missing boolean or label with the command to fix it.
+  - **firewalld**: when it is running, HTTPS and HTTP are allowed (or the backend port in the direct TLS modes).
+  - **nginx**: the `sites-available` / `sites-enabled` layout is created and included from `conf.d`, so the site file is at the same path on every OS and the upgrade's nginx patches apply unchanged.
+  - **guacd** has prebuilt packages for `el9` and `el10` (RHEL, Rocky Linux and AlmaLinux of the same major version share one), verified with real RDP, VNC and SSH sessions. The EL10 build runs on x86-64-v2 CPUs too (AlmaLinux's v2 edition).
+  - Not available on the RHEL family: the optional FreeRDP console engine (it needs ffmpeg, which these systems do not ship); RDP uses guacd, the default engine.
+  - Hints that name a package (optional tools on the version page, a missing PDF font) give the dnf package name on these systems.
+- **Air-gapped install on RHEL / Rocky Linux / AlmaLinux** (Docker Compose path). `offline-export.sh --rhel 9` (or `--rhel 10`) also packs the Docker CE packages, signature-checked against Docker's key, with an `INSTALL.txt`, for a host that cannot reach download.docker.com. The scripts use Podman when Docker is absent, the certificate folder is mounted with an SELinux label (`:z`), and the base images use fully qualified names so Podman does not ask which registry to use.
+
+### Changed
+- guacd is now build 5 on every OS (same source and patches; the build adds the RHEL targets): upgrades reinstall it once.
+
+### Security
+- Frontend build tools: `cross-spawn` 7.1 (GHSA-ghv9-86vm-4v8m, affects batch files on Windows only) and `glob` 14.0.6 or later (GHSA-qxr8-q827-836c), `minimatch` 11.0.8 or later (GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75) and `ws` 8.23 (GHSA-37g9-w4hg-h9qr, in the test runner) through pnpm overrides. Neither is part of the web UI that is served.
+
+### Fixed
+- **Scan agents on RHEL-family hosts get all probe tools**: `nmblookup` comes from `samba-client` there (the installer asked for `samba-common-tools`, which does not have it), and `avahi-tools` is installed for mDNS as on Debian (`JT_IPAM_NO_MDNS=1` leaves it out).
+
+## [1.0.25] - 2026-11-30
+
+### Added
+- **Certificate push to NetScaler ADC / WAF** (Beta). NetScaler WAF runs on the ADC appliance, so one target covers both. It uses the NITRO API (13.1 and 14.1) with a NITRO user and password:
+  - It replaces the content of a certkey, so the virtual servers bound to it stay bound; a new certkey name creates one. "Read certificates on the device" lists the certkeys with their CN, issuer, expiry and whether a virtual server uses them.
+  - Intermediates are uploaded and linked (NetScaler drops the old CA link on update, so it is linked again every time). An HA peer gets the certificate files before the update.
+  - The configuration is saved after the push, unless the appliance already had someone else's unsaved changes (those would be written to the startup configuration too); then it warns and leaves saving to the administrator.
+  - It verifies on the virtual servers bound to the certkey (or the verify address you enter, for a VIP behind NAT), and rolls back when they do not present the new certificate. A chain that was not issued for the certificate is refused by the NetScaler and rolled back.
+  - Verified on NetScaler CPX 13.1 and 14.1 (`scripts/netscaler-test-target`).
+- **List column menus include custom fields** (GitHub issue #62): the subnet, IP and device lists (and the IP table on the subnet page) list the defined custom fields in the "Columns" menu. Ticked ones show as table columns that can be reordered and reset like built-in ones (hidden by default). Values read as text (✓ / ✗ for yes / no, multiple choices joined). Sorting by a custom field works in the subnet and device lists; the IP list is sorted on the server, so it is not offered there.
+- **Sophos Firewall integration** (Beta, read-only). Sophos Firewall (SFOS v20 and later, formerly XG) over its XML API, under Admin > External integrations > Sophos Firewall:
+  - Reads firewall rules (in match order), host objects (IP Host, IP Host Group, FQDN Host), NAT rules with a translated destination, the dynamic ARP table and site-to-site IPsec connections. Only `<Get>` requests are sent.
+  - ARP: only REACHABLE neighbours count as liveness evidence (`arp:sophos`, trusted automatically after upgrading); STALE entries only fill in the MAC, static entries are ignored.
+  - NAT rules name host objects, so the sync resolves them to addresses before linking the external and internal IP records. Source-only NAT (SNAT, MASQ) is not treated as exposure.
+  - The rules feed the IP page's firewall lookup, rule-change detection and IP change assessment; tunnels appear on the IP topology map.
+  - "Test" logs in and then reports each item with its row count. The two most common setup mistakes say what to do: the API is off (532) or jt-ipam's address is not on the firewall's allowed list (534).
+  - The XML API has no keys, so the administrator's password goes with every request (XML escaped); jt-ipam stores it encrypted and includes it in system export.
+  - Built from the official API reference and Sophos' own SDK and tested against a mock; not yet verified on an appliance. DHCP is not read (the XML API does not expose leases), and certificate push to Sophos is not supported yet.
+- **VyOS and OpenWrt integrations** (Beta, read-only), under Admin > External integrations. Both are router, firewall and DHCP server in one, so besides firewall data they feed the shared DHCP tables:
+  - **VyOS** over its HTTPS REST API (1.3 to rolling): firewall rules in every rule set and their groups, destination NAT, DHCP ranges, static mappings and current leases, the ARP table and site-to-site IPsec with its connection state. VyOS API keys have no permission levels, so jt-ipam only ever calls `/retrieve`, `/show` and `/info` (a test fails if anything else is called).
+  - **OpenWrt** over LuCI's ubus JSON-RPC: firewall rules and ipsets, port forwards, DHCP ranges (computed from the interface network), static leases and leases, and the neighbour table. Use a read-only account instead of root: `deploy/openwrt/jt-ipam.json` is the rpcd ACL to install, and "Test" names any permission the account lacks.
+  - ARP only counts REACHABLE neighbours as liveness evidence (`arp:vyos`, `arp:openwrt`, trusted automatically after upgrading); other states only fill in the MAC.
+  - Port forwards feed "Exposed services", the rules feed the IP page's firewall lookup, rule-change detection and IP change assessment, and rogue DHCP detection recognises both as known servers.
+  - Verified against real VyOS 2026.11 rolling and OpenWrt 25.12.6 (with the read-only account); `scripts/router-test-targets/run.sh` rebuilds both test targets as containers.
+- **IP and device pages show the host's certificate delivery.** A new "Certificate delivery" section on the IP page and card on the device page list:
+  - **Delivery agents installed on the host**: an agent linked to the device, or one whose last report came from this address. It shows the version, how it verifies jt-ipam, the last check-in, and each deployed certificate with whether it is current and the days left. An address that only matches because the agent reports through NAT (the agent is linked to another device) is not claimed.
+  - **Push targets that send certificates to it**: targets whose API or verify address is this IP or its host name, with the last push result.
+  - The agent's last check-in is also a row in "Last seen by source" (not used for the online verdict), and its time jumps to the device card.
+  - Agents follow the certificate status page (administrators and read-all viewers); push targets are administrator only, like their list.
+  - IP change assessment now lists a delivery agent reporting from the address (agents follow the new address on their own; firewall rules limiting where they connect from must be updated).
+
+### Fixed
+- On a phone, an active maintenance window's "Under maintenance N" button in the top bar pushed the account button off the screen. Below 640 px it now shows only the icon and the count (like the other top bar buttons), and the top bar uses less padding.
+- The SNMP ARP evidence source marked by the device as reachable is labelled "ARP table (SNMP, reachable)" in English as before; the Chinese and Japanese labels no longer show the English word (「可達」/「到達可能」).
+- **A user granted an object-level permission on a customer could not open the Customers page** (GitHub issue #61): the API already filtered by object permissions, but the menu and the page only allowed administrators. `GET /auth/me` now returns `visible_types` (object types the account can see, globally or through at least one object-level grant), and the menu and the page follow it. The account sees only the customers it was granted, can edit them with a write grant, and the Create button follows its create permission.
+
+## [1.0.24] - 2026-11-25
+
+### Security
+- **Upgrading now updates the backend's Python dependencies too.** The upgrade used to install only what was missing, so packages already present stayed at whatever version the site first got, including ones with published vulnerabilities (Authlib, dnspython, pyasn1 and others on a long-running site), while fresh installs and the CI audit always saw the latest versions. The upgrade now brings every dependency to its latest compatible version, the same set a fresh install gets.
+- **Email notifications now verify the SMTP server's certificate** (found by an internal source code scan). With STARTTLS or SMTPS, the mail server's certificate was never checked (Python's mail library does not check it by default), so anyone in the middle could present any certificate and read the SMTP user name and password. The certificate and the host name are now checked against the system trust store.
+  - **A relay with a self-signed certificate or an internal CA**: paste that certificate in Admin → Notification Channels → Email (SMTP) → CA certificate. Only the pasted certificates are trusted and the host name is still checked, so the connection stays protected. Only if you cannot get the certificate, turn off "Verify server certificate" (the mail is still encrypted, but no longer protected against interception; the page says so).
+  - A failed check now says so ("SMTP server certificate verification failed") and points to the two options, instead of a bare SMTP error. When only the name does not match (most often: SMTP Host is an IP while the certificate is issued to a host name), the message names the certificate's names so you know what to enter, and the settings page warns when SMTP Host is an IP.
+  - Sites using `SMTP_*` environment settings: `SMTP_VERIFY_TLS=false` turns verification off.
+- **The Docker image's backend runs as an unprivileged account** (same scan). The backend and sync containers ran as root; they now run as `jtipam` (uid 10001), which owns only `/var/lib/jt-ipam`. The application code is read-only to it. The systemd install already used a dedicated account and is unchanged.
+
+> **Upgrade note:** if your email notifications go through a relay with a self-signed certificate, sending will fail after this upgrade until you paste its certificate (or turn verification off) in Notification Channels. The same happens when SMTP Host is an IP address and the certificate is issued to a host name: enter the host name instead. Use "Send test" there to check.
+
+### Added
+- **Cable inference: cables connect themselves when the evidence is clear** (cabling, cable trace). After every sync round, jt-ipam connects a cable on its own when it can tell both ports:
+  - **LLDP / CDP neighbours** from LibreNMS, the scan agent's SNMP collection or MikroTik: the far end declares which port it is on, and both ports match jt-ipam ports.
+  - **A switch port that sees only one MAC**, which belongs to exactly one device and appears on no other port of that switch. A device known only through its IP record (MAC plus device) gets a NIC port created for the cable.
+  - **A switch port that sees only one virtualisation host and its VMs.**
+  - Bridges, bonds and VLAN interfaces are never used as cable ends; bond members sharing a MAC, a MAC on two devices or on two ports, and stale MAC tables (older than 24 hours) are not guessed.
+  - **Manual cables come first**: cables entered by people are never changed. Evidence that disagrees with one, switch-to-switch links seen only in MAC tables, and conflicting neighbour reports are listed as suggestions to accept or dismiss; a conflict has "Accept and replace", which removes the cable currently on those ports (after confirming) and connects the suggested one. Editing an auto cable makes it manual; deleting one is remembered so it is not created again (restorable).
+  - When a device moves to another port the auto cable moves with it; when the evidence just disappears (powered off, aged-out tables) the cable stays for 14 days before it is removed.
+  - The cable list has a Source column and filter (auto cables show their evidence and last confirmation), the trace path and the device's port list mark auto cables, and the AI tools return the source too. "Cable inference" on the cabling page has the on / off switch (on by default), Run now, the last round's counts, and the suggestion and dismissed lists. Every automatic change is in the audit log.
+- **LibreNMS "Monitoring coverage gap"**, as Zabbix and Checkmk already had: a button in the integration's action column lists IPs that have a hostname in IPAM but are not monitored by this LibreNMS (only the scoped subnets when the integration has a subnet scope), with export. An IP counts as monitored when it is a LibreNMS device's primary IP, when the LibreNMS hostname is that IP, or when its jt-ipam device is linked to a LibreNMS device (other interface IPs of the same machine count too). API: `GET /librenms/instances/{id}/coverage-gap`.
+- **Detection intensity per subnet: "Endpoint-protection friendly"** (customer report: Symantec Endpoint Protection popped up warnings and blocked the scan agent once every detection was on). With OS or port detection ticked, the scan agent uses nmap OS fingerprinting, a fast top-100 port scan and an SMB probe, which endpoint intrusion prevention reads as an attack. The friendly mode skips OS fingerprinting and the SMB probe, slows down and looks only at the dozen or so ports that tell the device type, still reading banners, page titles and certificates; OS and device type detection is less accurate. Normal stays the default. Needs scan agent 1.23.0 (agents update themselves; older agents keep scanning at normal intensity). The troubleshooting page has a new section on excluding the scan agent in endpoint protection.
+
+### Changed
+- Two `pnpm audit` ignore entries that no longer matched anything were removed (GitHub issue #60): the braces advisory was withdrawn, and the minimatch one does not cover the 3.x and 11.x versions in the lock file. `pnpm audit` still reports no vulnerabilities without them.
+- **The Advanced menu keeps related items together**: organisation (Tenants, Contacts), lines and physical (Circuits, ASN, Cabling, Power, Wireless, Site-to-site VPN), names and certificates (Domains, DNS records, Certificate distribution), firewalls and NAT, virtualisation, then Connections and MAC addresses. Cabling and Power are back under Advanced (1.0.23 had moved them next to Racks), and Circuits gets its own icon.
+
+### Fixed
+- **SNMP neighbours matched by system name made the topology and the neighbour list fail**: matching a neighbour by its system name referred to a device field that does not exist, so any neighbour that could not be matched by address or MAC raised an error. Fixed while building cable inference.
+- **"Monitoring coverage gap" for Zabbix and Checkmk ignored the subnet scope**: the page sent the subnets as `subnet_ids[]=…`, which the server does not read, so the list covered the whole site while it said "within the configured subnet scope". The web page's API client now sends every list parameter as a repeated key (`subnet_ids=a&subnet_ids=b`), which also covers any other call that had the same omission.
+- **The Docker build works again**: the frontend stage ran `npm install`, which fails on this pnpm-managed project ("Cannot read properties of null"). It now installs with pnpm from the lock file, as the regular installer does.
+
+## [1.0.23] - 2026-11-22
+
+> **Upgrading takes a little longer:** `jt-ipam.sh upgrade` now stops the site and its background jobs, snapshots every record, runs the migrations and compares each record before reopening. If anything was lost or changed it stops there with the site still down and prints how to restore the backup.
+
+### Added
+
+#### Locations, power and cabling
+- **Location and power tables sort and export like the rest**: every table on the location page, the rack power card and the failure simulation can be sorted by clicking its header and exported. The location's device list sorts on the server (name, rack, status or first IP), so the order stays right across pages, and its export takes every page. Cable ends on the location page, trace paths, the IP page's cabling card and the data check now read "device@port" with the green @ used elsewhere, the device name linking to the device.
+- **AI chat knows the location summary and the failure simulation**: asked about one location, the AI gets the same summary as the location page (unracked devices, placement conflicts, planning power), and location device counts now use the effective placement there too. Asked "what happens if feed A fails", it runs the same failure simulation as the page instead of adding up a truncated list.
+- **Feed failure simulation**: "Simulate failure" on the feed list and on each feed in a rack's power card works out what happens if one or more feeds lose power completely. Every device on those feeds (every rack and unracked devices included) gets one of four results: transferable, loses power, not enough capacity or cannot tell, with the reason. A device only moves to its other feed when it has exactly two supplies and is confirmed to run on one; two supplies on the same feed go down together; three or more supplies, custom modes, unknown loads and a half-wired second supply are reported as cannot tell instead of guessed. The surviving feeds are recalculated from scratch against their planning capacity, and a result with unknowns is shown as "at least". It only calculates: nothing is switched off and no data changes.
+- **Patch panel port grid**: a device with front / rear panel ports gets a "Panel ports" view next to the port list. Front and rear ports are shown in two rows; picking one highlights its registered peer (never guessed from the numbering), shows both cable labels and whether the pair is registered, missing or one-sided, and "Trace full path" follows the cable on both sides through the panel. The port list now shows each port's cable label too.
+- **Physical cabling on the IP page**: a "Physical cabling" card lists the ports this address can be traced from, the device's NIC with the same MAC and the switch port the address was learned on, each with a Trace button showing the full path. When the IP is only linked to a device you pick one of its ports; with no link it says the address is not mapped to a device or port yet. Online status is never taken as proof of a cable.
+- **Floor plan editing is safe for two people**: the location detail page and the rack page edit the same rack positions. Saving now checks that nobody else saved in between; if someone did, it says so and offers to reload instead of overwriting their layout. Leaving the page with unsaved moves asks first, and replacing the floor plan image asks whether to keep or clear the rack positions (a new image may have another scale or orientation).
+- **End-to-end cable trace** (from the physical handover pack's cabling spec): a Trace button on each cable opens a side panel with the selected cable and the full path from side A or side B, starting with that cable. The path names each step as a cable, a panel pass-through (not counted as a cable) or a logical bridge mapping, and gives the totals. When the trace stops early it says why: a panel port with no rear mapping (for example "F1 has no recorded rear mapping"), only planned or decommissioned cables, several connected cables on one port (listed, none picked at random), a loop, 64 segments, an external end, a missing port, or a device the account cannot see (no name shown). The device page's port trace shows the same reasons. Only connected cables are followed; before, a trace took whichever cable came first.
+- **Cable list filters**: by rack and by status, and "only without a label"; location, rack and device conditions must match the same end; the filters are kept in the address so a filtered list can be shared. The connected status now reads "Connected (recorded)" in English and 已接線 in Chinese, so it is not taken for "online".
+- **Location details** (from the physical handover pack): clicking a location's name or its map marker opens a detail page; Edit is a separate button.
+  - **Overview**: racks, devices (with how many are not in a rack), related IPs and the known planning load; the room layout, where clicking a rack shows a preview with its device count and load; items to review (devices not in a rack, devices without a load, location records to check, devices whose rack has no location), each opening the matching list; and the rack table.
+  - **Floor plan** (the same editor as the rack page), **Racks**, **Devices and IPs** (filters for in a rack, not in a rack, location conflict and rack without a location, with search), **Power** (planning load of the devices in the room, each feed's share for this room and for the whole feed) and **Cabling** (connected cables in the room, to another room and with the other end unknown, plus cables per rack).
+  - Devices are placed by **effective location**: a device in a rack belongs to the rack's location, and only a device not in a rack uses its own. When the two disagree the device is listed as a conflict in both places but counted once, and nothing is changed automatically. A device whose rack has no location is not counted in any room. The location list's device count uses the same rule.
+  - Counts include only what the account can see. Power and cabling are site-wide data and need global read; without it the tabs say so.
+- **Planning power per device, feed and rack** (GitHub issue #54: "a device has two power circuits; can the whole rack's power be added up per circuit?"; reworked from the physical handover pack's power spec):
+  - Three things are kept apart: a **PSU rating** (what the power ports already had) is not a load and is never added up; a device's **planning load** is entered once for the whole device; a feed's **planning capacity** is a confirmed wattage. Two 800 W supplies on a 500 W server count as 500 W, not 1,600.
+  - The device page's **Power** section: planning load, basis (estimate, vendor data, measurement), supply mode, whether one feed can carry the whole load, include / exclude (with a reason), and each supply's share. **Split evenly** asks first because it is an assumption; shares are never set to 50 / 50 on their own. A preview shows the watts per feed, and a wiring check lists supplies on one feed or unconnected, noting that different feeds do not prove independent upstream power. Unknown values can be saved; they are never treated as 0. Settings and shares save together, and a save over someone else's newer change is refused.
+  - Power ratings entered before this version are marked **Old value, please confirm**, because the screen used to say only "watts"; they are not converted into loads.
+  - The rack page's **Power** card: known planning load, data completeness (devices with a load / devices included), load on unconnected supplies, each feed's share for this rack and for the whole feed against its planning capacity, and a device table with "no load" and "wiring issues" filters and export. When data is missing the total is a subtotal and usage reads "at least"; it is never shown as safe.
+  - The Power page's feed table shows the planning load against the planning capacity with a status (below warning, warning, over capacity, incomplete, no capacity); the feed form has planning capacity, warning percentage and capacity basis. Voltage × current is no longer used as usable watts. The outlet table and the outlet picker show the full location path and which supply uses each outlet.
+  - Deleting a panel with feeds, a feed with outlets, or an outlet with a supply plugged in is refused instead of silently dropping those links.
+  - The AI tool `list_power` uses the same calculation and says that the values are planning figures, not measurements.
+
+#### Interface
+- **Every table sorts by its header**: the 26 remaining screens with tables (API tokens, permissions, IP change assessment, service list, Kubernetes, OpenStack, Hyper-V, ESXi, Check Point, network tools, maintenance, migration, system transfer, sessions, contacts, subnet ranges, device import and more) now sort by clicking a column header, by what the column shows (translated labels, severity order, IP numbers). The IP change assessment list and the service list are paged on the server, so they sort on the server across pages. A guard test keeps new tables from shipping without sorting.
+- **Cabling and Power sit next to Racks and Locations** in the menu (they used to be under Advanced), with a connector icon for Cabling so it no longer looks like Racks.
+
+#### Upgrades
+- **Upgrade data check** (the physical handover pack's P0 rule: an in-place upgrade must not lose existing data): `jt-ipam.sh upgrade` now stops writes (the backend and the jt-ipam timers) before the migration, records every location, rack, device placement, power and cabling record, the device–IP links and the permissions, and after the migration compares them record by record and field by field, with floor-plan files by checksum. A swapped cable end or an unknown wattage turned into 0 is caught even when the counts match. Data problems that already existed are listed apart; only new ones fail. On any difference the upgrade stops, prints how to restore the backup it just took, and keeps the backend and timers stopped. The inventory and report are kept under `/var/lib/jt-ipam/upgrade-checks/` with mode 0600. The command is also available on its own: `python -m app.cli.upgrade_verify snapshot / compare`.
+
+#### VPN and wireless
+- **Site-to-site VPN tunnels can be added, edited and deleted** (before, the VPN list had no buttons, so a tunnel recorded by hand could not be changed or removed): the VPN page and the Advanced > Circuits > Site-to-site VPN tab share the same list with add, edit and delete, a form with type, status, devices at both ends (searchable), addresses, algorithms and description, and the type and status shown as text. Tunnels synced from a firewall stay read-only, because the next sync would put them back. A wrong type or status is now refused as such instead of being reported as a duplicate name. The VPN page's own Refresh button, which did nothing, is gone, and the Power page no longer shows a second Refresh above the tabs.
+- **Wireless links get a screen** (Advanced > Wireless had only the SSID table, although the API for point-to-point links existed): a Wireless links tab to add, edit and delete links with the devices at both ends (searchable, not only the first page), the SSID and the distance. The SSID form can now also set the authentication, VLAN and tenant, and the table shows them.
+
+#### Kubernetes
+- **Kubernetes integration** (Admin > External integrations > Kubernetes), read-only through a ServiceAccount whose ClusterRole only has get / list (the page hands out the manifest; a pasted kubeconfig with embedded data also works, exec-plugin cloud logins are refused with a clear message). It reads what takes or clashes with real networks; Pod IPs inside the cluster are not collected.
+
+  #### What it reads
+  - **Nodes**: matched to existing IP records as a hostname source, Ready as liveness evidence (on by default, also on upgraded sites), and providerID linked to the existing OpenStack (or other) VM.
+  - **Addresses on real networks**: LoadBalancer and externalIPs addresses with the namespace and Service that uses them, Pod secondary interface addresses (Whereabouts allocations and Multus static addresses), Egress IPs (OVN-Kubernetes EgressIP with the node holding it, Cilium egress gateway, Antrea Egress), and the API server address when the API address is an IP.
+  - **Address pools**: MetalLB, Cilium and Calico (allowedUses LoadBalancer) LB pools, Antrea ExternalIPPools, Whereabouts pools and Multus host-local ranges, turned into address ranges with the purpose Reserved when they fall inside a subnet (optional per cluster, removed with the cluster).
+  - **Domain names**: Ingress, Gateway API (Gateway listeners, HTTPRoute, GRPCRoute) and OpenShift Route, with the address each name points to. They also appear in the FQDN view of exposed services.
+  - **Cluster networks**: node podCIDRs, Calico Workload pools and ServiceCIDRs. Calico pools that neither NAT nor encapsulate are marked routable; a cluster can also be marked "Pod networks are routable" (Cilium native routing, BGP). A routable Pod network shows the subnet it maps to instead of counting as a clash.
+
+  #### Where it shows up
+  - New anomaly category **Kubernetes address clashes**: addresses taken without being registered, addresses inside a DHCP range, pools that overlap DHCP or contain addresses in use, non-routable cluster networks that overlap subnets, names that point to another address in the DNS synced into IPAM, node addresses IPAM has not registered, and clashes between clusters (the same address, overlapping address pools, overlapping routable Pod networks).
+  - IP detail card: which cluster's node, which Service or Pod uses the address, which names point to it, or that it sits in a routable Pod network.
+  - IP change assessment lists nodes and the API server address (high: kubelet certificates, etcd, every kubeconfig and the API server certificate are bound to them), Services, Pods, Egress IPs, pools and the names whose DNS records must change too.
+  - AI chat / MCP: new tool `list_k8s` (by cluster, address, name or network), and `get_ip_detail` includes the Kubernetes data.
+
+  #### Upgrading the read-only account
+  - The newer resources are optional: an account still on the first ClusterRole keeps syncing, and the cluster page lists the permissions it lacks until the manifest is applied again (resources the cluster does not have are not listed).
+  - An optional resource the API cannot serve (for example a CRD whose conversion webhook is down) is skipped and shown as the cluster's error; everything else keeps syncing.
+
+  #### Tests
+  - k3s with MetalLB and its bundled Traefik (a real Ingress controller), and upstream Kubernetes in kind with the upstream Cilium, Gateway API v1.3, Calico, Whereabouts, OpenShift Route, OVN-Kubernetes EgressIP, Antrea and Multus CRDs; `scripts/k8s-test-target/run.sh` starts both.
+- Auto-created DHCP address ranges no longer remove ranges other integrations created (needed for the Kubernetes pools).
+
+#### Checkmk
+- **Checkmk integration** (Admin > External integrations > Checkmk), the same read-only monitoring complement as Zabbix:
+  - Host-to-IP mapping as a hostname source, host state as liveness evidence (only UP counts, timed by Checkmk's last check; on by default, also on upgraded sites), scheduled downtimes, and the addresses Checkmk does not monitor.
+  - It reads only the monitoring data, so an automation user with the built-in Guest user role is enough; the Setup data would need more rights and returns nothing, without an error, when they are missing.
+  - The site URL can be pasted straight from the browser; a URL without the site name is refused on save. Test connection shows the version, edition, site and how many hosts are visible.
+  - Also in IP change assessment, the IP probe page, the war room's monitoring coverage, the uptime bar and system export / import.
+  - Tested against Checkmk 2.4 (Raw) and 2.5 (Community); `scripts/checkmk-test-target/run.sh` starts both.
+
+#### Compliance
+- **Software bill of materials (SBOM)** in CycloneDX 1.5, for vulnerability tools such as Dependency-Track:
+  - Each site: Admin > Version Info > Download SBOM, or `jt-ipam.sh sbom [--output FILE]`. It lists the Python packages actually installed on that host (backend dependencies are minimum versions, so they can be newer than at release time) with licenses and the dependency graph, and the npm packages bundled into the web UI (from `pnpm-lock.yaml`, with SHA-512); development tools are left out.
+  - Each release: pushing a version tag makes CI generate the SBOM, validate it against the CycloneDX 1.5 schema and attach it (with a SHA-256) to that tag's GitHub Release, which it creates from the CHANGELOG section if needed.
+
+### Fixed
+
+#### Cabling and power
+- **Patch panel pairs, port and outlet double use** (from the cabling review of the physical handover pack):
+  - Changing a panel pair (F1 from R1 to R3) left R1 still pointing at F1, and clearing a pair left the other side pointing back, so a trace could follow a pair that no longer existed. Both sides are now updated together; pairing with a port that already has a partner asks first and then clears the old pair; a pair must be two ports of one device.
+  - A port could take two connected cables and an outlet several power supplies. Both are now refused (also when two people do it at the same moment); planned and decommissioned cables do not count, and switching a cable to connected checks again.
+  - Connecting two ports was three separate calls, so a refused second end left half a cable behind. It is now one call that creates nothing when refused. The device picker in the connect dialog searches instead of listing the first 500 devices.
+  - **Data check** (Cabling page and Power page, admins): lists what already exists from before, ports with several connected cables, outlets with several supplies, one-sided pairs, cables missing an end and outlets that record a device directly. Read-only: nothing is changed or deleted automatically.
+- **Adding a cable uses the same fields as editing it**: the add dialog only had type and label, so color, length, status and description needed a second edit; both dialogs share one set of fields now. The device lists in the add dialog search all devices (they loaded the first 500), and the status column is translated.
+- **Rack default face and port order had no field**: a rack's face (front / rear) was stored but had no field and the diagram ignored it; the rack form now has "Default face" and the diagram opens on it. A device port's order (which sorts the port list) also gets a field.
+- Power page: the feed and outlet columns now say "配電盤" (power panel) and "供電迴路" (feed) in Chinese like the tabs (the column said "配線盤", patch panel); a feed phase other than single / three, or a supply type other than AC / DC, gets 422 instead of a server error.
+
+#### Forms
+- **Custom field values can be filled in**: admins could define custom fields for subnets, IPs and devices, but no form had inputs for them, and once a required field was defined every new subnet, IP or device was refused. The subnet, IP (add and edit) and both device forms now show the defined fields by type (text, integer, decimal, yes / no, date, choice, multiple choice) with required marks. Only currently defined fields are sent, and nothing is sent if the definitions could not be loaded, so existing values are never wiped by accident.
+- **Contacts on circuits, providers and VPNs can be edited after they are added**: the role could not be changed (only removed and added again) and the priority, which orders the list, could not be set at all. Each row has an edit button for role and priority now, and the add dialog has a priority field.
+- **Advanced: fields the API had but the forms did not**: providers get ASN, customer portal URL and NOC contact (the circuit page already showed the NOC contact but nothing could set it); contacts get job title, address and tenant (the quick add on a circuit already sent the title); tenant groups and contact groups get a parent group. A parent that is the group itself or one of its children gets 422 `parent_cycle`.
+- **Fields that could be filled in but not cleared**: emptying a device's vendor, model or serial, a location's address or a VRF's RD and saving kept the old value (the empty field was left out of the update). They are cleared now; a frontend check covers every edit form.
+- **Adding an IP dropped most of the settings on the form**: the add dialog shows the same console switches (SSH, SFTP, RDP, VNC, noVNC, BMC, RustDesk), console exit, skipped probes, "liveness follows the device", "skip PTR" and "DHCP server" as the edit dialog, but only a dozen fields were sent, and the backend did not store the jump host, relay agent or skipped probes on create either (a jump host chosen when adding was silently lost). They are all kept now, with the same checks as editing (one console exit only, the relay agent must scan that subnet).
+- **Customers: the display name can be set again** (the form kept and saved it but had no field for it, so it could never be changed); the customer list also gets a Display name column. In Chinese, the dialogs, the IP address filter, the war room and ISOinsight now say 單位 (unit) like the menu, not 客戶.
+- **The two section edit forms now match**: the Sections list had a parent but no strict mode, the section page the other way round, with different labels. Both use one form now: name, description, parent, customer, order and strict mode (its note says plainly that jt-ipam only reports it through the phpIPAM-compatible API). The section page's parent list loads every section, not the first 500.
+- A section's parent can no longer be the section itself or one of its own child sections (it used to be accepted, making a loop); the API answers 422 `section_parent_cycle`, and the parent list leaves those sections out. A failed save on the section page now shows the reason instead of a generic network error.
+
+#### Permissions and accounts
+- **Roles now count for rooms, racks, devices, customers and sections** (customer report: LDAP accounts in the built-in System administrator role could not add a rack, the button said admin was required, and only turning on the account's Admin switch helped). These write endpoints only looked at the Admin switch, so the grants that roles give were never used. Now:
+  - System administrator can add, edit and delete all of them; Network operator can add and edit devices (deleting needs admin on the device); a user granted one room can add racks and devices in that room.
+  - Adding needs write for that kind of item, or write on the parent you choose (a rack's room; a device's rack, room or customer). Sections, customers and rooms need it for the whole kind.
+  - A parent you cannot see is reported as not found; putting a device under a customer needs write on that customer; moving a rack to another room or a device to another customer needs admin on it and write on the destination.
+  - Bulk delete checks each item. Device import and leases stay admin-only.
+  - The Add buttons follow the same rule (new `create_types` in `GET /auth/me`) and, when disabled, say which permission is missing.
+- **LDAP admin groups match more ways** (same customer: admin groups were set, yet signing out and in left the account a regular user). Only the full DN of a group the user was directly in used to match. Now a line without `=` is a group name, and on Active Directory a user who is in the group through another group matches too.
+  - Test auth in System Settings shows whether the user is an admin, which setting matched and how, and the groups the directory returned.
+  - The Admin switch's note on external accounts says where the groups are set, that sign-in rewrites the switch, and that roles in Permissions are enough for managing data.
+
+#### Other
+- **The Kubernetes address conflict event had no name in the notification settings** (the page showed `notify_ch.ev.anomaly_k8s_conflicts`). A guard test now checks every notification event has a name in all three languages.
+- **Downloads kept a generic file name when the web page and the API are on different origins** (SBOM, certificates): the file name header was not exposed to the browser.
+- **Creating an IP change assessment failed with "connection failed" when the web page and the API are on different origins**: the browser's preflight rejected the `Idempotency-Key` header (the war room's `X-Warroom-Token` likewise). Sites served from one origin were not affected. A test now checks that every header the web page sends is allowed.
+- **Saving an edited NAT rule always failed** with "Extra inputs are not permitted (type)" (GitHub issue #59): the edit form sends the type, as the add form does, but the update endpoint did not accept it. The type can now be changed when editing, with the same check as when adding. Sending an empty name, type or protocol now gets a clear 422 instead of a server error.
+- The uptime bar never carried forward a day that only Wazuh or Zabbix had proved online; those sources expire, so they now count like the scan agent (found while adding Checkmk).
+
+### Changed
+
+- **"Certificate renewed" arrives as one notice per batch** (user report: the night a certificate renewed, the notification channel got one message per agent, seven in a row). Successes from cert agents and from agentless push are recorded first; once a certificate's new version has had no further success for 10 minutes (or the first one has waited an hour), one notice lists every target that took it, for example "web-01 (pdm), pve-01 (pve), proxy-01 (nginx)". Push failures are still sent right away.
+- **The IP addresses page points out unmanaged addresses** (a customer's new site had scanning on and an empty IP list, with nothing saying why). When scan agents have seen addresses that have no IP record, a note says how many and where, how to record them automatically ("Record unregistered IPs automatically" on the scan agent, off by default so that unauthorised-IP detection works) and links to the scan agents and the subnets. It can be closed and stays closed in that browser. New endpoint `GET /api/v1/addresses/unmanaged-summary`.
+- The "Unmanaged" legend of the subnet IP grid names that setting and where it is; the "exclude DHCP ranges" options of the dashboard trend and DNS compare groups say where to add a DHCP range by hand for a DHCP server without an integration (subnet page, "Address ranges (pools)" > "Add range", purpose "DHCP pool").
+
+## [1.0.22] - 2026-11-11
+
+> **If you cannot sign in after editing the admin account:** 1.0.21 and earlier could leave the admin email empty, and an account with an empty email gets HTTP 500 at sign-in. Upgrading fixes it. To get back in before upgrading, run on the jt-ipam host: `sudo -u postgres psql jt_ipam -c "UPDATE users SET email='admin@localhost' WHERE username='admin' AND email='';"`
+
+### Fixed
+
+#### Accounts
+- **An account without an email could not sign in** (HTTP 500). Email has been optional since 1.0.16, but the signed-in user's data still required at least three characters.
+- Saving a user (for example to change the password) rejected the installer's default admin email `admin@localhost`, because the check wanted a dot in the domain; clearing the field to get past it then led to the sign-in error above.
+  - Single-label internal domains such as `@localhost`, `@local` and `@lan` are accepted.
+
+#### NAT rules ([#58](https://github.com/jasoncheng7115/jt-ipam/issues/58))
+- The source IP, destination IP and device pickers loaded only the first page (500 addresses, 200 devices), so on larger sites the rest could not be picked or found by typing.
+  - They now search on the server, and when editing they look up the selected one if it is not among the first results.
+- The table shows addresses and device names from the list API instead of an 8-character ID.
+
+### Changed
+
+#### Striped table rows
+- "Striped table rows" in the theme menu at the top right tints every other row, which makes long lists easier to follow in the light theme.
+- Off by default and stored in the browser, so each person decides; works in both themes, fixed columns stay opaque and hovering still highlights a row.
+
+#### Integrations
+- CubeCOS / OpenStack is no longer marked Beta: the CubeCOS developers tested it with jt-ipam. Plain OpenStack remains verified against DevStack.
+
+## [1.0.21] - 2026-11-08
+
+> **Windows certificate agents:** 1.2.0, shipped with 1.0.20, cannot run at all, and on Chinese Windows the agent was also broken by its comments (see Fixed). An agent that already updated to it cannot update itself again: run its install command on that host once more. Linux, scan and RustDesk agents are not affected.
+
+### Changed
+
+#### Installed agents verify jt-ipam without a reinstall
+**How it works**
+- After updating, an agent that does not verify the server switches to verifying it by itself; no install command has to be re-run on each host.
+- It fetches jt-ipam's trust data without sending its key, tries system CAs, else pins the certificate.
+- It keeps the new setting only after connecting with it, so a load balancer in between leaves it as it was.
+
+**Certificate changes**
+- Each jt-ipam now has its own identity key (stored encrypted, included in the system export).
+- Agents remember it; when jt-ipam changes its certificate they follow only a change signed by that key that they can connect with.
+
+**Settings and audit**
+- "Agents verify jt-ipam automatically" in System settings, on by default.
+- The audit log records `agent_tls_verified` for each agent that switches.
+- New endpoints: `GET /api/v1/agent-trust`, `GET` / `PUT /api/v1/system/agent-auto-pin`.
+
+**Versions**
+- Certificate agent 0.4.177 (Linux) / 1.3.0 (Windows), scan agent 1.22.0, RustDesk agent 1.4.0.
+
+#### Certificate push
+**Progress**
+- The background tasks panel lists each finished step (✓ / ⚠ / ✗ with the reason) and the current stage while the push runs, and keeps the full list when it is done.
+
+**Clearer results**
+- Steps that were not done show a warning with the reason instead of a tick (no check address, unreachable before and after, check turned off).
+- An unreachable check address gives the cause: DNS resolution failed, connection refused, no answer, TLS handshake failed, or blocked by the outbound rules.
+- OPNsense web GUI pushes without a check address check the API URL once: the new certificate there counts as confirmed; the old one is only a warning and nothing is restored.
+
+**Page**
+- The push targets tab has a filter, column picker, export, sorting and paging, like the agents tab.
+- An agent tagged "Not verified" can be clicked to open its install command with pinning selected.
+- The intro and the integration docs say the OPNsense web GUI certificate was verified on a real device.
+
+#### Topology and racks
+- IP topology has the overview minimap in the bottom-left corner in every mode, shared with the relation graph of IP change impact; frames and hidden nodes are left out, and a few nodes no longer fill it.
+- Rack diagram: device group labels and other-side hints share one column; group labels use an outline in the group colour; exports and the embedded SVG match.
+
+#### Device groups
+- AI chat and MCP: `list_devices` takes a `group` filter (`*` lists every grouped device) and each row carries the group name, type and role.
+- The "Device group" card on device details is an aligned table (member, role, rack position) with this device highlighted and shared IPs below.
+
+### Fixed
+
+#### Agents
+- **Windows certificate agent 1.2.0 could not parse**: an empty string inside a subexpression of a double-quoted string, which PowerShell reads as an escaped quote. Fixed in 1.3.0; every PowerShell script is now parsed in the tests.
+- **Windows certificate agent on Chinese (Big5) Windows**: Windows PowerShell 5.1 reads a script without a BOM in the system code page, and Chinese comments in the agent swallowed the line break after them, turning the next line of code into a comment. In 1.0.20 this broke parsing altogether; since 1.0.19 it also dropped the WinRM error message. The agent scripts are now plain ASCII, with a guard test. Verified on Windows 11 (Traditional Chinese, PowerShell 5.1): an unverified agent pins the server by itself, follows a certificate change signed by jt-ipam, and refuses forged ones without sending its key.
+
+#### AI chat
+- **Answered a different question** (asked who uses an IP, it reported the subnet's usage). With a context length of 16384 the tool list takes about 12,700 tokens, and one detailed result pushed the prompt over the limit; Ollama dropped the oldest message, the question itself.
+  - The current question is also in the system prompt, which Ollama never drops.
+  - Tool results are shortened before sending when they would not fit (JSON measured at about 2.5 characters per token), and the answer says so.
+
+#### LLM settings
+- Choosing "OpenAI-compatible endpoint" before entering the URL no longer jumps back to Ollama after saving.
+- The embedding model list comes from the embedding server when one is set; its URL field sits above the model picker.
+
+#### Topology
+- A host bonded across two switches (one MAC on two NICs, e.g. LACP to a stack or MLAG pair) shows both links and goes into the dual-homed group.
+- The subnet filter no longer shows an ID and draws nothing when a pinned subnet was deleted, archived or put out of reach.
+
+#### Layout
+- iPad: no blank strip below the page right after loading.
+- iPad landscape: detail page labels no longer break one letter per line; the table drops to two pairs per row below about 960px.
+- IP details, "Last seen by source": long source names wrap before the parenthesis instead of running over the time column.
+- Help text sits right under its form field.
+- 134 text buttons in 51 screens got their icons, with a guard test.
+
+## [1.0.20] - 2026-11-06
+
+### Upgrade notes
+- **The frontend build no longer runs the type check**: on an 8 GB host the type check (vue-tsc) went past Node's default heap of about 2 GB and aborted, so the frontend build failed during an upgrade. The production build now only bundles, with the Node heap raised to 4 GB; type checking stays in development and CI.
+
+### Added
+- **"Probe" button next to the domain name when adding a domain** (a user request). It looks the domain up in RDAP and DNS and fills the fields that are still empty: registrar and its website, DNS hosting (from the name servers), expiry date, and the services the domain is bound to (mail provider from MX, website, SPF, DMARC). Filled fields are left alone and nothing is saved until you press Save. For a top-level domain without RDAP (.io and others), the DNS part is still filled in.
+- **Device groups: stacks, HA pairs and clusters** (a customer: two N2048P switches in one stack could not be marked as one unit, and the stack management IP could only belong to one of them). Each member stays its own device (rack position, ports, serial); the group ties them together.
+  - A "Help" button on the Groups tab explains what a group is, when to use each type, the fields and the rules.
+  - **Devices › Groups tab** (admins create and edit): type (stack, HA active / passive, HA active / active, cluster), members with role and order, a representative device and the IPs the whole group shares.
+  - **Shared IPs** (stack management IP, HA virtual IP) are kept on the group and attached to the representative. The IP form has "Share with group" and locks the device field; setting another device from the IP form, the device form, a device import or a sync is refused or put back.
+  - **Rack diagram**: members in the same rack get one bracket in the group colour labelled "name 2/3"; clicking it lists the members and "N more in rack B", which switches to that rack. Exports and the public embedded SVG draw the same bracket.
+  - The device list has a Group column, the device detail a "Device group" card, the IP detail shows "Shared by group", and the topology joins members with a line labelled with the group name.
+  - Change impact does not count a shared IP as affected while another member is still up; anomaly detection does not report a shared IP moving between members' MACs. Groups come along in system export / import, and the AI tools return them.
+- **DNS comparison groups can leave out DHCP ranges and names or IPs you list** (a user request).
+  - "Exclude DHCP ranges" is off by default; when ticked, records whose IP falls in a subnet address range with purpose DHCP are not compared (including ranges created automatically from integrations). Names registered by DHCP are often on one server but not yet on another.
+  - "Names not compared" and "IPs not compared" are set by the admin: an FQDN or `*.example.com` for every name below it; an IP, a CIDR or a `start-end` range. A / AAAA use the record's IP, PTR the address of the reverse name and the name it points to.
+  - The group is compared again as soon as you save; an entry that cannot be read is named in the error.
+- **The Windows certificate agent puts the chain in the right stores** (a customer asked: a p12 with root, intermediate and server certificates still had to be sorted by hand on Windows Server). Only the server certificate used to be installed; the intermediate and root stayed in the bundle, so IIS might not send the intermediate and clients saw an incomplete chain.
+  - Intermediate certificates go to "Intermediate Certification Authorities" automatically; ones already there are not added again, and certificates that are not CAs are left alone.
+  - The root is not installed by default: `DEPLOY_<N>_INSTALL_ROOT=true` in the deployment puts it in "Trusted Root Certification Authorities". A trusted root changes what the host trusts and is only needed for a private enterprise CA.
+  - **The chain is verified after deployment**: the agent builds it the way Windows does (IIS sends intermediates from the same stores), and the sync result says "verified", "incomplete (with the missing issuer)", "root came with the certificate but is not installed" or "expired".
+  - The sync result says where each certificate went. Windows agent 1.2.0 (updates itself).
+- **AI interpretation and AI audit can each use their own LLM server** (a user request). The three uses used to share one LLM server and could only pick different models.
+  - The interpretation and audit cards in Admin › LLM / AI have "Use a different LLM server for this"; turned on, they take a provider, URL and key, and the model list comes from that server.
+  - Turned off they use the basic settings' server (chat and embedding), so upgraded installs behave as before; turning it off clears that URL, provider and key.
+  - Keys are stored encrypted, the page only shows that one is set and the audit log never has it in clear text; the thinking check covers each server.
+- **AI chat answers to "where is this feature" come with "Go to" buttons** (a user asked whether the chat could give a link to click). The buttons sit under the answer and switch to that page in the app; when the page supports it they open the matching tab, and a detail page links to its list.
+  - The links come from the UI map, not from URLs the model writes; pages the account cannot open get no button.
+  - They are saved in the chat history, so reopening a conversation shows them again.
+
+### Security
+- The Windows certificate agent installer's usage comment spelled out the download-and-run one-liner, which YARA rules used by EDR products flag (they do not care that it is a comment). The comment is rewritten, with a guard test.
+- **Certificate agents make sure they talk to the real jt-ipam** (a user asked "what if someone poses as the jt-ipam certificate server"). The install commands used to turn TLS verification off (`curl -k`, `JT_IPAM_INSECURE`), so anyone who could intercept the traffic could pose as jt-ipam, take the agent key, or push a "new agent" that the host runs as root / SYSTEM.
+  - **The install command pins the jt-ipam certificate**: the page reads the certificate this jt-ipam actually presents (connecting to itself only) and puts its fingerprint in the command. Linux uses curl's `--pinnedpubkey`, Windows compares the certificate's SHA-256; it is written to the agent config and checked on every connection, which stops before the key is sent when it does not match. Works with a self-signed certificate.
+  - With a certificate from a public CA the command uses normal certificate verification; "do not verify" can still be chosen but is marked as risky and is no longer the default.
+  - **Self-update checks a signature**: the agent only installs a version signed with the jt-ipam signing key (openssl on Linux, .NET on Windows), so neither a fake nor a compromised server can push a script. Linux agent 0.4.176, Windows agent 1.1.1.
+  - **The list shows agents that do not check the server**: the agents tab has a "Server check" column (pinned, certificate, not verified, not verified (old)) with the fix on hover. Running the install command on the host again adds the pin to an existing agent; the deployments stay.
+
+- **Scan and RustDesk agents make sure they talk to the real jt-ipam too**. Their install commands always carried `JT_IPAM_INSECURE=1`, the same problem as the certificate agents.
+  - The install command pins the jt-ipam certificate's public key by default here too (`JT_IPAM_PIN`). The agent checks it on every connection (the console relay included) before sending its key, and all three agent pages use the same choice.
+  - **Self-update only installs versions signed by jt-ipam**, checked in pure Python without openssl. Scan agent 1.21.0, RustDesk agent 1.3.0.
+  - The lists have a "Server check" column. Re-running the scan agent installer now keeps the key and other settings from the config file: on an installed host the "Already installed" command in the install guide adds the pin without rotating the key.
+
+### Fixed
+- **Assigning subnets to a scan agent could silently take them from another agent** (a customer: a remote site's subnet ended up on the local agent, which cannot reach it, so every address there showed offline for weeks). The subnet picker now says which agent scans each subnet, and saving asks for confirmation listing what moves from where; the API refuses with 409 unless the move is confirmed, and the audit log records the previous agent.
+- The topology subnet filter showed only "+1" when your pinned subnets were applied by default. Tags now show the CIDR, the first one is always visible, and a line under the toolbar says only pinned subnets are drawn, with "Show all subnets".
+- System settings: the IP change assessment and maintenance cards were squeezed into two columns (descriptions wrapped every few words); they now use one setting per row like the other cards.
+- System export / import: "Generate export file" was greyed out without a reason while the record counts were loading. The page now shows that it is counting (with a retry if it fails), and next to the button says why it cannot be pressed yet; the import "Analyze" button does the same.
+- The rack diagram card title had no icon; a guard test now checks every card on the device page.
+- AI chat answers sometimes showed LaTeX such as `$\rightarrow$` instead of an arrow (a menu path written as "Advanced $\rightarrow$ Circuits"). Common LaTeX symbols are now shown as the character (→, ⇒, ×, ≥ …) outside code, and the model is told to write menu paths with › as the UI map gives them.
+- Searching devices by IP found nothing: the device search only looked at name, model, serial and description. It now also matches FQDN and the IPs linked to the device (only IPs you can see), on the Devices page and in the device group member picker. The Devices page no longer filters the server results again in the browser, which hid devices matched by a non-primary IP, and a `?q=` link now searches the server instead of only the first page.
+- Racks shown side by side as separate cards: "Switch to rear" in the other-side hint did nothing (a customer: it worked for a single rack only). The merged card already handled it; the separate cards now switch the whole row too.
+- The dashboard "IP indicator" card left a large blank area at the bottom when the "IP usage" card next to it was taller; its content now fills the card.
+- Copying a certificate agent install command by selecting it lost the line breaks, which broke it in PowerShell; the line breaks are kept now.
+- The docs site top bar wrapped to two lines in English and Japanese, breaking the logo too. It now measures the bar and moves the links into the menu when they do not fit; the bar may be wider than the content and three English labels are shorter.
+- Some docs titles and code comments were not translated and showed the same Chinese or Japanese text in every language (three integration guide card titles, a talk title, about a dozen troubleshooting comments and more). They now switch with the language, with a guard test.
+
+## [1.0.19] - 2026-11-04
+
+### Added
+
+#### War room information display mode
+For units that are not allowed to see red text or problems. Turn it on in War room settings ("Information display mode").
+- The board shows only current state and counts: no alerts, anomalies, offline counts, failures or expiry dates.
+- Anomalies and exposure, collection health, availability and AI audit are not played at all: they are missing from the TV menu and their data cannot be fetched.
+- Other topics drop problem content: headline numbers become totals (registered IPs, subnets, DHCP pools, DNS groups, certificates, hosts, VMs); no priority list, warning tags, monitoring gaps or pending links; certificates show only how many there are; statistics show only online addresses; the data time in the header is never red.
+- AI intelligence plays only a current-state briefing: no WARNING, watch list or source status. The model is told not to use problem words, and a reply that does is rewritten or replaced by a system summary. It runs on its own stream, so switching never replays a briefing written in normal mode.
+- Problem data is removed on the server, not just hidden on screen.
+- Only the war room is affected: alerts, notifications, anomaly detection and every other page work as before. The change is audited.
+
+#### Certificate reissue (when a CA problem means replacing every certificate)
+Prompted by a public CA whose intermediate certificates were found non-compliant, so every site certificate it issued had to be reissued. The steps after receiving the new certificate used to be manual; they can now be done in jt-ipam:
+- **Upload a new version without the private key**: once a version exists, leave the key empty to keep the current version's private key (reissue or renewal without a new key). The certificate is checked against the key; a mismatch says plainly that the certificate was issued for a new key.
+- **Import PFX / P12**: the upload dialog has a "PFX / P12" mode that takes the certificate, private key and intermediates; the password only opens the file and is neither stored nor audited. A PFX without a private key also keeps the current version's key.
+- **Filter by issuer**: the certificate list has an Issuer column and an issuer filter, and the text filter matches the issuer too, so when a CA has a problem you see at once what needs replacing.
+- **The Linux agent checks the presented certificate after the change** (agent 0.4.175): after the reload it connects to the given address and checks that the new certificate is presented; if not, the files are put back, the service is reloaded again and the deployment is reported as failed. Before, a passing config test and reload counted as ok even when the service still presented the old certificate (for example another server block using other paths).
+  - Services that host many sites, such as nginx and Apache, are checked only when `DEPLOY_N_VERIFY` is set (or a verify address is filled in when generating the config), so a guessed SNI name cannot roll back a good change.
+  - Proxmox VE / PMG / PBS / PDM, Cockpit and Webmin present one certificate per port and check the local port by default.
+  - When the address was unreachable before the change, nothing is rolled back and the result says "not verified". Mail services use `smtp://` or `imap://` for STARTTLS.
+  - openssl is used when present, otherwise curl reads the certificate (curl 7.88 or later).
+- **Failed deployments raise an alert**: a failed agent reports the new version's fingerprint, so the drift alert never matched it. A failed report now raises the notification, with the reason the agent gave.
+
+### Fixed
+- IP change impact skipped pfSense NAT: pfSense syncs NAT port forwards when rule sync is on, but the analysis did not count it as a NAT source, so with only pfSense NAT the whole NAT check was skipped and a renumber did not warn about the port forward. pfSense with rule sync on is now a NAT source.
+- Small issues on the certificates page: the Issuer column was too narrow, so an old and a new intermediate of the same CA (differing only in the year at the end) looked identical; with an automatic source the delete button at the right of the actions column was cut off; the agent "Deployed / reported" tooltip only said failed and now shows the agent's reason (for example verify failed, rolled back); seven push steps showed their internal English names (now translated, with a guard test); the issuer filter listed self-signed certificates by host name and now says "Self-signed"; several dialog buttons gained icons.
+- DHCP pool usage (GitHub issue #57): when one server hands out several ranges in the same subnet, each range was counted as its own pool. FortiGate hands out from the first range, so it always fills first and reported 91% with a "pool almost full" notification while the pool as a whole was just over half used. Ranges from the same source in the same subnet are now counted together:
+  - The war room capacity pool card lists every range and shows the combined usage; the "pool almost full" notification also uses the total and names every range.
+  - Several Kea / ISC pools in one subnet (including OPNsense and pfSense) are combined the same way. Without subnet information from the source, each range is still its own pool.
+  - The subnet's Address ranges page still has one row per range.
+  - Known limit: a Kea pool restricted to a client class is combined too, so it is not visible when that range alone fills up.
+  - The notification key changes on upgrade and old keys are cleared; a pool that is over the threshold at that moment is notified once more.
+- Certificate push to firewalls (external review; each point checked against the code). The review's claim that auto push was never scheduled was wrong (the sync timer runs it); everything else was confirmed and fixed:
+  - **OPNsense**: a certificate with an intermediate chain was rejected (OPNsense accepts exactly one certificate per import). The intermediates now go into the trust store as CAs (only once), and only the server certificate is sent. A web GUI restart answered with 403 / 404 / 500 used to be recorded as success; now it fails, and only a dropped connection during the restart counts as expected.
+  - **Palo Alto**: a commit applied the whole candidate configuration. It now stops when other changes are pending, and with "Commit as admin" filled in it makes a partial commit. A failed commit puts the candidate configuration back; a commit that times out is left alone and reports the job number. With auto commit off the result is "Written, awaiting commit", and nothing is verified or reverted.
+  - **FortiGate**: putting the old certificate back did not check the device's answer. When both the admin interface and SSL VPN are changed, both are verified; changing only SSL VPN without a verify address is "not verified" instead of being judged by the admin interface and reverted.
+  - **pfSense**: a connection dropped while the web configurator restarts is no longer a failure; the push is verified and reverted if it did not take.
+  - **Palo Alto and OPNsense**: the replaced certificate is not necessarily the one the management API serves, so only the verify address you fill in is checked. Without one the push is "not verified" and nothing is reverted (it used to be judged by the management interface and could be reverted by mistake). The form says so under the verify address.
+  - The **Push to devices** tab carries a Beta tag (not yet verified on real hardware from every vendor).
+  - **All**: after a rollback the original certificate is checked again ("could not confirm the rollback" if not), and a manual push and the scheduled push no longer run on the same target at once.
+- Certificate push targets: the "Auto push" switch now explains what it does (a new certificate version is pushed on the next scheduled sync, a failed push is retried after 1 hour; off means push only with Push now).
+- AI chat could not say which virtual machine was behind an address: asked who took a printer's IP, it only said the MAC belongs to Proxmox and sits behind an uplink port, although the system has every VM NIC's MAC. `trace_mac` now returns the VM / CT whose NIC has the MAC (name, VMID, node, cluster, platform, status, OS), `get_ip_detail` returns the VMs behind the address's MAC and the VMs whose guest agent reports that IP (the other side of an IP conflict), and `mac_history` adds node and VMID. VM data follows the same rule as `list_vms` (global read).
+- AI chat said "no data" when the system had the answer. The tools now also return:
+  - **Address with no IP record**: `get_ip_detail`, `search_ip` and `investigate_ip` list who saw it in use (`unregistered`: scan agent sightings, ARP MACs with their VM, VMs reporting it, DHCP reservations) instead of only "not found".
+  - **IP conflict with a VM that has no guest agent**: `get_ip_detail` lists every MAC seen in ARP for the IP in the last 7 days (`arp_macs`), marks the record's own MAC and names the VM behind the others.
+  - **Who owns a MAC**: `trace_mac` adds IP records, device ports and DHCP reservations with that MAC.
+  - **Maintenance**: `get_ip_detail` and `get_device` list maintenance windows covering the object now.
+  - **Hypervisors and routers**: `get_device` adds the VMs running on it, its circuits, VPN tunnels and leased-equipment details.
+  - **Subnet IPs**: `list_subnet_ips` adds addresses in use without a record (`unmanaged`) on the first page.
+  - **MAC search**: the search box and `global_search` also find a MAC on a VM NIC or a device port.
+  - Investigate no longer shows a partially authorised user ARP MACs and DHCP reservations of the same address in an overlapping subnet they cannot see.
+  - VM, ARP, DHCP, circuit, VPN and lease data need global read, as in the list tools.
+- Dashboard "IP availability" track list (customer report, with enlarged text): selected IPs filled every line so the search box had no room to type in; searching listed so many addresses that the list ran off the screen; and the tall dialog pushed Save and Cancel out of view. Selected IPs now stay on one line (the rest fold into "+N"), the dropdown is capped to the window height, an exact address match is listed first, already selected IPs are no longer in the dropdown (it used to scroll to them and hide the match), and the dialog body scrolls so the buttons are always visible. The war room scope, IP change assessment and permission pickers also keep their tags on one line.
+- "Next free IP" handed out addresses that are in use but have no IP record. The subnet grid already showed them as "unmanaged" (seen by a scan agent or in ARP in the last 7 days), but finding a free address only looked at IP records. Now they are skipped everywhere a free address is picked: allocate next free, IP request approval, the AI tools `find_free_ip` / `find_free_ips` and the phpIPAM-compatible `first_free` used by Proxmox VE SDN. The AI tools also list the skipped addresses (`skipped_in_use`: sources, last seen, MAC), so an AI does not assume the system has no such data.
+
+## [1.0.18] - 2026-11-02
+
+### Fixed
+- Device relationship chain: clicking the IP card searched the IP list for that address, so 198.51.100.21 also matched .214 and .217, and the device's other addresses (for example the iDRAC on a management subnet) did not show. A device with several IPs now opens a list of all of them with host name and subnet, and picking one opens that IP; a device with one IP goes straight to it. Only subnets you can see are listed.
+
+## [1.0.17] - 2026-11-02
+
+### Security
+- vue-i18n 10 → 11.4.17: GHSA-83rm-6c8r-g728 (no fix in 10.x) and GHSA-8rc2-428q-7ww3.
+- follow-redirects 1.16.2 (GHSA-mrwp-f3q8-3g9p, via axios) and vite 6.4.5 (GHSA-8g5g-mxqh-grgj).
+- Development tools only: glob and minimatch 9 / 10 upgraded through overrides; minimatch 3 used by eslint has no fix and is listed in `.github/audit-allowlist.txt` until 2027-02-28 (not in the bundle served to users).
+
+### Fixed
+- Site-to-site VPN list: on a phone the name column was squeezed to one or two characters per line; columns now have minimum widths and the table scrolls sideways.
+- Maintenance windows: index on the creator column (migration 0236), so deleting a user does not scan the whole table.
+
+### Changed
+
+#### War room AI intelligence
+- Opening the topic after a long gap shows a system summary with current numbers at once and swaps in the AI version when it is ready.
+  - Polls every 3 seconds while generating, with "generating" rather than "out of date" in the header.
+- Model replies are tidied (list numbers removed, extra items trimmed) instead of rejected.
+- A major event already covered by the briefing is not inserted again.
+- When the briefing is full, the oldest paragraph slides up and fades out.
+- Pausing the war room also freezes the WARNING rotation and the sources paging; the pause and resume flashes have different colours.
+- ARP flux is no longer a default warning category. Sites that already saved their settings keep what they ticked.
+
+#### Circuit detail: contacts, WAN addresses, leased equipment (customer wishlist; migration 0232)
+
+Click a circuit ID in the circuit list to open its detail page.
+
+**Contacts**
+- Circuits and providers each have contacts; a provider's sales contact shows on every circuit of that provider.
+- Pick an existing contact or create one in the dialog.
+- Four built-in roles: sales, on-site, NOC, billing (not deletable, shown in your language); you can add your own.
+
+**WAN addresses**
+- Linked to IPAM records: the ISP's block (a subnet) or scattered single IPs, each tagged with its use (WAN address, ISP gateway, peer address).
+- Each address shows its host name, device, NAT count, when and by what it was last seen, and a number of signs of use.
+  - Signs are: a device, NAT rules, seen in the last 7 days, online now; the count is evidence, not a verdict, and the page never says "free".
+  - "Check signs of use" pings these addresses once (server side, rate-limited and audited like the network diagnostics).
+- The old "Fixed IP / CIDR" and gateway text fields stay; "Convert old fields" turns them into links (a CIDR links the whole subnet first).
+- A subnet you cannot see shows "No permission to view" without the address.
+- Modelled after other tools: NetBox does not let a circuit hold a prefix (it would not tell which addresses are usable); this accepts both, and both are real IPAM records.
+
+**Leased equipment**
+- The device page has a "Lease" card: which provider it is rented from, which circuit (picking a circuit fills in the provider), whether it must be returned, by when, and a note.
+- The circuit detail lists the leased equipment on that circuit.
+
+**IP change assessment (rules version 6)**
+- Renumbering an IP linked to a circuit is "change required"; an address merely inside a circuit's block is "reference only". The circuit's old text field no longer adds a duplicate.
+- Decommissioning leased equipment lists "return it after decommissioning".
+
+**Other**
+- The AI circuits tool also returns WAN addresses, contacts and leased equipment.
+- API: `GET /circuits/{id}/detail`, `POST / DELETE /circuits/{id}/addresses`, `POST /circuits/{id}/addresses/from-legacy`, `/contact-roles`, `PATCH / DELETE /contact-assignments/{id}`, `GET / PUT / DELETE /devices/{id}/lease`.
+- `POST /contact-assignments` only accepts `object_type` provider, circuit, vpn_tunnel, device, location, customer, section or subnet, and the object must exist (it used to accept any string).
+- The device page's "Power ports" card header has its icon.
+
+#### Site-to-site VPNs managed with circuits (customer wishlist)
+- The circuits section has a "Site-to-site VPN" tab with the same list as Advanced > Site-to-site VPN; a VPN name opens the new VPN detail page.
+- VPN detail: both end devices and endpoints, encryption and authentication, and contacts (for example the peer company's contact, set like circuit contacts).
+- "Runs on circuit": listed when a VPN endpoint is a circuit's linked WAN IP or inside its block; endpoints given as names are not matched.
+- The AI VPN tool also returns contacts and carrying circuits.
+- API: `GET /vpn-tunnels/{id}/detail`; contacts use `object_type` `vpn_tunnel`.
+
+#### Domain management (customer wishlist; migration 0233)
+
+Menu "Advanced > Domains": which domains are registered, at which registrar, when they expire, where the nameservers and DNS are hosted, and which services are bound to them.
+
+**Automatic lookups (RDAP)**
+- Registrar, registration date, expiry, nameservers and registry status come from RDAP (servers per TLD from the IANA list); each domain is looked up about once a day, and admins can look it up again at once.
+- TLDs without RDAP (for example .io, .jp, .cn, .de) show "This TLD has no RDAP" and use the date entered by hand; RDAP wins when it has one.
+- A failed lookup (unreachable, rate limited) only records why and keeps the last result.
+- Without an entered DNS hosting provider, it is inferred from the nameservers (Cloudflare, AWS Route 53, Azure DNS, GoDaddy, HiNet…) and marked "inferred".
+
+**Expiry notifications**
+- Admins are notified once each at 30, 14, 7 and 1 days before expiry and on the day (in-app, email and chat per the notification matrix row "Domain expiring / expired"); a renewal that changes the expiry date starts over.
+- Days left are counted in the site time zone (`APP_TIMEZONE`).
+
+**Screens**
+- List: search, add, add several (paste many domains; each is looked up by RDAP afterwards with progress shown), look up all again, column picker, export.
+- Detail: registration, nameservers, registry status, services, and related DNS zones and certificates (certificates for admins only).
+- Adding and editing share one dialog; for the registrar only the account name and portal URL (http / https only) are kept, **no passwords**.
+
+**Other**
+- AI tool `list_domains`; the tasks page shows "Domain RDAP lookup".
+- API: `/domains` (list, add, add several, detail, update, delete, `POST /domains/{id}/rdap`). Read needs global read; writes and RDAP lookups are admin only.
+
+#### Path from the internet on the IP page (customer wishlist; migration 0234)
+- The IP detail page has a "Path from the internet" card: internet → WAN address:external port (carrying circuit) → firewall (NAT rule) → switch access port → host:internal port (device, or the node a VM runs on).
+  - Every segment comes from data: NAT rules, circuit WAN links, switch MAC tables (the port seeing the fewest MACs, same as the war room WARNING location) and virtualisation; segments that cannot be worked out are left out.
+  - The host page and the external address page show the same path; disabled NAT is not drawn; the card is hidden without a NAT forward.
+- Devices can be inserted between the firewall and the switch (WAF, load balancer, reverse proxy, router…): pick a device or enter a name, reorder, remove; dashed boxes mark hand-added ones. Needs write access to the subnet and is audited.
+- IP change assessment: decommissioning a device drawn on a path asks to update that path.
+- API: `GET /addresses/{id}/exposure-path`, `POST / PATCH / DELETE /addresses/{id}/path-hops`.
+
+#### The IP page's NAT shows the mapping
+- "Related NAT rules" has a "Mapping (external → internal)" column, e.g. `203.0.113.3:443 → 198.51.100.70:8443`, with this IP's side in bold, plus a protocol column.
+  - An external side without an address shows the interface (for example wan); an alias target shows the alias name.
+- Each row of the NAT list API carries `src_ip` and `dst_ip` (address text).
+
+#### Maintenance windows (migration 0235)
+
+While equipment is down for maintenance, jt-ipam no longer keeps alerting about it. The new "Maintenance" menu item lists active, upcoming and past windows.
+
+**What is muted**
+- Scopes: IP, IP range, subnet, section (with its sub-sections), device (its IPs and primary IP), rack, location, unit, integration, scan agent.
+  - An integration or scan agent is also covered when the host it connects to is in scope.
+- "Mute notifications" (default): still detected and logged, marked "In maintenance", but nothing goes to in-app, email or chat. "Mark only" just labels.
+- Something that goes down during the window and recovers before it ends sends nothing. Something still down when the window ends is alerted then.
+- Anomaly detection tags affected rows with a "Maintenance" column; findings already notified before the window are not repeated.
+- When a window starts and ends, admins are notified (notification matrix events `maintenance.started` and `maintenance.ended`); the end notice says how many alerts were muted and how many are still not recovered.
+
+**Practical to use**
+- The IP, device and subnet pages have a "Maintenance" button: 30 minutes to 8 hours or a custom length, starting now. While active it shows "In maintenance until HH:MM" with extend, end and view.
+- The top bar shows "N in maintenance" while any window you can see is active.
+- Schedule once, or weekly (weekdays, a time that may cross midnight, and a required end date). End early or extend only the current occurrence.
+- Before saving, the dialog shows how many IPs, subnets, devices, integrations and scan agents are covered; a large scope must be confirmed.
+- System settings: maximum hours per window (default 168, so a forgotten window does not mute alerts for good) and the large-scope threshold (default 500 IPs).
+- The detail page lists the alerts that were muted, one row per target with a count.
+- The list sorts by any column header, has a column picker and export, and fits a normal-width window; the custom length can be minutes, hours or days; weekdays start on Sunday.
+- The menu item sits above "Tasks".
+
+**Permissions and other**
+- Anyone with write access to every object in scope can create a window; IP ranges, integrations and scan agents are admin only. You see windows covering objects you can see, plus your own.
+- Everything is audited, in readable form: times in the site time zone, scopes by name, and only the changed fields on an update. AI tool `list_maintenance`.
+- API: `/maintenance` (list, summary, active, scope search, preview, create, quick, detail, update, delete, end, extend, suppressed, settings).
+- Not in this release: reading LibreNMS maintenance schedules, availability reports that exclude maintenance, and pushing windows back to LibreNMS (planned, off by default).
+
+#### Date pickers
+- The clear, now and confirm buttons at the bottom of every date picker have icons.
+- Calendars start on Sunday.
+
 ## [1.0.16] - 2026-10-26
 
 ### Added
@@ -471,6 +1499,8 @@ The data in scope is turned into short briefings typed out on the TV.
 - IP addresses page: the column picker now offers every column the subnet page's IP table has (DHCP, vendor, device, description, last seen, days offline were missing), and the new columns sort on the server like the rest. Both pages now share one implementation of these cells. IP change log: the IP links to its detail page (plain text once the IP is deleted), and every column header except Change sorts on the server (the page is paged on the server, so sorting only the visible page would have been wrong); IP sorts by address value.
 
 ## [1.0.6] - 2026-10-10
+
+**Security advisories** (published 2026-11-05): [GHSA-v76m-fp5q-f7jr](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-v76m-fp5q-f7jr)
 
 ### Security
 - Scan agents: an agent with no assigned subnets can no longer update any IP. The report endpoint used to filter by subnet only when the agent had some, so an agent without any skipped the filter entirely and could change the MAC, OS, hostname and last-seen time of any IP. The response's `skipped_no_subnet` says how many results were skipped. The endpoints of all three agent types (scan, certificate, RustDesk) are also rate limited per agent (1,200 requests a minute by default; allowed through when Redis is unreachable).
@@ -1232,6 +2262,8 @@ The data in scope is turned into short briefings typed out on the TV.
 
 ## [0.6.59] - 2026-10-01
 
+**Security advisories** (published 2026-11-05): [GHSA-vp8w-xfgq-69rh](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-vp8w-xfgq-69rh), [GHSA-px84-gq6c-8w22](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-px84-gq6c-8w22)
+
 Security fixes from a CodeQL review: outbound requests could reach the server itself through IPv4-mapped
 IPv6 addresses, the address check now happens at connect time (no DNS rebinding window), redirects no longer carry
 integration tokens to another host, and ordinary accounts get error codes instead of raw AI errors. LibreNMS can now
@@ -1536,6 +2568,8 @@ sync paths, anomaly detection and every page in a real browser.
 - OUI search without criteria returned 500 instead of 400.
 
 ## [0.6.54] - 2026-09-29
+
+**Security advisories** (published 2026-11-05): [GHSA-p979-6ff6-rf28](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-p979-6ff6-rf28)
 
 ### Added
 - **Recog fingerprint database for the IP probe (optional).** The probe now matches what hosts say about
@@ -4100,7 +5134,7 @@ A protocol-level harness drove the WebSocket directly to reproduce the timing fr
 
 ### Changed
 - `list_ip_requests` now derives its scope from the shared permission tier (global read) instead of its own ad-hoc admin check, so tools and REST endpoints cannot drift apart.
-- The user list no longer repeats the realm suffix in the account column (`jason@ldap` shows as `jason`); the authentication-method column already carries it. The stored username is unchanged and the full value stays in the tooltip.
+- The user list no longer repeats the realm suffix in the account column (`alice@ldap` shows as `alice`); the authentication-method column already carries it. The stored username is unchanged and the full value stays in the tooltip.
 
 ## [0.5.193] - 2026-08-18
 
@@ -4957,6 +5991,8 @@ Found by running the new Windows agent against a real Windows 11 + IIS host, not
 - No install/upgrade changes and no migration.
 
 ## [0.5.116] - 2026-07-30
+
+**Security advisories** (published 2026-11-05): [GHSA-75w9-p7q7-7c25](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-75w9-p7q7-7c25), [GHSA-m2gg-gf9p-v54p](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-m2gg-gf9p-v54p)
 
 ### Security
 - **API token `scopes` are now actually enforced.** The column existed and could be set, but **nothing in the codebase ever read it**: a token created with `scopes: ["read"]` could still delete subnets, because tokens simply inherited their owner's full RBAC permissions. A read-only token now gets `403` on `POST`/`PATCH`/`PUT`/`DELETE`, enforced at all three places that accept a `jt_` token: the REST API, the phpIPAM compatibility layer, and MCP (which reuses its existing read-only mode, since JSON-RPC is always `POST`).

@@ -46,11 +46,15 @@ class AnomalyReport:
     rogue_dhcp: list[dict[str, Any]] = field(default_factory=list)
     external_exposure: list[dict[str, Any]] = field(default_factory=list)
     dangling_dns: list[dict[str, Any]] = field(default_factory=list)
+    #: 公開 DNS（Cloudflare）的設定問題（2026-12-23；services/public_dns_audit）
+    public_dns: list[dict[str, Any]] = field(default_factory=list)
     duplicate_ip_records: list[dict[str, Any]] = field(default_factory=list)
     suspicious_changes: list[dict[str, Any]] = field(default_factory=list)
     fw_rule_rot: list[dict[str, Any]] = field(default_factory=list)
     arp_only_liveness: list[dict[str, Any]] = field(default_factory=list)
     stale_device_links: list[dict[str, Any]] = field(default_factory=list)
+    #: Kubernetes 佔用的位址跟 IPAM 打架（services/k8s.conflicts）
+    k8s_conflicts: list[dict[str, Any]] = field(default_factory=list)
     mac_flapping: list[dict[str, Any]] = field(default_factory=list)
     identity_changes: list[dict[str, Any]] = field(default_factory=list)
     #: 同一台主機的多張網卡回應同一個 IP（ARP flux，2026-10-09 從 IP 衝突分出來）
@@ -76,6 +80,7 @@ class AnomalyReport:
             "ghost_ips": self.ghost_ips,
             "arp_only_liveness": self.arp_only_liveness,
             "stale_device_links": self.stale_device_links,
+            "k8s_conflicts": self.k8s_conflicts,
             "mac_flapping": self.mac_flapping,
             "identity_changes": self.identity_changes,
             "unauthorized_ips": self.unauthorized_ips,
@@ -83,6 +88,7 @@ class AnomalyReport:
             "rogue_dhcp": self.rogue_dhcp,
             "external_exposure": self.external_exposure,
             "dangling_dns": self.dangling_dns,
+            "public_dns": self.public_dns,
             "dns_compare_mismatch": self.dns_compare_mismatch,
             "duplicate_ip_records": self.duplicate_ip_records,
             "suspicious_changes": self.suspicious_changes,
@@ -93,10 +99,10 @@ class AnomalyReport:
                 + len(self.rogue_dhcp) + len(self.external_exposure)
                 + len(self.fw_rule_rot) + len(self.arp_only_liveness)
                 + len(self.dangling_dns) + len(self.duplicate_ip_records)
-                + len(self.suspicious_changes) + len(self.stale_device_links)
+                + len(self.suspicious_changes) + len(self.stale_device_links) + len(self.k8s_conflicts)
                 + len(self.mac_flapping) + len(self.identity_changes)
                 + len(self.arp_flux) + len(self.l2_subnet_bleed)
-                + len(self.dns_compare_mismatch)
+                + len(self.dns_compare_mismatch) + len(self.public_dns)
             ),
         }
 
@@ -957,6 +963,8 @@ async def detect_mac_flapping(
                                 in_values(IPAddress.ip, set(candidates)))
     )).scalars().all()
     known = {str(r.ip).split("/")[0]: r for r in ip_rows}
+    # 裝置群組的共用 IP：在成員網卡之間換（HA 切換、堆疊換主機）不算漂移 —— 成員的 MAC 不計入
+    group_macs = await _group_member_macs(session, {r.device_group_id for r in ip_rows if r.device_group_id})
     all_macs = {m for macs in candidates.values() for m in macs}
     by_prefix = await vendor_map(session, list(all_macs))
     vendors = {m: by_prefix.get(mac_prefix(m) or "") for m in all_macs}
@@ -968,6 +976,11 @@ async def detect_mac_flapping(
             continue
         suspects = classify_suspects(macs, vendors)
         good = [m for m, why in suspects.items() if why is None]
+        if row.device_group_id and group_macs.get(row.device_group_id):
+            members = group_macs[row.device_group_id]
+            # 只在成員之間換：整個算正常；有成員以外的 MAC 才算，而且成員們只算一個
+            others = [m for m in good if m not in members]
+            good = others + ([next(m for m in good if m in members)] if len(others) < len(good) else [])
         if len(good) < min_macs:
             continue
         macs_sorted = sorted(macs.items(), key=lambda kv: kv[1].last or datetime.min.replace(tzinfo=UTC),
@@ -1353,13 +1366,14 @@ _LIVE_FIELDS: dict[str, tuple[str, str | None]] = {
     "duplicate_ip_records": ("ip", None),
     "arp_only_liveness": ("ip", "ip_address_id"),
     "stale_device_links": ("ip", "ip_id"),
+    "k8s_conflicts": ("ip", "ip_address_id"),
     "mac_flapping": ("ip", "ip_id"),
     "identity_changes": ("ip", "ip_id"),
 }
 #: 一列有好幾個 IP 的類別（`ips: [{ip, ip_address_id}]`）→ 附 `live_ips: {ip: 依據}`
 _LIVE_LISTS = ("mac_drifts", "mac_drift_reference")
 _LIVE_COLS = ("last_seen_scanner", "last_seen_librenms", "last_seen_arp", "last_seen_wazuh",
-              "last_seen_zabbix")
+              "last_seen_zabbix", "last_seen_checkmk", "last_seen_k8s")
 
 
 def _ip_text(v: Any) -> str | None:
@@ -1552,7 +1566,7 @@ async def detect_rogue_dhcp(
 
     # ── 這個位址是不是「已知合法」的 DHCP 伺服器。
     #
-    # 人工標記**維持逐子網路比對**：重疊網段（多單位共用 192.168.1.0/24）下，
+    # 人工標記**維持逐子網路比對**：重疊網段（多單位共用 192.168.123.0/24）下，
     # 同一個 IP 字串在不同網段是不同機器，只比對字串等於把別人的授權套到自己頭上。
     marked = {
         (r[0], str(r[1]))
@@ -1632,9 +1646,10 @@ async def detect_external_exposure(session: AsyncSession) -> list[dict[str, Any]
     這裡全部是算得出來的事實，所以放異常偵測而不是 AI 巡檢：可以直接講「這台對外開著」，
     不必加「可能」。
 
-    曝險來源有兩種，都取自同步結果：
+    曝險來源有三種，都取自同步結果：
       NAT     ── `nat_translations` 裡未停用、且目標指到某個 IP 的規則
       防火牆規則 ── WAN 介面上 action=pass、direction=in 且目的地是某個內部 IP 的規則
+      Tunnel ── 經過 Cloudflare Tunnel 發布到這台的服務（防火牆上看不到開口，2026-12-23）
 
     每個位址只報一次，取最嚴重的一種：
       exposed_archived    子網路已歸檔，門卻還開著 —— 退役沒退乾淨
@@ -1708,6 +1723,14 @@ async def detect_external_exposure(session: AsyncSession) -> list[dict[str, Any]
                       f"{proto}/{r.destination_port}" if r.destination_port else proto,
                       {"source": "firewall_rule", "name": r.description,
                        "type": "pass", "interface": r.interface})
+
+    from app.services.cloudflare_tunnel import load as load_tunnels
+    from app.services.cloudflare_tunnel import opens
+    for t in await load_tunnels(session):
+        for x in t.services:
+            if x.target is not None and opens(x):
+                _note(x.target.ip_id, f"tcp/{x.port}" if x.port else "tcp",
+                      {"source": "cloudflare", "name": x.hostname, "type": "tunnel", "interface": t.name})
 
     out: list[dict[str, Any]] = []
     if exposures:
@@ -1799,6 +1822,23 @@ async def detect_external_exposure(session: AsyncSession) -> list[dict[str, Any]
 
 
 
+#: 新出現的對外開放服務列在清單上多久
+NEW_EXPOSURE_HOURS = 24
+
+
+async def _exposure_origins(session: AsyncSession) -> set[str]:
+    """目前接著的來源：會給 NAT／規則的整合，以及讀得到 Tunnel 的 Cloudflare。沒有任何開口的也要算 ——
+    不然它的第一個開口會被當成「剛接進來」而不報。"""
+    from app.models.dns import PUBLIC_DNS_TYPES, DNSServer
+    from app.services.nat_sources import instance_names
+    out = {str(i) for i in await instance_names(session)}
+    for sid, st in (await session.execute(select(DNSServer.id, DNSServer.feature_status).where(
+            DNSServer.type.in_(PUBLIC_DNS_TYPES), DNSServer.enabled.is_(True)))).all():
+        if ((st or {}).get("tunnel") or {}).get("ok"):
+            out.add(f"cf:{sid}")
+    return out
+
+
 async def detect_new_exposure(
     session: AsyncSession, *, surface: Any = None,
 ) -> list[dict[str, Any]]:
@@ -1810,40 +1850,87 @@ async def detect_new_exposure(
 
     ⚠️ **第一次執行只建立基準、不報任何東西**：沒有基準時站上每一個既有的對外服務
     都會是「新增」，那會在啟用的當下送出幾十則通知，然後這個功能就被關掉了。
+
+    發現之後列 `NEW_EXPOSURE_HOURS` 小時（通知由 `_item_fingerprint` 去重，不會重複發）：
+    只列一輪的話，收到通知點進來時已經不在清單上了。
+
+    2026-12-23：清單的位址在 `identity.ip`，這裡以前讀最上層的 `ip`，所以基準一直是空的、
+    從來沒有報過任何東西。`v`＝基準的格式版本，舊的（空的）基準要當成第一次執行。
+
+    **剛接進來的來源也一樣**（`origins`）：新增一台防火牆、或 Cloudflare 的 token 剛補上 Tunnel 權限時，
+    它上面既有的開口是「剛看到」而不是「剛開的」。某個來源接上後的 `NEW_EXPOSURE_HOURS` 內只記錄、不報；
+    但同一個開口在別的（早就在看的）來源也新出現的照報。
     """
     from sqlalchemy.orm.attributes import flag_modified
 
     from app.models.system_setting import SystemSetting
 
     if surface is None:
-        from app.services.fw_lookup import attack_surface as surface  # type: ignore[assignment]
+        from app.services.fw_lookup import attack_surface
 
-    items = await surface(session)
-    seen_now = {
-        f"{it.get('ip')}|{it.get('port')}|{it.get('proto') or it.get('protocol') or ''}": it
-        for it in items if it.get("ip")
-    }
+        async def surface(s: AsyncSession) -> list[dict[str, Any]]:
+            return await attack_surface(s, limit=None, nat_limit=None)   # 截斷的清單會讓後面的時有時無
 
+    seen_now: dict[str, list[dict[str, Any]]] = {}
+    for it in await surface(session):
+        ident = it.get("identity") or {}
+        if ident.get("ip"):
+            ip = str(ident["ip"]).split("/")[0]
+            proto = str(it.get("protocol") or "any").lower()
+            seen_now.setdefault(f"{ip}|{it.get('port') or ''}|{proto}", []).append(it)
+        elif it.get("via") == "tunnel":            # 對不到主機的（目的是 localhost）用公開的名稱認
+            seen_now.setdefault(f"name:{it.get('name')}|{it.get('port') or ''}|tcp", []).append(it)
+
+    now = datetime.now(UTC)
+    since = (now - timedelta(hours=NEW_EXPOSURE_HOURS)).isoformat()
     row = await session.get(SystemSetting, "attack_surface_baseline")
-    first_run = row is None or not isinstance(row.value, dict) or not row.value.get("keys")
-    known = set((row.value or {}).get("keys") or []) if row is not None else set()
+    stored = row.value if row is not None and isinstance(row.value, dict) else {}
+    first_run = stored.get("v") != 2 or not isinstance(stored.get("keys"), dict)
+    known: dict[str, str | None] = {} if first_run else stored["keys"]
+    had = stored.get("origins")
+    known_origins: dict[str, str | None] = had if not first_run and isinstance(had, dict) else {}
+    settled = first_run or not isinstance(had, dict)      # 還沒記過來源：現在看得到的都當成早就在看的
+    present = await _exposure_origins(session) | {str(i["origin"]) for v in seen_now.values() for i in v if i.get("origin")}
+    origins = {o: known_origins[o] if o in known_origins else (None if settled else now.isoformat())
+               for o in sorted(present)}
+
+    def established(it: dict[str, Any]) -> bool:
+        at = origins.get(str(it.get("origin") or ""))
+        return at is None or at < since
+
+    keys = {k: known[k] if k in known else (
+        now.isoformat() if not first_run and any(established(i) for i in v) else None)
+        for k, v in sorted(seen_now.items())}
 
     if row is None:
         row = SystemSetting(key="attack_surface_baseline", value={})
         session.add(row)
-    row.value = {"keys": sorted(seen_now)}
+    row.value = {"v": 2, "keys": keys, "origins": origins}
     flag_modified(row, "value")
     await session.flush()
 
-    if first_run:
-        return []
-
-    out: list[dict[str, Any]] = []
-    for key, it in seen_now.items():
-        if key in known:
+    by_ip: dict[str, dict[str, Any]] = {}
+    for key, first_seen in keys.items():
+        if not first_seen or first_seen < since:
             continue
-        out.append({**it, "kind": "exposed_new"})
-    return out
+        openings = seen_now[key]
+        ident, (ip, port, proto) = openings[0]["identity"], key.rsplit("|", 2)
+        rec = by_ip.setdefault(ip, {
+            "kind": "exposed_new", "ip_address_id": ident.get("ip_id"), "ip": ident.get("ip"),
+            "hostname": ident.get("hostname"), "owner": None, "effective_status": ident.get("status"),
+            "subnet": ident.get("subnet"), "monitored": ident.get("wazuh") is not None,
+            "ports": [], "rules": [], "names": [], **({} if ident.get("ip") else {
+                "name": openings[0].get("name"), "names": [openings[0].get("name")]})})
+        rec["ports"].append(f"{proto}/{port}" if port else proto)
+        for it in openings:
+            rec["rules"].append({"source": it.get("source"), "name": it.get("name"), "type": it.get("via"),
+                                 "interface": None, "firewall": it.get("firewall")})
+            for n in it.get("public_names") or []:
+                if n["name"] not in rec["names"]:
+                    rec["names"].append(n["name"])
+    for rec in by_ip.values():
+        rec["port"] = ",".join(rec["ports"])     # 通知去重：同一個 IP 又開了別的埠要再通知一次
+    return list(by_ip.values())
 
 
 async def detect_dangling_dns(session: AsyncSession) -> list[dict[str, Any]]:
@@ -1857,8 +1944,11 @@ async def detect_dangling_dns(session: AsyncSession) -> list[dict[str, Any]]:
 
     （「DNS 指向已離線主機」是另一條，在對外曝險裡：那是位址存在但機器不在；
     這裡是位址根本沒登記。）
+
+    公開 DNS（Cloudflare）不在這裡看：指向代管服務或防火牆的公網位址是正常的，不會登記在 IPAM。
+    那邊的問題在 `detect_public_dns`。
     """
-    from app.models.dns import DNSRecord, DNSServer, DNSZone
+    from app.models.dns import PUBLIC_DNS_TYPES, DNSRecord, DNSServer, DNSZone
     from app.models.dns_compare_group import DNSCompareGroup
     from app.services.dns_compare import merge_key
 
@@ -1870,7 +1960,7 @@ async def detect_dangling_dns(session: AsyncSession) -> list[dict[str, Any]]:
         .join(DNSZone, DNSRecord.zone_id == DNSZone.id)
         .join(DNSServer, DNSZone.server_id == DNSServer.id)
         .outerjoin(DNSCompareGroup, DNSCompareGroup.id == DNSServer.compare_group_id)
-        .where(func.upper(DNSRecord.type).in_(("A", "AAAA")))
+        .where(func.upper(DNSRecord.type).in_(("A", "AAAA")), DNSServer.type.not_in(PUBLIC_DNS_TYPES))
     )).all()
     if not rows:
         return []
@@ -1897,6 +1987,12 @@ async def detect_dangling_dns(session: AsyncSession) -> list[dict[str, Any]]:
         item["server"] = ", ".join(sorted(item.pop("_servers")))
         out.append(item)
     return out
+
+
+async def detect_public_dns(session: AsyncSession) -> list[dict[str, Any]]:
+    """公開 DNS（Cloudflare）的設定問題：內部位址、來源站曝光、懸空的 CNAME、郵件驗證。"""
+    from app.services.public_dns_audit import findings
+    return await findings(session)
 
 
 async def detect_dns_compare_mismatch(session: AsyncSession) -> list[dict[str, Any]]:
@@ -2151,6 +2247,30 @@ async def _vendor_mismatch_links(session: AsyncSession) -> dict[str, dict[str, A
     return out
 
 
+async def _group_member_macs(session: AsyncSession, group_ids: set[Any]) -> dict[Any, set[str]]:
+    """裝置群組 → 所有成員的網卡 MAC（成員 IP 記錄的 MAC＋成員的埠），正規化後。"""
+    from app.models.device import Device as _Device
+    from app.models.physical import DevicePort
+    from app.services.arp_evidence import normalize
+    group_ids = {g for g in group_ids if g}
+    if not group_ids:
+        return {}
+    members = dict((await session.execute(select(_Device.id, _Device.group_id).where(
+        in_values(_Device.group_id, group_ids)))).all())
+    out: dict[Any, set[str]] = defaultdict(set)
+    if not members:
+        return out
+    for did, mac in (await session.execute(select(IPAddress.device_id, IPAddress.mac).where(
+            in_values(IPAddress.device_id, set(members)), IPAddress.mac.is_not(None)))).all():
+        if (m := normalize(str(mac))) is not None:
+            out[members[did]].add(m)
+    for did, mac in (await session.execute(select(DevicePort.device_id, DevicePort.mac_address).where(
+            in_values(DevicePort.device_id, set(members)), DevicePort.mac_address.is_not(None)))).all():
+        if (m := normalize(str(mac))) is not None:
+            out[members[did]].add(m)
+    return out
+
+
 async def _drop_own_nic_flips(session: AsyncSession, rows: list[Any]) -> list[Any]:
     """拿掉「目前的 MAC 還是這台裝置自己的網卡」的：關聯之後 MAC 只是在自己幾張網卡之間換（ARP flux）。
 
@@ -2173,6 +2293,11 @@ async def _drop_own_nic_flips(session: AsyncSession, rows: list[Any]) -> list[An
             in_values(DevicePort.device_id, dev_ids), DevicePort.mac_address.is_not(None)))).all():
         if (m := normalize(str(mac))) is not None:
             known[did].add((None, m))
+    # 裝置群組（堆疊／HA）：共用 IP 換到另一台成員的網卡是正常的（HA 切換、堆疊換主機）→ 整組成員的 MAC 都算自己的
+    from app.models.device import Device as _Device
+    group_of = dict((await session.execute(select(_Device.id, _Device.group_id).where(
+        in_values(_Device.id, dev_ids), _Device.group_id.is_not(None)))).all())
+    group_macs = await _group_member_macs(session, set(group_of.values()))
     linked = {r[0]: r[6] for r in rows}
     at_link: dict[Any, str] = {}
     for iid, old, new, at in (await session.execute(
@@ -2188,9 +2313,17 @@ async def _drop_own_nic_flips(session: AsyncSession, rows: list[Any]) -> list[An
     for r in rows:
         iid, cur, did = r[0], normalize(str(r[3])) if r[3] else None, r[4]
         own = {m for other, m in known[did] if other != iid} | ({at_link[iid]} if iid in at_link else set())
+        if did in group_of:
+            own |= group_macs.get(group_of[did], set())
         if cur is None or cur not in own:
             out.append(r)
     return out
+
+
+async def detect_k8s_conflicts(session: AsyncSession) -> list[dict[str, Any]]:
+    """Kubernetes 佔用的位址跟 IPAM 的規劃打架（規則見 services/k8s.conflicts）。沒有設定叢集就是空的。"""
+    from app.services.k8s import conflicts
+    return await conflicts(session)
 
 
 async def detect_stale_device_links(session: AsyncSession) -> list[dict[str, Any]]:
@@ -2284,6 +2417,7 @@ async def run_detection(
         external_exposure=[*await detect_external_exposure(session),
                            *await detect_new_exposure(session)],
         dangling_dns=await detect_dangling_dns(session),
+        public_dns=await detect_public_dns(session),
         dns_compare_mismatch=await detect_dns_compare_mismatch(session),
         duplicate_ip_records=await detect_duplicate_ip_records(session),
         suspicious_changes=await detect_suspicious_changes(session),
@@ -2292,6 +2426,7 @@ async def run_detection(
         stale_device_links=await detect_stale_device_links(session),
         mac_flapping=await detect_mac_flapping(session),
         identity_changes=await detect_identity_changes(session),
+        k8s_conflicts=await detect_k8s_conflicts(session),
     )
     # 清單超過上限時只列最近看到的那些；總數另外帶著，畫面才講得出「還有多少沒列出」
     report.unauthorized_total = int(unauth_meta.get("total") or len(report.unauthorized_ips))
@@ -2327,11 +2462,13 @@ _NOTIFY_CATEGORIES: tuple[tuple[str, str, str, str], ...] = (
     ("rogue_dhcp", "非法 DHCP 伺服器", "anomaly.rogue_dhcp", "rogue_dhcp"),
     ("external_exposure", "對外曝險", "anomaly.exposure", "external_exposure"),
     ("dangling_dns", "懸空 DNS", "anomaly.dangling_dns", "dangling_dns"),
+    ("public_dns", "公開 DNS 設定", "anomaly.public_dns", "public_dns"),
     ("duplicate_ip_records", "重複的 IP 紀錄", "anomaly.dup_ip", "duplicate_ip_records"),
     ("suspicious_changes", "可疑的變更", "anomaly.changes", "suspicious_changes"),
     ("fw_rule_rot", "防火牆規則劣化", "anomaly.fw_rot", "fw_rule_rot"),
     ("mac_flapping", "IP 頻繁更換 MAC", "anomaly.mac_flapping", "mac_flapping"),
     ("identity_changes", "類型或 OS 突變", "anomaly.identity_changes", "identity_changes"),
+    ("k8s_conflicts", "Kubernetes 位址衝突", "anomaly.k8s_conflicts", "k8s_conflicts"),
 )
 
 #: 所有異常類別（戰情室 AI 情報的重大事件警示從這裡挑；觀測表的 category 就是這些鍵）
@@ -2389,13 +2526,35 @@ async def _notify_categories(
     channel_rows: list[tuple[frozenset[str], Row]] = []
     email_lines: list[str] = []
 
+    from app.services import maintenance as _maint
+    midx = await _maint.get_index(session)
+
     for key, label, lkey, tab in _NOTIFY_CATEGORIES:
         items = [i for i in (data.get(key) or []) if isinstance(i, dict)]
+        # 維護範圍內的發現：標上維護（畫面顯示「維護中」），只靜音的不發通知。
+        # 沒通知過的被靜音的不寫進「看過」清單 → 維護結束時還在就會發；維護前就通知過的照舊留著，不重發。
+        muted_fps: set[str] = set()
+        if midx.windows:
+            kept = []
+            for i in items:
+                wid = midx.for_item(i)
+                if wid is None:
+                    kept.append(i)
+                    continue
+                i["maintenance"] = midx.window_info(wid)
+                if midx.behavior(wid) != "mute":
+                    kept.append(i)
+                    continue
+                fp = _item_fingerprint(i)
+                muted_fps.add(fp)
+                await _maint.record_suppression(session, midx, wid, event=f"anomaly.{key}", key=f"anomaly.{key}:{fp}",
+                                                label=(_notify_examples([i]) or [label])[0])
+            items = kept
         fps = [_item_fingerprint(i) for i in items]
         if only_new:
             before = set(seen.get(key) or [])
             fresh = [f for f in fps if f not in before]
-            new_seen[key] = fps        # 消失的要跟著移除，否則它再出現時不會通知
+            new_seen[key] = fps + sorted(muted_fps & before)   # 消失的要跟著移除，否則它再出現時不會通知
             count, total = len(fresh), len(fps)
             fresh_items = [i for i, f in zip(items, fps, strict=True) if f not in before]
         else:
@@ -2524,15 +2683,19 @@ def _is_any(v: Any) -> bool:
 async def _firewall_names(session: AsyncSession) -> dict[str, str]:
     """各廠牌防火牆實例的 id → 名稱（NAT 的 source_origin 是「廠牌:實例 id」）。"""
     from app.models.checkpoint import CheckPointServer
+    from app.models.draytek import DrayTekRouter
     from app.models.firewall import OPNsenseFirewall
     from app.models.fortigate import FortiGateFirewall
     from app.models.mikrotik import MikroTikRouter
+    from app.models.openwrt import OpenWrtRouter
     from app.models.paloalto import PaloAltoFirewall
     from app.models.pfsense import PfSenseFirewall
+    from app.models.sophos import SophosFirewall
+    from app.models.vyos import VyOSRouter
 
     out: dict[str, str] = {}
     for model in (OPNsenseFirewall, PfSenseFirewall, FortiGateFirewall, PaloAltoFirewall,
-                  MikroTikRouter, CheckPointServer):
+                  MikroTikRouter, CheckPointServer, SophosFirewall, VyOSRouter, OpenWrtRouter, DrayTekRouter):
         for fid, name in (await session.execute(select(model.id, model.name))).all():
             out[str(fid)] = name
     return out

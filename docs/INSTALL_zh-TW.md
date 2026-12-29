@@ -2,8 +2,8 @@
 
 > English: [INSTALL.md](INSTALL.md) · 日本語：[INSTALL_ja.md](INSTALL_ja.md)
 
-針對 **Proxmox LXC、裸機、虛擬機**，作業系統為 Debian 12/13 或 Ubuntu 22.04/24.04/26.04（x86_64，見[支援的發行版本](#支援的發行版本)）。**主力且建議**的安裝方式是
-**systemd + apt** 直裝（不使用 Docker）。另有 Docker Compose 路徑，但**屬選用 / 次要、並非優先模式**，見下方 §2.8。
+針對 **Proxmox LXC、裸機、虛擬機**，作業系統為 Debian 12/13、Ubuntu 22.04/24.04/26.04 或 RHEL / Rocky Linux / AlmaLinux 9、10（x86_64，見[支援的發行版本](#支援的發行版本)）。**主力且建議**的安裝方式是
+**systemd + apt**（RHEL 系是 **dnf**）直裝（不使用 Docker）。另有 Docker Compose 路徑，但**屬選用 / 次要、並非優先模式**，見下方 §2.8。
 
 > 安全為 day-one 需求：所有環境強制 HTTPS；憑證可走 nginx 反代或
 > uvicorn 直接吃自簽。SSL 沒設好 backend **不會啟動**（A02）。
@@ -14,18 +14,20 @@
 
 | 項目 | 最低 | 建議 | 備註 |
 |---|---|---|---|
-| OS | Debian 12/13、Ubuntu 22.04/24.04/26.04（x86_64） | **Ubuntu 24.04 LTS** | 只支援這些，見下方；24.04 內建 Python 3.12 + PG 16，省事 |
+| OS | Debian 12/13、Ubuntu 22.04/24.04/26.04、RHEL / Rocky Linux / AlmaLinux 9、10（x86_64） | **Ubuntu 24.04 LTS** | 只支援這些，見下方；24.04 內建 Python 3.12 + PG 16，省事 |
 | CPU | 2 vCPU | 4 vCPU | 升級時要 build 前端（約 1 分鐘）；RDP 主控台（guacd）與本機掃描代理（nmap）吃 CPU。embedding 是 LLM 伺服器算的，不在這台 |
 | RAM | 4 GB | 8 GB | 4 個 worker 時平常約用 1.8 GB；升級時 build 前端峰值約 1.6 GB。4 GB 或 2 核的機器後端只開 2 個 worker，記憶體不夠時 build 期間會暫停後端（加 2 GB swap 就不會）。每條 RDP 主控台約佔數百 MB。LLM 伺服器裝在同一台要再加 8 GB 以上 |
 | Disk | 20 GB | 50 GB | 安裝本身約 2 GB（Python 套件、node_modules、快取）加作業系統；資料庫、稽核記錄、IP 異動記錄與備份會隨網路規模成長；journald 的日誌有上限 |
-| Python | 3.11 | 3.12 | 24.04 預設就是 3.12  |
-| PostgreSQL | 16 + pgvector | 無 | 22.04 需 PGDG repo（腳本會自動加）|
-| Redis | 7 | 無 | 24.04 預設 7.0.15  |
-| Node | 22 LTS | 無 | 只用來建置前端；`jt-ipam.sh` 安裝時會裝 NodeSource 22（只有 Ubuntu 26.04 內建 22），升級時會把較舊的 Node 換成 22 |
+| Python | 3.11 | 3.12 | 24.04 預設就是 3.12；RHEL 系用 `python3.12`（EL9）或系統的 `python3`（EL10） |
+| PostgreSQL | 16 + pgvector | 無 | 22.04 需 PGDG repo（腳本會自動加）；RHEL 系用發行版自己的 16（EL9 是 `postgresql:16` 模組串流）與 AppStream 的 pgvector |
+| Redis | 7 | 無 | 24.04 預設 7.0.15；RHEL 系用 Valkey 8（與 Redis 相容；RHEL 10 已經沒有 Redis） |
+| Node | 22 LTS | 無 | 只用來建置前端；`jt-ipam.sh` 安裝時會裝 NodeSource 22（只有 Ubuntu 26.04 內建 22），升級時會把較舊的 Node 換成 22。RHEL 系用發行版自己的 Node 22（EL9 是 `nodejs:22` 模組串流） |
 | guacd | jt-ipam 為該 OS 編的版本 | 無 | **必要**：RDP/VNC 主控台的連線引擎，`jt-ipam.sh` 會裝（見下方 guacd 一節）；舊引擎 aardwolf 改為選用 |
 | Recog | 最新發佈版 | 無 | **選用**：IP 探測用來認出設備與 OS 版本的指紋庫；`jt-ipam.sh` 會下載、每週檢查新版（見下方 Recog 一節） |
-| 中文字型 | `fonts-noto-cjk` | 無 | **PDF 報告需要**：後端產生 PDF 時內嵌的中文/日文字型（下載約 60 MB）。`jt-ipam.sh` 安裝與升級時都會裝；升級時連不到 apt 鏡像只會警告，PDF 匯出會說明缺字型（DOCX/ODT 照常可用），之後用 `sudo apt install fonts-noto-cjk` 補上 |
-| SNMP 用戶端工具 | `snmp`（net-snmp） | 無 | **選用**：本機掃描代理做 SNMP 收集（收集者「伺服器」）要用的 `snmpget`/`snmpbulkwalk`。`jt-ipam.sh` 安裝與升級時都會裝（升級裝不起來只會警告）；遠端掃描代理由它的安裝腳本安裝（apt 是 `snmp`、dnf 是 `net-snmp-utils`、apk 是 `net-snmp-tools`）。沒裝時那台代理就只是沒有 SNMP 能力 |
+| 裝置型號庫 | 隨附，每週更新 | 無 | **選用**：設備的 U 數、連接埠、電源等規格（NetBox 社群的公開資料；見下方「裝置型號庫」一節） |
+| Sunshine Gateway | moonlight-web-stream 3.1.0 | 無 | **選用**：在瀏覽器操作裝有 Sunshine 的 PC（含遊戲控制器）；`jt-ipam.sh` 會下載並核對，預設不開放（見下方 Sunshine 一節） |
+| 中文字型 | `fonts-noto-cjk`（RHEL 系：`google-noto-sans-cjk-ttc-fonts` / `google-noto-sans-cjk-fonts`） | 無 | **PDF 報告需要**：後端產生 PDF 時內嵌的中文/日文字型（下載約 60 MB）。`jt-ipam.sh` 安裝與升級時都會裝；升級時連不到 apt 鏡像只會警告，PDF 匯出會說明缺字型（DOCX/ODT 照常可用），之後用 `sudo apt install fonts-noto-cjk` 補上 |
+| SNMP 用戶端工具 | `snmp`（net-snmp；RHEL 系：`net-snmp-utils`） | 無 | **選用**：本機掃描代理做 SNMP 收集（收集者「伺服器」）要用的 `snmpget`/`snmpbulkwalk`。`jt-ipam.sh` 安裝與升級時都會裝（升級裝不起來只會警告）；遠端掃描代理由它的安裝腳本安裝（apt 是 `snmp`、dnf 是 `net-snmp-utils`、apk 是 `net-snmp-tools`）。沒裝時那台代理就只是沒有 SNMP 能力 |
 
 ### 支援的發行版本
 
@@ -33,18 +35,37 @@
 |---|---|---|
 | Debian | 12（bookworm）、13（trixie） | x86_64（amd64） |
 | Ubuntu | 22.04 LTS、24.04 LTS、26.04 LTS | x86_64（amd64） |
+| RHEL、Rocky Linux、AlmaLinux | 9、10 | x86_64（amd64） |
 
 為什麼剛好是這些：RDP 與 VNC 主控台的引擎 guacd 是**必要元件**，而各發行版都沒有可用的 guacd（Debian 已移除，
-Ubuntu 只有帶著可遠端執行程式碼漏洞的 1.3.0）。jt-ipam 替上面每個版本各編一份；其他版本 `install` 會停下來，
-`upgrade` 會警告。安裝腳本依 `/etc/os-release` 的 `ID` ＋ `VERSION_ID` 找對應的預編檔，所以：
+Ubuntu 只有帶著可遠端執行程式碼漏洞的 1.3.0，RHEL 系根本沒有）。jt-ipam 替上面每個版本各編一份；其他版本 `install` 會停下來，
+`upgrade` 會警告。安裝腳本依 `/etc/os-release` 找對應的預編檔：Debian / Ubuntu 看 `ID` ＋ `VERSION_ID`，RHEL 系只看主版號
+（`el9`、`el10`：同一個主版號的 RHEL、Rocky Linux、AlmaLinux 彼此二進位相容，共用一份）。所以：
 
 - 上列版本的 **Proxmox LXC 範本、虛擬機、裸機**都可以，Proxmox VE 主機本身也可以（它就是 Debian）。
-- **衍生發行版**（Linux Mint、Pop!_OS、Zorin…）、**其他版本**（例如 Debian 11、Ubuntu 20.04、沒有預編檔的非 LTS 版）
-  與 **ARM 機器**（樹莓派、Ampere）不支援。
+- **衍生發行版**（Linux Mint、Pop!_OS、Zorin…）、**其他版本**（例如 Debian 11、Ubuntu 20.04、RHEL 8、沒有預編檔的非 LTS 版）、
+  **Fedora** 與 **ARM 機器**（樹莓派、Ampere）不支援。Oracle Linux 與 CentOS Stream 9 / 10 會用 RHEL 的預編檔，但我們沒有測試。
 - **作業系統出新版時**，每次發版都會檢查（`scripts/guacd/check-new-os.sh`），編好、驗證過才加入。
   jt-ipam 主機在新版出現在這張表之前，**不要**升級作業系統的大版本。
 - 進階：其他 Debian/Ubuntu 版本可以用 `scripts/guacd/build.sh`（需要 Docker）自己編，再用
   `jt-ipam.sh install --guacd-tarball <檔案>` 安裝；這種組合我們沒有測試。
+
+### RHEL / Rocky Linux / AlmaLinux
+
+安裝與升級的指令都一樣（`jt-ipam.sh install`、`jt-ipam.sh upgrade`）。腳本在 RHEL 系上做的不一樣的地方：
+
+| 項目 | Debian / Ubuntu | RHEL 系（EL9、EL10） |
+|---|---|---|
+| 套件 | apt | dnf；會開啟 **EPEL**（`epel-release`），因為 guacd 需要其中的 `libvncserver` 與 `libssh2`。不需要 CRB |
+| PostgreSQL | `postgresql-N` ＋ `postgresql-N-pgvector` | `postgresql-server` 16（EL9 用 `postgresql:16` 模組串流）＋ `pgvector`；用 `postgresql-setup --initdb` 建立資料庫叢集，並把 `pg_hba.conf` 裡 127.0.0.1 / ::1 的兩行 `ident` 改成 `scram-sha-256`（原檔留一份 `pg_hba.conf.pre-jt-ipam`） |
+| Redis | `redis-server` | `valkey`（與 Redis 相容；`/etc/valkey/valkey.conf`、`valkey.service`） |
+| nginx 目錄 | `sites-available` / `sites-enabled` | 建立同樣的目錄，由 `/etc/nginx/conf.d/jt-ipam-sites.conf` 引入，站台設定檔在各系統的路徑都一樣 |
+| SELinux | 無 | 維持 enforcing。腳本會打開 `httpd_can_network_connect`（nginx 要轉給後端）、把 `/opt/jt-ipam/frontend/dist` 標成 `httpd_sys_content_t`（每次建置前端後重標），並把 8088 埠加進 `http_port_t`（Graylog DSV 走純 HTTP）。前兩項 `jt-ipam.sh doctor` 會檢查 |
+| 防火牆 | 預設沒有 | firewalld 有在跑時，開放 HTTPS 與 HTTP（`--tls-mode nginx`）或後端埠（direct 模式）。8088 埠不會打開：有用 Graylog DSV 純 HTTP 的話要自己開 |
+| FreeRDP 主控台引擎 | 選用（`--with-freerdp`） | **無法使用**（需要 ffmpeg，這些系統沒有提供）；RDP 用預設引擎 guacd |
+
+RHEL 本身需要有效的訂閱（BaseOS / AppStream）。RHEL 10、Rocky Linux 10、AlmaLinux 10 需要支援 x86-64-v3 的 CPU
+（AlmaLinux 另有給舊 CPU 用的 x86-64-v2 版；jt-ipam 的 EL10 guacd 兩種都能跑）。
 
 **虛擬化備註**：在 Proxmox VM / LXC 上跑時，剛開機 / 重開後 1-2 分鐘內 load avg 可能飆高（hypervisor 上其他 VM 在搶 CPU，看 `mpstat` 的 `%steal`）；這不是 VM 本身忙，可以直接跑 install。
 
@@ -62,13 +83,20 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get -y -qq upgrade
 sudo systemctl reboot
 ```
 
+RHEL / Rocky Linux / AlmaLinux：
+
+```bash
+sudo dnf -y upgrade
+sudo systemctl reboot
+```
+
 ### 2.2 一鍵安裝
 
 最快：一鍵 bootstrap（自動 clone 到 /opt/jt-ipam 後執行統一部署腳本，可附帶安裝參數）：
 
 ```bash
 # 前置：最小化系統可能沒有 curl（一行式安裝需要它）
-sudo apt-get update && sudo apt-get install -y curl
+sudo apt-get update && sudo apt-get install -y curl      # RHEL 系已經有 curl
 curl -fsSL https://raw.githubusercontent.com/jasoncheng7115/jt-ipam/main/scripts/bootstrap.sh \
   | sudo bash -s -- --tls-mode nginx --public-fqdn ipam.example.com
 ```
@@ -353,6 +381,12 @@ cd jt-ipam/deploy/docker
 要升級內網主機：在外網主機 `git pull` 後重跑 `./offline-export.sh`，把新的壓縮檔複製過去，再跑一次
 `./offline-import.sh <新壓縮檔>`（`.env` 不動）。
 
+**RHEL / Rocky Linux / AlmaLinux 的內網主機**：映像一樣通用。主機上沒有 Docker 的話，`offline-export.sh` 加上
+`--rhel 9`（或 `--rhel 10`），會另外產生 `jt-ipam-docker-rpms-el9.tar.gz`，內含 Docker CE 套件（已驗簽章）與 `INSTALL.txt`
+（`rpm --import docker.gpg && dnf install ./*.rpm`；container-selinux 等相依套件從作業系統光碟或內部套件庫來）。裝了 compose
+提供者的 Podman 也可以。SELinux 維持 enforcing（憑證資料夾用 `:z` 掛載）；firewalld 要自己開 HTTPS / HTTP。
+細節見 [`deploy/docker/README_zh-TW.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README_zh-TW.md)。
+
 > Compose 版未內含：Graylog DSV 的明文 8088 埠、以及 GeoIP / OUI 排程更新。完整說明見
 > [`deploy/docker/README.md`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/docker/README_zh-TW.md)。
 
@@ -465,6 +499,25 @@ OS 版本。沒有安裝時探測照常運作，只是認得比較少。
   會提出警告。
 - 離線主機：從 [發佈頁](https://github.com/rapid7/recog/releases) 下載 `recog-content-<版本>.zip`，再執行
   `sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --recog-zip <檔案>`（或 `install --recog-zip <檔案>`）。
+
+### 裝置型號庫（選用）
+
+設備的高度、連接埠與電源來自 [NetBox 社群的型號庫](https://github.com/netbox-community/devicetype-library)（CC0，公眾領域），在「裝置 → 型號」頁使用。
+它沒有的常見型號由 [jt-ipam 專案](https://github.com/jasoncheng7115/jt-ipam)補上。兩個來源都在 GitHub，每週檢查時各自更新；其中一個連不到，不影響另一個。
+
+- 所有擬真圖與線稿均為 jt-ipam 專案自有繪製。設備圖依公開的產品規格繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
+- 每次更新都會先自動審核，不需要人工確認。高度、連接埠數、電源、插座、重量或功率變得不合理，或會改掉 jt-ipam 查證過的規格時，保留原本的資料，並列在「型號」頁上方。
+- jt-ipam 自己補的型號與更正也以 CC0 釋出，可以自由取用。
+- `jt-ipam.sh install` 與 `upgrade` 會匯入隨附的一份，不需要網路。
+- `jt-ipam-device-library-refresh.timer` 每週二檢查一次，只下載有變動的型號（需要對外 HTTPS 連到 `api.github.com` 與
+  `raw.githubusercontent.com`）。GitHub 對匿名請求每個對外位址每小時限 60 次，遇到上限會在一小時後重試。
+  「型號」頁可以關掉自動更新或立即更新；系統診斷在沒安裝、或太久沒更新成功時會提出警告。
+- 離線主機：在另一台連得到網路的 jt-ipam 匯出，複製過去再匯入。舊版匯出的檔案新版收得進來；新版匯出的檔案舊版不收，請先升級離線主機。
+
+```bash
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library export /tmp/device-library.json.gz'
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.device_library update --file /tmp/device-library.json.gz'
+```
 
 ### 外部 DNS 解析（選用）
 
@@ -580,7 +633,7 @@ curl -X POST https://ipam.example.com/api/v1/audit/verify \
 
 ## 6. 升級
 
-統一腳本一鍵升級（內含 git pull → 備份 → pip → alembic → build → restart）：
+統一腳本一鍵升級（內含 git pull → 備份 → pip → 停止寫入 → 基準清冊 → alembic → 逐筆核對 → build → restart）：
 
 ```bash
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
@@ -594,10 +647,14 @@ cd /opt/jt-ipam
 git pull
 sudo systemctl stop jt-ipam-backend
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/pip install -e backend
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify snapshot --out /var/lib/jt-ipam/upgrade-checks/manual/before.json'
 sudo -u jtipam /opt/jt-ipam/backend/.venv/bin/alembic -c backend/alembic.ini upgrade head
+sudo -u jtipam bash -c 'cd /opt/jt-ipam/backend; set -a; . /etc/jt-ipam/backend.env; set +a; .venv/bin/python -m app.cli.upgrade_verify compare --before /var/lib/jt-ipam/upgrade-checks/manual/before.json --report /var/lib/jt-ipam/upgrade-checks/manual/report.json'
 cd frontend && sudo -u jtipam pnpm install --frozen-lockfile && sudo -u jtipam pnpm run build
 sudo systemctl start jt-ipam-backend
 ```
+
+**資料核對。**原地升級不能遺失既有資料。遷移前腳本會先停止寫入（後端與 jt-ipam 的排程），把每一筆機房、機櫃、裝置位置、電力、佈線、裝置與 IP 的關聯、權限都記下來；遷移後**逐筆、逐欄**比對（不是只比筆數；平面圖檔比內容摘要）。升級前就存在的資料問題分開列出，只有新出現的才算失敗。只要有缺或有變，腳本就停下來，印出怎麼還原剛才的備份，並**讓後端與排程維持停止**，避免在受損的資料上繼續寫入。清冊與報告（`/var/lib/jt-ipam/upgrade-checks/<時間>/`）含站台資料，只有服務帳號讀得到（0600）。
 
 ---
 
@@ -734,6 +791,9 @@ sudo systemctl restart jt-ipam-backend
 **Q: 安裝腳本說 `nginx: $request_id` warning `ssl_stapling ignored, issuer certificate not found`？**
 A: 自簽憑證沒有 issuer 鏈所以 OCSP stapling 用不到，無害。換成正式憑證或 Let's Encrypt 後會消失。
 
+**Q: `nginx -t` 警告 `the "listen ... http2" directive is deprecated`？**
+A: 無害，只要最後是 `test is successful`，設定就有效。nginx 1.25.1 起，HTTP/2 改用獨立一行 `http2 on;`，更舊的 nginx（Debian 12、Ubuntu 24.04）不認得。安裝與升級會依主機上的 nginx 版本自動選寫法。
+
 **Q: 整合測試需要 `JTIPAM_TEST_DATABASE_URL`，正式部署也要嗎？**
 A: 不用。正式部署只需要 `backend.env` 裡的 `POSTGRES_*`。`JTIPAM_TEST_DATABASE_URL` 只是給 pytest 用的另一個 DB（避免污染 prod 資料）。
 
@@ -741,7 +801,7 @@ A: 不用。正式部署只需要 `backend.env` 裡的 `POSTGRES_*`。`JTIPAM_TE
 A: 已知問題（0.3.1 以前）：apt 裝完 nginx 預設啟用 `default` site，會搶 IP-only 訪問。0.3.1+ 的 `install-debian.sh` 會：(1) 自動 `rm /etc/nginx/sites-enabled/default`，(2) jt-ipam site 加 `listen ... default_server`，這樣 IP / FQDN / 任何 hostname 都會走 jt-ipam。舊機可手動：
 ```bash
 sudo rm /etc/nginx/sites-enabled/default
-sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|' /etc/nginx/sites-available/jt-ipam
+sudo sed -i 's|listen 80;|listen 80 default_server;|; s|listen 443 ssl http2;|listen 443 ssl http2 default_server;|; s|listen 443 ssl;|listen 443 ssl default_server;|' /etc/nginx/sites-available/jt-ipam
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -846,3 +906,189 @@ sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --guacd-tarball ./jt-ipam-guacd-...
 
 授權：guacd 是 Apache-2.0。每個預編檔都附 LICENSE、NOTICE，以及寫明確切原始碼與編譯腳本的 SOURCE 檔。
 這些是 jt-ipam 編譯的版本，不是 Apache 官方發行版。
+
+## 轉送節點（選用）
+
+RDP、VNC、Sunshine 遠端桌面的畫面預設都經過 jt-ipam 主機。同時連線多、主機負擔重，或某個機房離 jt-ipam 很遠時，
+可以在別台主機裝**轉送節點**，瀏覽器就直接連到那台節點。沒有節點時不需要做任何設定，行為跟以前一樣。
+
+- 帳號、權限、稽核與設定都還在 jt-ipam。節點用一次性的票證向 jt-ipam 換取那一次連線要的內容，不保存密碼。
+- SSH、SFTP、BMC 等主控台，以及經由跳板主機或掃描代理的連線，不使用轉送節點。
+- Sunshine 的配對、狀態查詢與結束程式仍然由 jt-ipam 主機做，所以 **jt-ipam 主機與節點都要連得到那台 PC**。
+
+### 需要準備的東西
+
+| 項目 | 說明 |
+|---|---|
+| 一台 Linux 主機 | Debian 12 / 13、Ubuntu 22.04 / 24.04 / 26.04、RHEL / Rocky / AlmaLinux 9 與 10；要有 systemd，**不能是 jt-ipam 主機本身** |
+| 一個名稱 | 使用者的瀏覽器解析得到，例如 `relay1.example.com` |
+| 一張憑證 | 涵蓋這個名稱、瀏覽器信任的憑證。可以用「管理 → 憑證派送」裡的（續約後節點自動換上），或放在節點主機上的檔案 |
+
+| 方向 | 埠 |
+|---|---|
+| 瀏覽器 → 節點 | 節點的 HTTPS 埠（預設 443，或網址上寫的埠） |
+| 節點 → jt-ipam | jt-ipam 的 HTTPS |
+| 節點 → 目標主機 | RDP 3389、VNC 5900 起，Sunshine 見下面的「[網路](#網路)」 |
+
+jt-ipam 不會主動連線到節點。
+
+### 安裝與啟用
+
+1. 「管理 → 轉送節點」按「新增」，填入瀏覽器連線用的網址（例如 `https://relay1.example.com`）並選憑證。
+2. 儲存之後畫面會出現安裝指令，到節點主機以 root 執行。登記碼 30 分鐘內有效，只能用一次。
+3. 回到清單按「檢查」，再按「從這個瀏覽器測試」。
+4. 全部通過之後按「啟用」，之後的新連線就會由節點處理。連線畫面的工具列會寫「經由轉送節點」。
+
+可以裝不只一台。指定了區段或子網路的節點優先，再看優先順序，再選負擔最輕的。
+同一頁可以決定負責的節點都不能用時要改由 jt-ipam 主機處理（預設），還是拒絕連線。
+
+### 節點主機上的設定
+
+設定在 `/etc/jt-ipam-relay.env`，改過之後執行 `sudo systemctl restart jt-ipam-relay-node`：
+
+| 設定 | 說明 |
+|---|---|
+| `JT_IPAM_RELAY_LISTEN` | 監聽的位址與埠，預設 `:443`（或網址上的埠） |
+| `JT_IPAM_RELAY_ALLOW` | 這台節點只能連到這些網段，用逗號分隔；空白代表照 jt-ipam 給的連。jt-ipam 改不了這一項 |
+| `JT_IPAM_RELAY_CERT`、`JT_IPAM_RELAY_CERT_KEY` | 使用主機上的憑證檔案時的路徑。檔案更換後 5 分鐘內自動套用，不必重新啟動 |
+
+```bash
+sudo /opt/jt-ipam-relay/setup.sh update       # 立即更新（平常每 5 分鐘自動檢查，有人連線時會等他們結束）
+sudo /opt/jt-ipam-relay/setup.sh uninstall    # 移除；網頁上的節點也要刪除
+journalctl -u jt-ipam-relay-node -n 50 --no-pager
+```
+
+jt-ipam 升級之後節點會自己跟上，不需要到每一台主機處理。節點只安裝有 jt-ipam 簽章的版本，也不會裝回舊版。
+有人連線時最多等 24 小時就會更新；guacd 或 Sunshine Gateway 下載失敗時，每小時會再試一次。
+
+> **節點主機要像 jt-ipam 主機一樣保護。** 連線期間，節點會用到那一次的帳號密碼與 Sunshine 配對資料。
+> 懷疑節點主機被入侵時，請刪除節點，更換經由它連線過的帳號密碼，並重新配對用過的 Sunshine PC。
+> 在「管理 → 稽核記錄」可以查到哪些連線經過這個節點。
+主機不能上網時，把安裝指令最後的 `bash` 改成
+`bash -s -- --guacd-tarball <檔案> --sunshine-tarball <檔案>`，檔案的取得方式跟離線的 jt-ipam 主機相同。
+
+### jt-ipam 的 nginx 設定
+
+瀏覽器只能連到頁面安全設定（CSP）允許的地方，所以連線頁要由 jt-ipam 後端送出，後端才能把啟用中的節點列進去。
+`jt-ipam.sh upgrade` 會自動替 nginx 設定加上標示為 `jt-ipam-console-pages` 的區塊。
+
+**jt-ipam 前面還有你自己的反向代理時**，要自己加上同樣的區塊（在
+[`deploy/nginx/jt-ipam-external-proxy.conf`](https://github.com/jasoncheng7115/jt-ipam/blob/main/deploy/nginx/jt-ipam-external-proxy.conf)
+裡找 `jt-ipam-console-pages`），而且這幾種頁面不可以覆寫 `Content-Security-Policy`：`/rdp/`、`/vnc/`、`/sunshine/`、`/relay-check/`。
+沒有加時，「從這個瀏覽器測試」會直接說明是這個原因；不使用轉送節點就不受影響。
+
+## Sunshine 遠端桌面（選用，Beta）
+
+在瀏覽器裡用 PC 做 3D 繪圖、玩遊戲或操作它的桌面，支援遊戲控制器（最多 4 個、含震動）、遊戲滑鼠與最高 120 fps。
+使用者的電腦不用裝任何程式；PC 要裝 [Sunshine](https://github.com/LizardByte/Sunshine)。預設關閉。
+
+畫面的路徑是「瀏覽器 → jt-ipam（HTTPS）→ 同一台主機上的 Sunshine Gateway → PC」，瀏覽器不會直接連到 PC。
+Gateway 是 [moonlight-web-stream](https://github.com/MrCreativ3001/moonlight-web-stream) 的官方發佈檔，
+`install` 與 `upgrade` 會自動下載，用 `scripts/sunshine-gateway/SHA256SUMS` 核對後安裝。裝不起來只會提示，不影響其他功能。
+
+### 開始使用
+
+1. 在 PC 安裝 Sunshine，確認它開機或登入後會自己執行。PC 是 Linux 時，先看下面的「[PC 是 Linux](#pc-是-linux)」。
+2. 「管理 → 系統設定 → Sunshine 遠端桌面」打開「開放使用」，Gateway 要顯示「執行中」。
+3. 編輯那台 PC 的 IP，打開「啟用 Sunshine 遠端桌面」，按「Sunshine 設定」，再按「開始配對」。畫面會出現 4 位數 PIN。
+4. 在 PC 上打開 Sunshine 的管理頁（`https://localhost:47990`），到 PIN 頁輸入這組 PIN，裝置名稱填 `jt-ipam`。
+5. 回到設定視窗，選可以開的項目、加入可以連線的人，儲存。
+6. 名單裡的人就能從 IP 詳細頁或「連線管理」頁開始。
+
+### PC 是 Linux
+
+Linux 桌面會先問 PC 前面的人要不要分享畫面，沒有人按「允許」就連不上。在「Sunshine 設定」視窗打開「PC 是 Linux：自動設定」，
+複製指令，到那台 PC 用**登入桌面的帳號**執行一次（不用 sudo，可以重複執行）：
+
+```
+curl -fsSL https://ipam.example.com/api/v1/sunshine/pc-setup.sh | bash
+```
+
+| 做什麼 | 為什麼 |
+|---|---|
+| KDE Plasma 不再詢問 Sunshine 要不要分享畫面 | 把 Sunshine 加進 KDE 的允許清單（`kde-authorized`），KDE 自己的遠端桌面伺服器也用這個清單 |
+| `capture = kwin` 改成 `capture = portal` | Plasma 6.8 起，Flatpak 版的 Sunshine 不能再用 `kwin`。只在 Flatpak 版而且設成 `kwin` 時才改 |
+| 加上看守服務 `jt-ipam-sunshine-watch` | 2026.1106 之前的 Sunshine 可能漏接桌面的回覆，然後永遠等下去（[上游已修正](https://github.com/LizardByte/Sunshine/pull/6044)）。卡住約 15 秒就重新啟動 Sunshine。已修正的版本不會被重新啟動 |
+| 同一個服務在連線結束後把聲音還給這台電腦 | 連線時 Sunshine 會把聲音送到自己的虛擬裝置。連線開始時螢幕是關著的，或 Sunshine 被重新啟動過，它就不會切回來，電腦會一直沒有聲音。沒有人連線時由這個服務切回原本的裝置；連線中不會更動 |
+| 設定跟著桌面啟動、重新啟動 Sunshine、測試連接埠 | 沒有要改的東西就不會重新啟動，不影響正在使用的人 |
+
+- 執行之後，Sunshine 看畫面、操作鍵盤滑鼠都**不會再問 PC 前面的人**。連線仍然要先配對，而且要在 jt-ipam 的名單裡。
+- Sunshine 只有在桌面登入之後才會執行。PC 重新開機後也要能連的話，請在 PC 上設定自動登入。
+- GNOME 沒有這種允許清單，第一次要有人在螢幕前按允許並選擇記住，更新後可能會再問。
+- 只看狀態、不改東西：在指令最後加 ` -s -- --check`。還原：加 ` -s -- --undo`。
+- 腳本不安裝套件、不改防火牆，也不碰密碼與配對。看守服務的紀錄：`journalctl --user -u jt-ipam-sunshine-watch`。
+
+### 網路
+
+jt-ipam 主機要連得到 PC 的下列埠（基準埠 47989 改過時，其他埠跟著一起移動）。方向都是 jt-ipam 主機到 PC：
+
+| 埠 | 用途 |
+|---|---|
+| TCP 47984 | 配對後的控制（基準埠 - 5） |
+| TCP 47989 | 基準埠 |
+| TCP 48010 | 建立串流（基準埠 + 21） |
+| UDP 47998 | 畫面（基準埠 + 9） |
+| UDP 47999 | 鍵盤、滑鼠、遊戲控制器（基準埠 + 10） |
+| UDP 48000 | 聲音（基準埠 + 11） |
+
+- 使用者的電腦只需要連到 jt-ipam 的 HTTPS，**不需要開到 PC 的任何埠**。
+- Sunshine 的管理頁（TCP 47990）jt-ipam 用不到，建議維持只能從那台 PC 本機開啟。
+- 目前不支援跳板主機與掃描代理中繼：jt-ipam 主機要能直接連到 PC。使用[轉送節點](#轉送節點選用)時，節點也要連得到。
+- jt-ipam 前面還有別的反向代理時，要允許 WebSocket，並關掉緩衝。
+
+### 權限
+
+- **能不能連是獨立的**：只有 IP 的 Sunshine 設定裡列出的使用者與群組可以連，系統管理員也要列進去。能看到這個 IP、能用 RDP 或 VNC 都不代表可以連。
+  名單裡的人另外要有這個子網路的檢視權限，才找得到這個 IP。
+- 設定與配對：系統管理員，或對那個子網路有管理權限的人。
+- 同一台 PC 同時只讓一個人連。全站同時連線數、閒置與單次最長時間、每秒畫面數上限（預設 30）在系統設定調整；每台 PC 可以再設得更低。
+- 開始、結束、失敗、配對與設定變更都有稽核；按鍵與畫面內容不會記錄。
+
+### 中斷與結束
+
+- **暫時離開**（關掉分頁也一樣）：PC 上的程式照項目設定的時間保留（預設 30 分鐘），時間內可以接回去；時間到了由 jt-ipam 結束。
+- **結束並關閉程式**：Sunshine 的工作階段與它開的程式一起結束，PC 上改過的螢幕設定（例如虛擬螢幕）會還原。PC 不會關機，也不會登出。
+- 虛擬螢幕這種一定要還原的項目，把「中斷連線之後」設成「很快結束（虛擬螢幕用）」。
+
+### 畫面不順時：看慢在哪一段
+
+連線中點工具列上的 fps 數字，會打開「慢在哪一段」：
+
+- 最上面直接寫慢在哪裡（PC、PC 到伺服器的網路、jt-ipam 伺服器、伺服器到這台電腦的網路、解碼、顯示、瀏覽器）與建議的處理方式。
+- 時間軸顯示最近 30 或 120 秒每一段花的時間；點某一條可以看那個時間點的數字。
+- 數字是「比最近最順的時候多了多少」，不是從按下按鍵到畫面改變的總時間。
+- 只在瀏覽器裡計算，不會另外儲存。
+
+### 主機資源
+
+2026-12-23 用一台 PC 實測：1440p、60 fps、23 Mbit/s 的 H.264 連線，Gateway 用掉約 0.2 個 CPU 核心，jt-ipam 轉送約 0.1 個。
+沒有人連線時 Gateway 約用 4 MB 記憶體。流量會進出 jt-ipam 主機各一次，所以每個人要算兩倍的網路流量。
+不做影像轉碼，編碼由 PC 的顯示卡負責。
+
+### 遊戲控制器
+
+- 接上遊戲控制器後要先按一下任一按鍵，瀏覽器才會告訴網頁有遊戲控制器。
+- PC 是 Windows 時要裝 ViGEmBus（Sunshine 的安裝程式與管理頁都會提示）。
+- PC 是 Linux 時，執行 Sunshine 的帳號要能寫入 `/dev/uinput`；遊戲控制器種類要用到 `/dev/uhid`。
+
+### 要知道的限制
+
+- PC 上已經有人用原生 Moonlight 連線時，jt-ipam 會顯示忙碌，不會搶走。反過來，jt-ipam 開始之後才加入的原生 Moonlight，jt-ipam 分辨不出來，時間到或按「結束並關閉程式」會一起結束。
+- 登出 jt-ipam 會中斷進行中的連線；已經中斷、程式還留著的，照原本的時間結束。
+- 配對資料由 jt-ipam **加密**存在資料庫，用到時才交給 Gateway（寫在記憶體檔案系統，用完就刪），跟著每日備份與系統匯出走，換主機不必重新配對。
+  從 1.0.32 升級時會自動把 Gateway 舊檔裡的配對搬過來，舊檔（沒有加密）隨後刪除。
+- 在 jt-ipam 解除配對後，PC 的 Sunshine 仍列著 `jt-ipam`，要的話到 Sunshine 管理頁移除。
+- 不支援麥克風、HDR 與雙向剪貼簿（可以把文字送到 PC）。
+
+### 離線主機與檢查
+
+```
+sudo /opt/jt-ipam/scripts/jt-ipam.sh upgrade --sunshine-tarball ./moonlight-web-x86_64-unknown-linux-musl.tar.gz
+sudo /opt/jt-ipam/scripts/jt-ipam.sh doctor                     # 會列出 Gateway 的狀態
+journalctl -u jt-ipam-sunshine-gateway -n 50 --no-pager
+```
+
+- 檔案從 [moonlight-web-stream 發佈頁](https://github.com/MrCreativ3001/moonlight-web-stream/releases)下載，版本要跟 `scripts/sunshine-gateway/source.env` 寫的一樣。
+- 以 `jt-ipam-sunshine-gateway` systemd 服務執行，**只綁 127.0.0.1:18111**，不可以開在其他介面上。
+
+授權：moonlight-web-stream 是 GPL-3.0-or-later，未經修改、以獨立程式執行，原始碼在上面的專案頁。jt-ipam 不散布它的檔案，安裝時由你的主機從官方下載。

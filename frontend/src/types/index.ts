@@ -21,7 +21,11 @@ export interface UserMe {
   recovery_codes_remaining?: number;
   has_visibility?: boolean;
   has_global_read?: boolean;
+  /** 看得到哪些物件類型（全域或至少一筆物件授權）；選單與頁面照它決定（GitHub issue #61） */
+  visible_types?: string[];
   can_edit?: boolean;
+  /** 可以新增的物件類型（照角色授權，例如「系統管理員」角色＝全部、「網路操作員」＝子網路／IP／裝置） */
+  create_types?: string[];
   ai_enabled?: boolean;
   /** 資料庫結構落後於程式（只給 admin）—— 落後時畫面會到處 500 */
   schema_behind?: boolean;
@@ -62,6 +66,8 @@ export interface Section {
 }
 
 export type ScanScope = "auto" | "all" | "known" | "ranges";
+/** 偵測強度：gentle＝對端點防護友善（不做 OS 指紋、放慢、只看少數埠） */
+export type ScanIntensity = "normal" | "gentle";
 
 export interface Subnet {
   id: string;
@@ -80,6 +86,7 @@ export interface Subnet {
   scan_agent_id: string | null;
   /** 掃描範圍（0205）：auto／all／known／ranges，規則在 backend services/scan_plan.py */
   scan_scope?: ScanScope;
+  scan_intensity?: ScanIntensity;
   threshold_pct: number | null;
   auto_dns: boolean;
   customer_id: string | null;
@@ -115,6 +122,9 @@ export interface IPAddress {
   mac: string | null;
   owner: string | null;
   device_id: string | null;
+  /** 共用給裝置群組（堆疊管理 IP、HA 虛擬 IP）：device_id 跟著群組的代表裝置，只能在群組設定改 */
+  device_group_id?: string | null;
+  device_group_name?: string | null;
   switch_port: string | null;
   exclude_from_ping: boolean;
   /** 上線狀態跟著所屬設備（多 LAN 路由器的閘道不回 ping 但在用） */
@@ -176,8 +186,12 @@ export interface IPAddress {
                key_problem?: { at: string; scope: "relay" | "hbbs" | null; count: number } | null } | null;
   /** 這個 IP 沒有 RustDesk 裝置、同一台裝置的其他 IP 有（一台電腦多張網卡時 RustDesk 只對應得到連出去的那個） */
   rustdesk_elsewhere?: { address_id: string; ip: string; rustdesk_id: string; enabled: boolean }[];
+  /** 這台主機的憑證派送（派送代理、推送目標）；看不到或沒有＝null */
+  cert_delivery?: import("@/api/certificates").CertDelivery | null;
   /** Zabbix 最後一次回報這台主機可用 */
   last_seen_zabbix?: string | null;
+  last_seen_checkmk?: string | null;
+  last_seen_k8s?: string | null;
   /** 防火牆給的逐來源觀測時間：`{"arp:opnsense": "…", "lease:pfsense": "…"}` */
   arp_seen?: Record<string, string> | null;
   last_seen_dns: string | null;
@@ -200,6 +214,8 @@ export interface IPAddress {
   /** 連線管理頁：相容 RustDesk 的網頁連線可用 */
   rustdesk_web_available?: boolean;
   bmc_available?: boolean;
+  /** Sunshine 遠端桌面：本人在可以連的名單裡，而且全站與這個 IP 都開啟 */
+  sunshine_available?: boolean;
   pve?: { kind: "vm" | "ct"; node: string; vmid: number; cluster: string | null } | null;
   mac_vendor: string | null;
   device_name: string | null;

@@ -13,18 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.dependencies import (
     CurrentUser,
     require_object_perm,
-    require_ops_admin,
-    require_type_perm,
 )
-from app.api.v1.write_guards import require_move, require_visible
+from app.api.v1.write_guards import require_create, require_move, require_visible
 from app.core.audit import append_audit
 from app.core.db import get_session
 from app.core.sqlin import in_values
+from app.core.ui_error import ui_detail
 from app.models.section import Section
 from app.models.subnet import Subnet
 from app.schemas.base import Paginated, StrictModel
 from app.schemas.section import SectionCreate, SectionRead, SectionUpdate
-from app.services.permission import visible_ids
+from app.services.permission import get_object_permission, has_permission, visible_ids
 
 
 async def _subnet_counts_by_section(
@@ -100,7 +99,6 @@ async def get_section(
     "",
     response_model=SectionRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_type_perm("section", "write"))],
 )
 async def create_section(
     payload: SectionCreate,
@@ -108,6 +106,10 @@ async def create_section(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> SectionRead:
+    # 區段是頂層命名空間（A01）：要萬用的區段寫入權（「系統管理員」角色有），不是只看「管理員」開關。
+    # 上層區段要看得到；單位是權限上層，要有寫入權
+    await require_create(session, user, "section", parents={"section": payload.parent_id},
+                         tenant=("customer", payload.customer_id), wildcard_only=True)
     section = Section(**payload.model_dump())
     session.add(section)
     try:
@@ -163,6 +165,9 @@ async def update_section(
                            dest_type="customer", dest_id=changes["customer_id"])
     if "parent_id" in changes and changes["parent_id"] != section.parent_id:
         await require_visible(session, user, "section", changes["parent_id"], "Section not found")
+        if changes["parent_id"] is not None and await _is_self_or_descendant(session, section.id, changes["parent_id"]):
+            raise HTTPException(422, detail=ui_detail("section_parent_cycle",
+                                                      "上層區段不可以是自己或自己底下的區段"))
     for key, value in changes.items():
         setattr(section, key, value)
 
@@ -180,6 +185,18 @@ async def update_section(
     await session.commit()
     await session.refresh(section)
     return SectionRead.model_validate(section)
+
+
+async def _is_self_or_descendant(session: AsyncSession, section_id: uuid.UUID, candidate: uuid.UUID) -> bool:
+    """candidate 是 section 自己或它底下的區段（往上走 candidate 的祖先鏈；資料若已經有循環也會停）。"""
+    seen: set[uuid.UUID] = set()
+    cur: uuid.UUID | None = candidate
+    while cur is not None and cur not in seen:
+        if cur == section_id:
+            return True
+        seen.add(cur)
+        cur = await session.scalar(select(Section.parent_id).where(Section.id == cur))
+    return False
 
 
 @router.delete(
@@ -220,7 +237,7 @@ class _BulkDelete(StrictModel):
     ids: list[uuid.UUID]
 
 
-@router.post("/bulk-delete", dependencies=[Depends(require_ops_admin)])
+@router.post("/bulk-delete")
 async def bulk_delete_sections(
     payload: _BulkDelete, user: CurrentUser, request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -236,6 +253,9 @@ async def bulk_delete_sections(
         s = await session.get(Section, sid)
         if s is None:
             errors.append({"id": str(sid), "error": "not_found"}); continue
+        if not (user.is_ops_admin or has_permission(await get_object_permission(
+                session, user=user, object_type="section", object_id=s.id), "admin")):
+            errors.append({"id": str(sid), "error": "no_permission"}); continue
         await append_audit(
             session, actor_user_id=str(user.id),
             actor_ip=actor_ip, actor_user_agent=actor_ua,
