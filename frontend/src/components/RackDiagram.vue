@@ -9,14 +9,19 @@
  *  - U 編號從上到下標示，符合機房現場認知
  */
 import { computed, ref, watch, onMounted, onBeforeUnmount } from "vue";
-import { RACK_SLOTS, usesLevels, rackPixelHeight, slotNotation, boardList } from "@/utils/rackSlots";
+import { RACK_SLOTS, usesLevels, rackPixelHeight, slotNotation, boardList, isDesk, deskRowText, rackRowNames, rackRowsText } from "@/utils/rackSlots";
+import { alignOf, supportOf } from "@/utils/stacking";
 import { finishColors, normalizeFinish, keyholeTile, PLY_COLOR, ANGLE_HOLE_PITCH_PX, ANGLE_PLY_PX } from "@/utils/rackFinish";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
-import { NCard, NEmpty, NAlert, NSpace, NTooltip, NButton, NButtonGroup, NIcon, NDropdown, NSlider, NPopover } from "naive-ui";
+import { NCard, NEmpty, NAlert, NSpace, NTooltip, NButton, NButtonGroup, NIcon, NDropdown, NPopover } from "naive-ui";
 import { otherFaceHints, type FaceHint } from "@/utils/rackOtherFace";
 import { groupBrackets, hasGroups, withoutGroups, type GroupBracket, type RackGroupInfo } from "@/utils/rackGroups";
-import type { RackDeviceSlot, RackDiagram, RackReservationSlot } from "@/api/racks";
+import type { RackDeviceSlot, RackDiagram, RackReservationSlot, RackSideDevice, RackTopDevice } from "@/api/racks";
+import { hasSideChannel, sideBoxes, sideText, topBoxes, type SideBox, type TopBox } from "@/utils/sideMount";
+import { cachedDeviceModel } from "@/api/deviceModels";
+import ZoomSlider from "@/components/ZoomSlider.vue";
+import { useZoomCentre } from "@/composables/useZoomCentre";
 import ModelPhoto from "@/components/ModelPhoto.vue";
 import { usePlateStyle } from "@/composables/usePlateStyle";
 import ModelFaceplate from "@/components/ModelFaceplate.vue";
@@ -26,11 +31,12 @@ import RackGroupsToggle from "@/components/RackGroupsToggle.vue";
 import RackNameAlignPicker from "@/components/RackNameAlign.vue";
 import RackNamesToggle from "@/components/RackNamesToggle.vue";
 import { fmtDate } from "@/utils/datetime";
-import { rackTypeFill as colorFor, RACK_DEVICE_TYPES } from "@/utils/rackColors";
-import { exportRacksDrawio, exportRacksPng, exportRacksSvg,
+import { rackTypeFill as colorFor, rackTypeHex, RACK_DEVICE_TYPES } from "@/utils/rackColors";
+import { rackPictures } from "@/utils/platePictures";
+import { deskFrame, exportRacksDrawio, exportRacksPng, exportRacksSvg,
   type ExportDiagram } from "@/utils/rackGraphicsExport";
 import { exportTable, type ExportColumn } from "@/utils/tableExport";
-import { ExportIcon, EyeIcon, EyeOffIcon, GroupIcon, RacksIcon, SyncIcon } from "@/icons";
+import { CancelIcon, ExportIcon, EyeIcon, EyeOffIcon, GroupIcon, RacksIcon, SyncIcon } from "@/icons";
 import { useExportBusy } from "@/composables/useExportBusy";
 
 // 機櫃中裝置名稱靠左、置中、靠右：全站預設在系統設定，工具列可以改自己的
@@ -55,6 +61,7 @@ const isWood = computed(() => rackKind.value === "wood_shelf");
 const isAngle = computed(() => rackKind.value === "angle_shelf");
 const isKallax = computed(() => rackKind.value === "kallax");
 const isLack = computed(() => rackKind.value === "lackrack");
+const desk = computed(() => isDesk(rackKind.value));      // 辦公桌：桌下、桌面兩層
 /** 標準與工業機櫃的顏色（層架類另有自己的配色，見 finishVars） */
 const cabinetFinish = computed(() => (["rack", "industrial"].includes(rackKind.value) ? normalizeFinish(rackKind.value, (props.diagram as any)?.finish) : null));
 /** 表面顏色換成 CSS 變數（配色與匯出、嵌入圖共用 utils/rackFinish.ts 那一份） */
@@ -96,15 +103,14 @@ const braceStyle = computed(() => {
  *  原本寫死 `Empty (U3)` —— 對層架是錯的字，而且是唯一沒進翻譯的一段。 */
 function cellPosLabel(c: { u: number; isTop: boolean }): string {
   if (c.isTop) return t("racks.level_top");
+  if (desk.value) return deskRowText(c.u, t);
   return isShelf.value ? t("racks.level_at", { n: c.u }) : t("racks.level_at_u", { n: c.u });
 }
 /** 「16U」或「4 層」—— 標題與匯出都叫這支，兩邊不會各寫各的。 */
-function rowsText(n: number, kind?: string | null): string {
-  return usesLevels(kind) ? t("racks.rows_levels", { n }) : `${n}U`;
-}
+const rowsText = (n: number, kind?: string | null): string => rackRowsText(n, kind, t);
 const rowsLabel = computed(() => rowsText(props.diagram?.u_height ?? 0, rackKind.value));
 // 層架不是機櫃 —— 標題寫「機櫃：」會讓人以為型態沒存到。標點交給各語系（中日文全形）。
-const cardTitle = computed(() => t("racks.card_title", {
+const cardTitle = computed(() => desk.value ? t("racks.card_title_desk", { name: props.diagram?.name ?? "" }) : t("racks.card_title", {
   kind: usesLevels(rackKind.value) ? t("racks.card_shelf") : t("racks.card_rack"),   // 單數（英文曾顯示「Racks: TYO-R01」）
   name: props.diagram?.name ?? "", rows: rowsLabel.value,
 }));
@@ -118,7 +124,8 @@ const cardTitle = computed(() => t("racks.card_title", {
 /** 整排並列時不顯示逐櫃工具列：上方已經有共用的一排，而且工具列的寬度會讓卡片
  *  收不進來（窄機櫃旁邊留一大片空白）。 */
 const showControls = computed(() => props.controls && !props.floorAlignTo);
-const ZOOM_MIN = 0.35;
+/** 放大縮小的範圍跟接線圖一樣；手機自動算的比例不會低於 35% */
+const ZOOM_MIN = 0.2, ZOOM_MAX = 2.5, MOBILE_ZOOM_MIN = 0.35;
 /**
  * 手機的預設比例依畫面算，不沿用桌機的 100%（使用者回報手機上太大）：取「寬度放得下、整座
  * 高度一個畫面看得完」的比例，上限 45%、下限 35%（42U 會落在 35%）。拉過拉桿就記住，
@@ -132,7 +139,7 @@ let zoomFromUser = false;
 let zoomAutoSetting = false;
 try {
   const v = Number(localStorage.getItem(ZOOM_KEY));
-  if (v >= ZOOM_MIN && v <= 1) { zoom.value = v; zoomFromUser = true; }
+  if (v >= ZOOM_MIN && v <= ZOOM_MAX) { zoom.value = v; zoomFromUser = true; }
 } catch { /* 隱私模式讀不到就用預設 */ }
 // flush: sync —— 自動套用時要能分辨「程式設的」與「使用者拉的」，非同步的 watch 會錯過旗標
 watch(zoom, (v: number) => {
@@ -140,6 +147,29 @@ watch(zoom, (v: number) => {
   zoomFromUser = true;
   try { localStorage.setItem(ZOOM_KEY, String(v)); } catch { /* 忽略 */ }
 }, { flush: "sync" });
+
+/** 照實際大小畫的裝置畫出來多高、多寬：疊在上面的要貼著它，不能照格數懸在半空中（一格就有好幾 mm） */
+const drawnPx = ref<Record<string, { h: number; w: number }>>({});
+function onDrawn(id: string, h: number, w: number) { const had = drawnPx.value[id]; if (had?.h !== h || had?.w !== w) drawnPx.value = { ...drawnPx.value, [id]: { h, w } }; }
+const spotOfPart = (x: DevPart) => ({ id: x.id, h0: x.slot, h1: x.slot + x.span, v0: x.vslot, v1: x.vslot + x.vspan, part: x });
+/** 站在哪一台上面（那台也要是照實際大小畫的、而且已經畫好） */
+function underOf(p: DevPart): DevPart | null {
+  if (!p.vslot || !photosOn.value || props.compact) return null;
+  const u = supportOf(spotOfPart(p), (cells.value.find((c) => c.parts.includes(p))?.parts ?? []).map(spotOfPart))?.part;
+  return u?.real && drawnPx.value[u.id]?.h ? u : null;
+}
+function liftOf(p: DevPart): number | null {
+  if (!p.vslot) return 0;
+  const under = underOf(p), base = under ? liftOf(under) : null;
+  return under && base != null ? base + drawnPx.value[under.id].h : null;
+}
+/** 圖要往旁邊移幾 px：靠左、置中、靠右都對齊下面那台的實際邊緣（格線一格約 20 mm，只照格數會差一點） */
+function shiftOf(p: DevPart): number {
+  const under = underOf(p), how = under && alignOf(spotOfPart(p), spotOfPart(under)), me = drawnPx.value[p.id]?.w;
+  if (!under || !how || !me) return 0;
+  const mid = (x: DevPart) => ((x.slot + x.span / 2) / RACK_SLOTS) * colPx.value, gap = (drawnPx.value[under.id].w - me) / 2;
+  return mid(under) + shiftOf(under) + (how === "left" ? -gap : how === "right" ? gap : 0) - mid(p);
+}
 
 /**
  * 一格裡的垂直定位。**只能在這裡算**：層內疊放要用行內 style 設 bottom/height，
@@ -151,7 +181,8 @@ watch(zoom, (v: number) => {
  */
 function partVStyle(p: DevPart): Record<string, string> {
   if (p.vslot || p.vspan < RACK_SLOTS) {
-    return { top: "auto", bottom: pct(p.vslot), height: pct(p.vspan) };
+    const lift = liftOf(p);
+    return { top: "auto", bottom: lift == null ? pct(p.vslot) : `${lift}px`, height: pct(p.vspan) };
   }
   if (!p.is_bottom && !isShelf.value) {
     return { top: "0", bottom: "auto", height: "calc(100% + 1px)" };
@@ -241,6 +272,14 @@ const lackParts = computed(() => {
   }
   return tops.length ? { slab, tops, legTop: tops[0] } : null;
 });
+/** 辦公桌：桌面、桌腳、橫樑（背面多走線槽），跟匯出與接線圖同一份形狀 */
+const deskParts = computed(() => {
+  if (!desk.value || !cells.value.length) return null;
+  let y = 0;
+  const rows = cells.value.map((c) => { const r = { y, h: c.px, board: c.board }; y += c.px; return r; });
+  const f = deskFrame(props.diagram as unknown as ExportDiagram, rows, colPx.value, effFace.value);
+  return { ...f, w: colPx.value, h: y - f.y };
+});
 /** KALLAX 直的內隔板：每一條的位置（占設備區寬的比例）、寬 px，以及從哪裡畫到哪裡。
  *  畫在裝置**上面**：資料上的橫向格位是整片寬度切 60 格，隔板不占格位，
  *  蓋在上面才看得出「裝置放在格子裡」。 */
@@ -267,7 +306,8 @@ const kallaxDividers = computed(() => {
 function exportDiagram(): ExportDiagram | null {
   const d = props.diagram as any;
   if (!d) return null;
-  return { ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top") };
+  return { ...(showGroups.value ? d : withoutGroups(d)), rowsLabel: rowsText(d.u_height, d.kind), topLabel: t("racks.level_top"), rowNames: rackRowNames(d.kind, t), viewFace: effFace.value,
+           pictures: rackPictures(wrapEl.value, plateStyle.value === "line"), hideNames: !showNames.value };
 }
 function exportSvg() {
   const d = exportDiagram();
@@ -275,7 +315,7 @@ function exportSvg() {
 }
 function exportPng() {
   const d = exportDiagram();
-  if (d) exportRacksPng([d], 0, nameAlign.value, `rack-${d.name}`);
+  return d ? exportRacksPng([d], 0, nameAlign.value, `rack-${d.name}`) : undefined;
 }
 function exportDrawio() {
   const d = exportDiagram();
@@ -302,11 +342,11 @@ function exportData(fmt: "csv" | "xlsx" | "ods" | "md" | "txt") {
   const unit = isShelf.value ? t("racks.levels") : "U";
   const cols: ExportColumn[] = [
     { key: "u_position", label: unit },
-    { key: "u_size", label: `${unit} Size` },
+    { key: "u_size", label: t(isShelf.value ? "racks.size_levels" : "racks.u_size") },
     { key: "slot", label: t("devices.rack_width") },
     { key: "name", label: t("cols.name") },
-    { key: "type", label: t("cols.type") },
-    { key: "rack_face", label: t("racks.face") },
+    { key: "type", label: t("cols.type"), value: (r) => t(`devices.type_${r.type}`, String(r.type ?? "")), fill: (r) => rackTypeHex(r.type) },
+    { key: "rack_face", label: t("racks.face"), value: (r) => t(`racks.face_${r.rack_face === "rear" ? "rear" : "front"}`) },
     { key: "primary_ip", label: "IP" },
     { key: "vendor", label: t("cols.vendor") },
     { key: "model", label: t("cols.model") },
@@ -314,14 +354,16 @@ function exportData(fmt: "csv" | "xlsx" | "ods" | "md" | "txt") {
   const rows = [...d.devices]
     .sort((a, b) => (b.u_position ?? 0) - (a.u_position ?? 0)
                  || (a.rack_slot ?? 0) - (b.rack_slot ?? 0))
-    .map((dev: any) => ({ ...dev, slot: slotNotation(dev) }));
+    .map((dev: any) => ({ ...dev, slot: slotNotation(dev), ...(desk.value ? { u_position: deskRowText(dev.u_position, t) } : {}) }))
+    .concat((d.side_devices ?? []).map((dev) => ({ ...dev, slot: sideText(dev, t), u_position: dev.side_u, u_size: dev.side_len })))
+    .concat((d.top_devices ?? []).map((dev) => ({ ...dev, slot: sideText({ ...dev, side_mount: "top" }, t), u_position: null, u_size: null })) as any[]);
   exportTable(fmt, `rack-${d.name}`, cols, rows as any, `Rack ${d.name}`);
 }
 const { exporting, run: runExport } = useExportBusy();
 function onExport(key: string) { void runExport(() => doExport(key)); }
-function doExport(key: string) {
+function doExport(key: string): unknown {
   if (key === "svg") exportSvg();
-  else if (key === "png") exportPng();
+  else if (key === "png") return exportPng();
   else if (key === "drawio") exportDrawio();
   else if (["csv", "xlsx", "ods", "md", "txt"].includes(key)) exportData(key as any);
 }
@@ -350,8 +392,12 @@ interface Props {
   /** compact 並排時（儀表板）傳入該排最高那台的自然高度 px：整排用同一個縮放比例。
    *  不傳就各自縮到放得下 —— 高的被縮、矮的不縮，並排時大小比例就失真了（使用者回報）。 */
   fitTo?: number | null;
+  /** 標題列右邊有「關閉」（從平面圖打開的機櫃） */
+  closable?: boolean;
+  /** 縮圖最多畫多高（px）；沒給就用預設。旁邊有表格時給表格的高度，把空間用滿 */
+  maxHeight?: number | null;
 }
-const props = withDefaults(defineProps<Props>(), { showLegend: true, editable: false, floorAlignTo: 0, highlightId: null, compact: false, bare: false, face: null, controls: true, sharedZoom: null, fitTo: null });
+const props = withDefaults(defineProps<Props>(), { showLegend: true, editable: false, floorAlignTo: 0, highlightId: null, compact: false, bare: false, face: null, controls: true, sharedZoom: null, fitTo: null, maxHeight: null, closable: false });
 const faceView = ref<"front" | "rear">("front");   // 機櫃正面 / 背面切換
 // 打開時先顯示機櫃設定的「預設呈現面」（以前這個設定存了卻沒有作用，每次都從正面開始）
 watch(() => (props.diagram as any)?.rack_id, () => {
@@ -359,7 +405,7 @@ watch(() => (props.diagram as any)?.rack_id, () => {
 }, { immediate: true });
 // 實際採用的檢視面：外部有指定就用外部（合併卡共用），否則用自身切換
 const effFace = computed(() => props.face ?? faceView.value);
-const hasRear = computed(() => (props.diagram?.devices || []).some((d: any) => d.rack_face === "rear"));
+const hasRear = computed(() => (props.diagram?.devices || []).some((d: any) => d.rack_face === "rear") || (props.diagram?.side_devices ?? []).some((d) => d.rack_face === "rear"));
 /**
  * 這張圖實際畫出來多高。
  *
@@ -391,13 +437,17 @@ onMounted(() => {
     if (props.diagram) emit("measured", props.diagram.rack_id, measuredPx.value);
     autoFitMobile();
   });
-  ro.observe(wrapEl.value);
+  ro.observe(wrapEl.value, { box: "border-box" });      // 頂端有裝置時多出來的是內距：只看內容區量不到
   // 量卡片**外面**那一層：卡片是 fit-content，量它裡面等於量縮圖自己，會一輪一輪越縮越小，到 0 又跳回原尺寸
-  const outer = props.compact && !props.fitTo ? scrollEl.value?.closest(".rack-diagram-card")?.parentElement : null;
-  if (outer) { const box = new ResizeObserver(() => { availPx.value = outer.clientWidth; }); box.observe(outer); onBeforeUnmount(() => box.disconnect()); }
+  const card = props.compact && !props.fitTo ? scrollEl.value?.closest<HTMLElement>(".rack-diagram-card") : null, outer = card?.parentElement;
+  // 卡片自己的左右內距要扣掉（卡片減內容的差，縮放多少都一樣），不然圖會往右超出那麼多
+  if (card && outer) { const box = new ResizeObserver(() => { availPx.value = Math.max(1, outer.clientWidth - (card.offsetWidth - scrollEl.value!.offsetWidth)); }); box.observe(outer); onBeforeUnmount(() => box.disconnect()); }
   onBeforeUnmount(() => ro.disconnect());
 });
 const scrollEl = ref<HTMLElement | null>(null);
+/** 自己的工具列放大超過原尺寸時，圖在卡片裡面上下左右捲：捲軸在畫面裡，放大縮小也才能以看到的中心為準（整排的由外層處理） */
+const boxed = computed(() => showControls.value && props.sharedZoom == null && !props.compact && !narrow && zoom.value > 1);
+useZoomCentre(scrollEl, zoom, ".rack-zoom");
 /** 縮圖外框實際有多寬 */
 const availPx = ref(0);
 function autoFitMobile() {
@@ -408,7 +458,7 @@ function autoFitMobile() {
   if (!natW || !natH || !availW) return;
   const availH = Math.max(240, window.innerHeight - 170);   // 扣掉頂列、工具列與卡片標題
   const fit = Math.floor(Math.min(availW / natW, availH / natH) * 20) / 20;
-  const z = Math.min(MOBILE_ZOOM_MAX, Math.max(ZOOM_MIN, fit));
+  const z = Math.min(MOBILE_ZOOM_MAX, Math.max(MOBILE_ZOOM_MIN, fit));
   if (z === zoom.value) return;
   zoomAutoSetting = true;
   zoom.value = z;
@@ -430,7 +480,7 @@ const fitZoom = computed(() => {
   if (!props.compact) return 1;
   if (props.fitTo) return props.fitTo > COMPACT_MAX_PX ? COMPACT_MAX_PX / props.fitTo : 1;
   const nat = ownPx.value || rackPixelHeight(props.diagram as any) || 1;
-  const byH = nat > COMPACT_MAX_PX ? COMPACT_MAX_PX / nat : 1;
+  const top = props.maxHeight ?? COMPACT_MAX_PX, byH = nat > top ? top / nat : 1;
   const byCol = colPx.value > COMPACT_MAX_W ? Math.min(byH, COMPACT_MAX_W / colPx.value) : byH;
   // 寬度要算整張：80 公分機櫃的走線空間、U 編號也佔寬度，只看設備區會超出外框（使用者 2026-12-28）
   return availPx.value ? Math.min(byCol, Math.floor((availPx.value / ownW.value) * 1000) / 1000) : byCol;
@@ -448,6 +498,10 @@ const emit = defineEmits<{
   /** 外部控制檢視面時（機房整排），點提示的「切換到背面」要請外層切 */
   (e: "update:face", face: "front" | "rear"): void;
   (e: "pick-reservation", id: string, rackId: string): void;
+  /** 點側邊的走線空間：直立安裝 */
+  (e: "pick-side", side: "left" | "right", rackId: string, face: "front" | "rear"): void;
+  (e: "pick-top", rackId: string, face: "front" | "rear"): void;
+  (e: "close"): void;
 }>();
 const hoveredId = ref<string | null>(null);   // hover 某 U → 整台裝置點亮+框線
 
@@ -480,6 +534,10 @@ interface DevPart {
   primary_ip: string | null;
   group: RackGroupInfo | null;   // 裝置群組（堆疊／HA／叢集）
   photo: string | null;          // 要畫設備圖時的型號 id
+  linked: string | null;         // 選用的裝置型號（廠牌 型號）
+  /** 照實際大小畫（層架、並排的裝置）：這一格放得下多大；null＝佔滿整列，撐滿外框 */
+  real: { x: number; y: number; maxW: number; maxH: number } | null;
+  edge: boolean;                 // 立起來擺
   uploaded: boolean;             // 有人上傳過這一面的照片
   side: "front" | "rear";        // 看到的是設備的哪一面
   ears: boolean;                 // 畫不畫機架耳
@@ -502,12 +560,13 @@ const conflictLines = computed<string[]>(() => {
     if (c.type === "overlap") {
       const names = (c.device_ids ?? [])
         .map((id: string) => nameOf.get(String(id)) ?? String(id).slice(0, 8)).join("、");
-      return t("rack_diagram.conflict_overlap", { u: c.u, names });
+      return desk.value ? t("rack_diagram.conflict_overlap_at", { pos: deskRowText(c.u, t), names }) : t("rack_diagram.conflict_overlap", { u: c.u, names });
     }
     if (c.type === "out_of_bounds") {
       return t("rack_diagram.conflict_oob",
         { name: c.name, u: c.u_position, size: c.u_size, h: c.rack_u_height });
     }
+    if (c.type === "side_too_long") return t("rack_diagram.conflict_side_long", { name: c.name, n: c.over });
     if (c.type === "unpositioned") {
       return t("rack_diagram.conflict_unpos", { name: c.name });
     }
@@ -530,17 +589,21 @@ function onBezel(id: string, has: boolean) {
 }
 const photosOn = computed(() => plateStyle.value !== "off");
 function photoOf(d: any): string | null {
-  if (!d.photo || isShelf.value || isKallax.value) return null;
-  return Number(d.rack_slot_span ?? RACK_SLOTS) === RACK_SLOTS ? String(d.photo.id) : null;
+  return d.photo ? String(d.photo.id) : null;
 }
+/** 標準機櫃裡佔滿整列的：設備圖撐滿整個 U 位（含機架耳）。其他的照實際大小立在層板上 */
+const fullRow = (d: any): boolean => !d.on_edge && !isShelf.value && !isKallax.value && Number(d.rack_slot_span ?? RACK_SLOTS) === RACK_SLOTS;
+/** 每 mm 幾 px：水平 482.6 mm＝250 px；垂直機櫃是 1U 28 px，層架跟水平同一個比例 */
+const PX_X = 250 / 482.6;
+const pxY = computed(() => (isShelf.value ? PX_X : 28 / 44.45));
 /** 從這一面看得到背板的裝置：裝在另一面、機身是整櫃深、那幾 U 這一面沒有別的裝置 */
 const throughIds = computed(() => {
   const ds: any[] = props.compact || !photosOn.value ? [] : props.diagram?.devices ?? [], here = effFace.value;
   const taken = new Set(ds.filter((d) => (d.rack_face ?? "front") === here).flatMap((d) => Array.from({ length: d.u_size }, (_, i) => d.u_position + i)));
-  return new Set(ds.filter((d) => (d.rack_face ?? "front") !== here && photoOf(d) && d.photo.full_depth === true
+  return new Set(ds.filter((d) => (d.rack_face ?? "front") !== here && fullRow(d) && photoOf(d) && d.photo.full_depth === true
     && !Array.from({ length: d.u_size }, (_, i) => d.u_position + i).some((u) => taken.has(u))).map((d) => d.device_id as string));
 });
-const hasPhotos = computed(() => !props.compact && (props.diagram?.devices ?? []).some((d) => photoOf(d)));
+const hasPhotos = computed(() => !props.compact && [...(props.diagram?.devices ?? []), ...(props.diagram?.side_devices ?? []), ...(props.diagram?.top_devices ?? [])].some((d) => photoOf(d)));
 
 /** 預留的區段（這一面看得到的）：蓋在空的 U 位上，斜線底。縮圖不畫。 */
 interface PlacedReservation extends RackReservationSlot { headU: number; height: number }
@@ -574,7 +637,7 @@ const cells = computed<Cell[]>(() => {
     u_size: d.u_size, is_top: false, is_bottom: false, is_mid: false, run: 1, runPx: 0, runBoard: 0,
     slot: Number(d.rack_slot ?? 0), span: Number(d.rack_slot_span ?? RACK_SLOTS),
   vslot: Number(d.rack_vslot ?? 0), vspan: Number(d.rack_vslot_span ?? RACK_SLOTS),
-    primary_ip: d.primary_ip, group: d.group ?? null, photo: photoOf(d), uploaded: !!(throughIds.value.has(d.device_id) ? d.photo?.rear : d.photo?.front),
+    primary_ip: d.primary_ip, group: d.group ?? null, photo: photoOf(d), linked: d.photo?.name ?? null, real: null, edge: !!d.on_edge, uploaded: !!(throughIds.value.has(d.device_id) ? d.photo?.rear : d.photo?.front),
     side: throughIds.value.has(d.device_id) ? "rear" : "front", bezel: d.front_bezel ?? null, layout: { front: d.front_layout, rear: d.rear_layout }, cards: d.cards, ears: d.rack_ears !== false && !throughIds.value.has(d.device_id),
   });
   for (const d of props.diagram.devices) {
@@ -638,6 +701,8 @@ const cells = computed<Cell[]>(() => {
     const runBoard = order[idxs[idxs.length - 1]].board;
     for (const i of idxs)
       for (const p of order[i].parts) if (p.id === id) { p.run = idxs.length; p.runPx = runPx; p.runBoard = runBoard; }
+    if (head?.photo && (isShelf.value || isKallax.value || head.span < RACK_SLOTS || head.edge))
+      head.real = { x: PX_X, y: pxY.value, maxW: (colPx.value * head.span) / RACK_SLOTS - 4, maxH: ((runPx - runBoard) * head.vspan) / RACK_SLOTS - 2 };
   }
   return order;
 });
@@ -681,7 +746,7 @@ function hintLabel(h: FaceHint): string {
   return t(effFace.value === "front" ? "racks.rear_hint" : "racks.front_hint", { n: h.devices.length });
 }
 function hintTitle(h: FaceHint): string {
-  const where = isShelf.value
+  const where = desk.value ? deskRowText(h.from, t) : isShelf.value
     ? (h.from > (props.diagram?.u_height ?? 0) ? t("racks.level_top") : t("racks.level_at", { n: h.from }))
     : (h.from === h.to ? `U${h.from}` : `U${h.from}–U${h.to}`);
   return t(effFace.value === "front" ? "racks.rear_devices_at" : "racks.front_devices_at", { where });
@@ -742,6 +807,30 @@ const labelColX = computed(() => (groupLanes.value ? groupLanes.value * GROUP_LA
 // 群組標籤與背面提示的晶片同一條左緣（背面提示前面有 8px 自己的小括線）
 const sideRailW = computed(() => labelColX.value + (placedGroups.value.length ? GROUP_LABEL_PX + 8 : 58));
 const showSideRail = computed(() => placedGroups.value.length > 0 || railHints.value.length > 0);
+/** 側邊直立安裝的裝置，位置從走線空間外緣與第一列頂端起算 */
+const sideChannel = computed(() => hasSideChannel(rackKind.value) && sidePx.value > 0 && !props.compact);
+const sidePlaced = computed<SideBox<RackSideDevice>[]>(() => {
+  let y = topPx.value;
+  const rows = cells.value.map((c) => { const r = { u: c.u, y, h: c.px, board: c.board }; y += c.px; return r; });
+  return sideBoxes(props.diagram?.side_devices ?? [], rows, sidePx.value, colPx.value, effFace.value);
+});
+/** 放在機櫃頂端的裝置：有型號就照實際大小（讀了型號才知道），框的上面要留出最高那一台的高度 */
+const topSizes = ref<Record<string, { w: number; h: number }>>({});
+watch(() => (props.diagram?.top_devices ?? []).map(photoOf).filter((id): id is string => !!id && !topSizes.value[id]), async (ids) => {
+  for (const id of new Set(ids)) {
+    const [m, f] = await Promise.all([cachedDeviceModel(id), import("@/faceplate")]);
+    if (m) topSizes.value = { ...topSizes.value, [id]: f.faceSizes(m) };
+  }
+}, { immediate: true });
+const topPlaced = computed<TopBox<RackTopDevice>[]>(() => topBoxes(props.diagram?.top_devices ?? [], colPx.value, effFace.value, (d) => topSizes.value[photoOf(d) ?? ""]));
+const headPx = computed(() => Math.ceil(Math.max(0, ...topPlaced.value.map((b) => b.h))));
+const topDrawn = (d: RackTopDevice) => !!photoOf(d) && photosOn.value && !props.compact;
+const topUploaded = (b: TopBox<RackTopDevice>) => !!(b.back ? b.d.photo?.rear : b.d.photo?.front);
+/** 整合回報的廠牌型號，跟選用的型號不同才列 */
+function reported(p: DevPart): string {
+  const s = [p.vendor, p.model].filter(Boolean).join(" ").trim();
+  return s && s.toLowerCase() !== (p.linked ?? "").toLowerCase() ? s : "";
+}
 const railHeight = computed(() => cells.value.reduce((a, c) => a + c.px, 0));
 /** 群組標籤的中心 y：預設在括線中間；跟背面提示或別的群組標籤撞在同一高度時，往上下找空位 */
 const groupLabelY = computed(() => {
@@ -786,36 +875,35 @@ function goGroup(id: string) {
 
 <template>
   <n-card v-if="diagram" class="rack-diagram-card" :class="{ 'rd-compact': compact, 'rd-bare': bare }"
-          :bordered="!bare">
+          v-fold="bare || compact ? undefined : `rack.${diagram.rack_id}`" :bordered="!bare">
     <!-- 卡片標題要有圖示（同全站；以前用 title 屬性放不進圖示） -->
     <template v-if="!bare" #header>
       <span class="rd-card-title"><n-icon :size="18"><RacksIcon /></n-icon>{{ cardTitle }}</span>
+    </template>
+    <template v-if="closable" #header-extra>
+      <n-button size="small" data-testid="rack-close" @click="emit('close')"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.close") }}</n-button>
     </template>
     <n-space vertical :size="12">
       <!-- 控制列：自標題列搬到內文最上方。
            用 flex 而不是 n-space：n-space 的每個項目是 block 包 inline-flex，靠 baseline
            對齊，而兩顆按鈕的 line-height 不同（22.4px vs 12px），就會差個 1~2px 對不齊。 -->
       <div v-if="showControls" class="rd-toolbar">
-        <n-button-group size="tiny">
-          <n-button :type="faceView === 'front' ? 'primary' : 'default'" @click="faceView = 'front'">
+        <n-button-group size="small">
+          <n-button :type="faceView === 'front' ? 'primary' : 'default'" :ghost="faceView === 'front'" @click="faceView = 'front'">
             {{ t("racks.face_front") }}
           </n-button>
-          <n-button :type="faceView === 'rear' ? 'primary' : 'default'" @click="faceView = 'rear'">
+          <n-button :type="faceView === 'rear' ? 'primary' : 'default'" :ghost="faceView === 'rear'" @click="faceView = 'rear'">
             {{ t("racks.face_rear") }}<span v-if="hasRear" style="margin-left:3px">•</span>
           </n-button>
         </n-button-group>
-        <span class="zoom-ctl" :title="t('rack_diagram.zoom')">
-          <n-slider v-model:value="zoom" :min="ZOOM_MIN" :max="1" :step="0.05"
-                    :format-tooltip="(v: number) => Math.round(v * 100) + '%'" style="width: 110px" />
-          <span class="zoom-ctl__val">{{ Math.round(zoom * 100) }}%</span>
-        </span>
-        <plate-style-picker v-if="hasPhotos" size="tiny" />
-        <rack-bezel-toggle v-if="hasPhotos" size="tiny" />
-        <rack-names-toggle v-if="hasPhotos" size="tiny" />
-        <rack-name-align-picker size="tiny" :has-photos="hasPhotos" />
-        <rack-groups-toggle v-if="hasGroups(diagram)" size="tiny" />
+        <zoom-slider v-model:value="zoom" :min="ZOOM_MIN" :max="ZOOM_MAX" />
+        <plate-style-picker v-if="hasPhotos" size="small" />
+        <rack-bezel-toggle v-if="hasPhotos" size="small" />
+        <rack-names-toggle v-if="hasPhotos" size="small" />
+        <rack-name-align-picker size="small" :has-photos="hasPhotos" />
+        <rack-groups-toggle v-if="hasGroups(diagram)" size="small" />
         <n-dropdown trigger="click" :options="exportOptions" :disabled="exporting" @select="onExport">
-          <n-button size="tiny" :loading="exporting" :disabled="exporting" :title="t('rack_diagram.export_svg_hint')">
+          <n-button size="small" :loading="exporting" :disabled="exporting" :title="t('rack_diagram.export_svg_hint')">
             <template #icon><n-icon><ExportIcon /></n-icon></template>
             {{ t("common.export") }}
           </n-button>
@@ -841,23 +929,23 @@ function goGroup(id: string) {
       />
 
       <!-- 比卡片寬（手機）時在這一層左右捲：以前整張溢出卡片、頁面又不能橫向捲，右半邊看不到 -->
-      <div v-else ref="scrollEl" class="rack-scroll">
+      <div v-else ref="scrollEl" class="rack-scroll" :class="{ 'rack-scroll--box': boxed }">
       <div v-if="$slots.name" class="rack-caption" :style="frameAt.w ? { marginLeft: frameAt.x * effZoom + 'px', width: frameAt.w * effZoom + 'px' } : undefined"><span><slot name="name" /></span></div>
       <div class="rack-zoom"
            :style="{ height: ownPx * effZoom + 'px', width: ownW * effZoom + 'px',
                      marginTop: floorPad * effZoom + 'px', '--rd-fit': String(fitZoom) }">
-       <div ref="wrapEl" class="rack-wrap"
-            :style="{ transform: effZoom === 1 ? undefined : `scale(${effZoom})` }">
+       <div ref="wrapEl" class="rack-wrap" :data-rack="diagram?.rack_id"
+            :style="{ transform: effZoom === 1 ? undefined : `scale(${effZoom})`, paddingTop: headPx ? headPx + 'px' : undefined }">
         <!-- U 編號：機櫃框外左側 gutter -->
         <div class="u-gutter" :style="topPx ? { paddingTop: 6 + topPx + 'px' } : undefined">
           <!-- 編號置中在那一列**自己的**空間（扣掉底下那片板）：機櫃最下面那一 U 底下是 75mm 的底座，
                連板一起置中的話編號會掉進底座裡（使用者回報）。 -->
           <div v-for="cell in cells" :key="'g' + cell.u" class="u-num-out"
-               :style="{ height: cell.px + 'px', paddingBottom: cell.board + 'px', boxSizing: 'border-box' }">{{ cell.isTop ? t("racks.level_top") : cell.u }}</div>
+               :style="{ height: cell.px + 'px', paddingBottom: cell.board + 'px', boxSizing: 'border-box' }">{{ cell.isTop || desk ? cellPosLabel(cell) : cell.u }}</div>
         </div>
         <div class="rack-frame"
              :class="{ 'is-shelf': isShelf, 'is-wire': isWire, 'is-industrial': isIndustrial, 'is-wood': isWood,
-                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack,
+                       'is-angle': isAngle, 'is-kallax': isKallax, 'is-lack': isLack, 'is-desk': desk,
                        'fin-white': cabinetFinish === 'white', 'fin-black': cabinetFinish === 'black' }"
              :style="{ '--rd-col-w': colPx + 'px', '--rd-side': sidePx + 'px', '--rd-row-h': rowPx + 'px',
                        '--rd-board': boardPx + 'px', '--rd-post-top': postTop + 'px',
@@ -881,16 +969,67 @@ function goGroup(id: string) {
             <i v-for="(y, i) in lackParts.tops" :key="'lt' + i" class="lack-top"
                :style="{ top: y + 'px', height: lackParts.slab + 'px' }" aria-hidden="true" />
           </template>
+          <!-- 辦公桌：墊在裝置後面 -->
+          <svg v-if="deskParts" class="desk-frame" data-testid="desk-frame" aria-hidden="true" :style="{ top: 4 + deskParts.y + 'px' }"
+               :width="deskParts.w" :height="deskParts.h + 2" :viewBox="`0 0 ${deskParts.w / deskParts.k} ${(deskParts.h + 2) / deskParts.k}`">
+            <rect v-for="(s, i) in deskParts.shapes" :key="i" :class="s.k" :x="s.x" :y="s.y" :width="s.w" :height="s.h" :rx="s.r || undefined" :fill="s.fill" :stroke="s.line ?? undefined" stroke-width="1.5" />
+          </svg>
           <!-- 頂板：CSS 是用每一列的 border-bottom 畫層板，最上面那片畫不出來 ——
                層架頂端幾乎一定有一片板，少了就像少一層（SVG 那邊是多畫一片解決的）。 -->
           <!-- 開放頂端時**不畫**這片：最上面那一列就是頂板的上面，那裡沒有板。
                11 列的 border-bottom 剛好給出 11 片板（10 層 + 頂板）。 -->
-          <div v-if="isShelf && !openTop" class="shelf-top" aria-hidden="true" />
+          <div v-if="isShelf && !openTop && !desk" class="shelf-top" aria-hidden="true" />
           <!-- 鍍鉻層架的套環：每一片層板的位置各一個（層高逐層可調，不能用固定間距畫） -->
           <i v-for="(y, i) in (isWire ? boundaryTops : [])" :key="'c' + i"
              class="wire-collar" :style="{ top: y + 'px' }" aria-hidden="true" />
           <!-- 背面的 OBSERVATÖR 支撐桿。放在最前面＝畫在裝置後面，空層才看得到。 -->
           <div v-if="braceStyle" class="wood-brace" :style="braceStyle" aria-hidden="true" />
+          <!-- 直立裝在側邊走線空間的裝置（長條 PDU）。裝在另一面的淡淡畫在對側，看得出那裡有東西 -->
+          <n-tooltip v-for="s in sidePlaced" :key="s.d.device_id" trigger="hover" :delay="60" placement="right">
+            <template #trigger>
+              <div class="sd" :data-dev="s.d.device_id" :class="{ 'is-ghost': s.ghost, 'u-self': highlightId === s.d.device_id, 'sd-hl': isLit(s.d.device_id) }" data-testid="rack-side-device" @click.stop="goDevice(s.d.device_id)"
+                   :style="{ left: s.x + 'px', top: 4 + s.y + 'px', width: s.w + 'px', height: s.h + 'px', background: s.d.photo && photosOn && !compact ? undefined : colorFor(s.d.type) }"
+                   @mouseenter="hoveredId = s.d.device_id" @mouseleave="hoveredId = null">
+                <ModelFaceplate v-if="s.d.photo && photosOn && !compact" class="sd-plate" :model-id="s.d.photo.id" :side="s.ghost ? 'rear' : 'front'" :turn="s.d.side_flip ? 'down' : 'up'" :hide-name="showNames" />
+                <span v-if="!s.ghost && (showNames || !s.d.photo || !photosOn || compact)" class="sd-name" :class="{ 'd-name-photo': !!s.d.photo && photosOn && !compact }">{{ s.d.name }}</span>
+              </div>
+            </template>
+            <div class="rack-tip">
+              <div class="rt-name">{{ s.d.name }}</div>
+              <div class="rt-row"><span>{{ t("cols.type") }}</span><b>{{ t(`devices.type_${s.d.type}`) }}</b></div>
+              <div v-if="s.d.photo?.name || s.d.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ s.d.photo?.name ?? s.d.model }}</b></div>
+              <div v-if="s.d.primary_ip" class="rt-row"><span>IP</span><b>{{ s.d.primary_ip }}</b></div>
+              <div class="rt-row"><span>{{ t("devices.side_name") }}</span><b>{{ sideText(s.d, t) }}</b></div>
+              <div v-if="s.ghost" class="rt-row"><span>{{ t("rack_diagram.other_face") }}</span></div>
+            </div>
+          </n-tooltip>
+          <!-- 放在機櫃頂端的裝置：立在頂板上，照實際大小 -->
+          <div v-if="topPlaced.length" class="td-lane"><div class="td-row">
+            <n-tooltip v-for="b in topPlaced" :key="b.d.device_id" trigger="hover" :delay="60" placement="right">
+              <template #trigger>
+                <div class="td" :data-dev="b.d.device_id" :class="{ 'sd-hl': isLit(b.d.device_id) || highlightId === b.d.device_id }" data-testid="rack-top-device" @click.stop="goDevice(b.d.device_id)"
+                     :style="{ left: b.x + 'px', width: b.w + 'px', height: b.h + 'px', background: topDrawn(b.d) && plateStyle === 'real' ? 'none' : colorFor(b.d.type) }"
+                     @mouseenter="hoveredId = b.d.device_id" @mouseleave="hoveredId = null">
+                  <ModelPhoto v-if="topDrawn(b.d) && topUploaded(b)" :model-id="b.d.photo!.id" :side="b.back ? 'rear' : 'front'" alt="" />
+                  <ModelFaceplate v-else-if="topDrawn(b.d)" :model-id="b.d.photo!.id" :side="b.back ? 'rear' : 'front'" :real="{ x: PX_X, y: 28 / 44.45, maxW: b.w, maxH: b.h }" no-ears hide-name />
+                  <span v-if="showNames || !topDrawn(b.d)" class="d-name" :class="{ 'd-name-photo': topDrawn(b.d) }">{{ b.d.name }}</span>
+                </div>
+              </template>
+              <div class="rack-tip">
+                <div class="rt-name">{{ b.d.name }}</div>
+                <div class="rt-row"><span>{{ t("cols.type") }}</span><b>{{ t(`devices.type_${b.d.type}`) }}</b></div>
+                <div v-if="b.d.photo?.name || b.d.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ b.d.photo?.name ?? b.d.model }}</b></div>
+                <div v-if="b.d.primary_ip" class="rt-row"><span>IP</span><b>{{ b.d.primary_ip }}</b></div>
+                <div class="rt-row"><span>{{ t("devices.mount_mode") }}</span><b>{{ t("devices.mount_top") }}</b></div>
+              </div>
+            </n-tooltip>
+          </div></div>
+          <button v-if="editable && sideChannel" type="button" class="td-add" :title="t('rack_diagram.place_top')" :aria-label="t('rack_diagram.place_top')" data-testid="rack-top-add"
+                  @click="diagram && emit('pick-top', diagram.rack_id, effFace)">＋</button>
+          <template v-if="editable && sideChannel">
+            <button v-for="k in (['left', 'right'] as const)" :key="k" type="button" class="sd-add" :class="`is-${k}`" :title="t('rack_diagram.place_side')" :aria-label="`${t('rack_diagram.place_side')} (${t(`devices.side_${k}`)})`"
+                    :data-testid="`rack-side-add-${k}`" @click="diagram && emit('pick-side', k, diagram.rack_id, effFace)">＋</button>
+          </template>
           <template v-for="cell in cells" :key="cell.u">
             <!-- 一個 U = 12 格的橫向網格；裝置與空隙都用百分比絕對定位，
                  所以整 U / 1/2 / 1/3 / 1/4 / 1/6 走的是同一條渲染路徑（issue #31）。 -->
@@ -900,22 +1039,27 @@ function goGroup(id: string) {
                          trigger="hover" :delay="60" placement="right">
                 <template #trigger>
                   <div
-                    class="u-part u-occupied"
-                    :class="{ 'u-top': p.is_top, 'u-bottom': p.is_bottom, 'u-cont': !p.is_bottom, 'u-hl': isLit(p.id), 'u-self': !!highlightId && highlightId === p.id }"
-                    :style="{ background: colorFor(p.type), left: pct(p.slot), width: pct(p.span),
+                    class="u-part u-occupied" :data-dev="p.id"
+                    :class="{ 'u-top': p.is_top, 'u-bottom': p.is_bottom, 'u-cont': !p.is_bottom, 'u-hl': isLit(p.id), 'u-self': !!highlightId && highlightId === p.id, 'u-real': !!p.real && photosOn && !compact }"
+                    :style="{ background: p.real && plateStyle === 'real' && !compact ? 'none' : colorFor(p.type), left: pct(p.slot), width: pct(p.span),
                               ...partVStyle(p),
                               justifyContent: p.span >= 12 ? nameJustify : 'center' }"
                     @mouseenter="hoveredId = p.id"
                     @mouseleave="hoveredId = null"
                     @click.stop="goDevice(p.id)"
                   >
-                    <component :is="p.uploaded ? ModelPhoto : ModelFaceplate" v-if="p.is_top && p.photo && photosOn && !compact" class="d-photo" :class="{ 'd-eared': p.ears }"
+                    <span v-if="p.is_top && p.real && photosOn && !compact" class="d-real" data-testid="device-real" :style="{ height: (p.vslot || p.vspan < RACK_SLOTS) ? 'calc(100% + 2 * var(--rd-border, 2px))' : p.runPx - p.runBoard + 'px', transform: p.vslot ? `translateX(${shiftOf(p)}px)` : undefined }">
+                      <ModelPhoto v-if="p.uploaded" :model-id="p.photo!" side="front" alt="" />
+                      <ModelFaceplate v-else :model-id="p.photo!" :side="p.side" :real="p.real" :turn="p.edge ? 'up' : undefined" :no-ears="p.ears ? undefined : true" hide-name :cards="p.cards" :layout="p.layout"
+                                      :bezel-set="p.bezel" :bezel="bezelShown(p.id)" @bezel="(v: boolean) => onBezel(p.id, v)" @drawn="(px: number, wide: number) => onDrawn(p.id, px, wide)" />
+                    </span>
+                    <component :is="p.uploaded ? ModelPhoto : ModelFaceplate" v-else-if="p.is_top && p.photo && photosOn && !compact" class="d-photo" :class="{ 'd-eared': p.ears }"
                                :model-id="p.photo" :side="p.side" :no-ears="p.ears ? undefined : true" hide-name stretch :style="{ height: p.runPx - p.runBoard + 'px' }"
                                v-bind="p.uploaded ? {} : { cards: p.cards, layout: p.layout, bezelSet: p.bezel, bezel: bezelShown(p.id), onBezel: (v: boolean) => onBezel(p.id, v) }" />
                     <button v-if="p.is_top && p.photo && photosOn && !compact && !p.uploaded && p.side === 'front' && bezelIds.has(p.id)" type="button" class="d-bezel" data-testid="device-bezel"
                             :title="t(bezelShown(p.id) ? 'rack_diagram.bezel_open' : 'rack_diagram.bezel_close')" :aria-label="t(bezelShown(p.id) ? 'rack_diagram.bezel_open' : 'rack_diagram.bezel_close')"
                             @click.stop="toggleBezel(p.id)"><n-icon :size="12"><component :is="bezelShown(p.id) ? EyeOffIcon : EyeIcon" /></n-icon></button>
-                    <i v-if="p.is_top && isLit(p.id)" class="d-hl" data-testid="device-outline" aria-hidden="true" :class="{ 'd-eared': p.ears && p.photo && photosOn && !compact }"
+                    <i v-if="p.is_top && isLit(p.id)" class="d-hl" data-testid="device-outline" aria-hidden="true" :class="{ 'd-eared': p.ears && p.photo && !p.real && photosOn && !compact }"
                        :style="{ height: (p.vslot || p.vspan < RACK_SLOTS) ? 'calc(100% + 2 * var(--rd-border, 2px))' : p.runPx - p.runBoard + 'px' }" />
                     <span v-if="p.is_mid && (showNames || !p.photo || !photosOn || compact)" class="d-name-span"
                           :class="{ 'd-name-span-half': p.span < 12 }"
@@ -928,10 +1072,17 @@ function goGroup(id: string) {
                 <div class="rack-tip">
                   <div class="rt-name">{{ p.name }}</div>
                   <div class="rt-row"><span>{{ t("cols.type") }}</span><b>{{ p.type }}</b></div>
-                  <div v-if="p.vendor" class="rt-row"><span>{{ t("cols.vendor") }}</span><b>{{ p.vendor }}</b></div>
-                  <div v-if="p.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ p.model }}</b></div>
+                  <template v-if="p.linked">
+                    <!-- 選了裝置型號就以它為準；整合回報的文字（常是作業系統或主機板名稱）另外標明 -->
+                    <div class="rt-row"><span>{{ t("cols.model") }}</span><b data-testid="rack-tip-model">{{ p.linked }}</b></div>
+                    <div v-if="reported(p)" class="rt-row"><span>{{ t("rack_diagram.reported_model") }}</span><b>{{ reported(p) }}</b></div>
+                  </template>
+                  <template v-else>
+                    <div v-if="p.vendor" class="rt-row"><span>{{ t("cols.vendor") }}</span><b>{{ p.vendor }}</b></div>
+                    <div v-if="p.model" class="rt-row"><span>{{ t("cols.model") }}</span><b>{{ p.model }}</b></div>
+                  </template>
                   <div v-if="p.primary_ip" class="rt-row"><span>IP</span><b>{{ p.primary_ip }}</b></div>
-                  <div class="rt-row"><span>{{ t("rack_diagram.height") }}</span><b>{{ p.u_size }}U</b></div>
+                  <div class="rt-row"><span>{{ t(desk ? "devices.level_position" : "rack_diagram.height") }}</span><b>{{ desk ? cellPosLabel(cell) : rowsText(p.u_size, rackKind) }}</b></div>
                   <div v-if="p.group" class="rt-row">
                     <span>{{ t("device_groups.group") }}</span>
                     <b>{{ p.group.name }}{{ p.group.role ? ` · ${t(`device_groups.role_${p.group.role}`)}` : "" }}{{ p.group.order ? ` #${p.group.order}` : "" }}</b>
@@ -1088,6 +1239,29 @@ function goGroup(id: string) {
   border: 0; border-radius: 4px; background: rgba(13, 17, 23, .72); color: #fff; cursor: pointer; opacity: 0; transition: opacity .12s; }
 .u-part:hover .d-bezel, .d-bezel:focus-visible { opacity: 1; }
 @media (hover: none) { .d-bezel { opacity: .85; } }
+/* 層架上、並排的裝置照實際大小畫，立在層板上、置中 */
+.d-real { position: absolute; left: 0; right: 0; top: calc(-1 * var(--rd-border, 2px)); z-index: 1; display: flex; align-items: flex-end; justify-content: center; pointer-events: none; color: rgba(255, 255, 255, .85); }
+.d-real :deep(img) { max-width: 100%; max-height: 100%; object-fit: contain; object-position: bottom; }
+/* 直立裝在側邊走線空間 */
+.sd { position: absolute; z-index: 2; box-sizing: border-box; border-radius: 2px; cursor: pointer; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.sd-plate { position: absolute; inset: 0; width: 100%; height: 100%; color: rgba(255, 255, 255, .85); }
+.sd-name { position: relative; writing-mode: vertical-rl; max-height: 96%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; font: 600 11px/1.3 system-ui, sans-serif; }
+.sd-name.d-name-photo { padding: 5px 1px; }
+.sd.is-ghost { opacity: .32; }
+.sd.sd-hl::after, .sd.u-self::after { content: ""; position: absolute; inset: 0; border: 2px solid #fbbf24; border-radius: 2px; background: rgba(255, 255, 255, .1); pointer-events: none; }
+/* 機櫃頂端：軌道跟設備區同寬（沿用外框的左右內距），底部貼著頂板 */
+.td-lane { position: absolute; left: 0; right: 0; bottom: calc(100% + 2px); padding-left: inherit; padding-right: inherit; height: 0; }
+.td-row { position: relative; width: 100%; height: 0; }
+.td { position: absolute; bottom: 0; display: flex; align-items: center; justify-content: center; border-radius: 2px; cursor: pointer; color: rgba(255, 255, 255, .85); }
+.td > :deep(img), .td > :deep(svg) { position: absolute; inset: auto 0 0; margin: 0 auto; max-width: 100%; max-height: 100%; }
+.td > :deep(img) { width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.td > .d-name { position: relative; max-width: 100%; }
+.td.sd-hl::after { content: ""; position: absolute; inset: 0; border: 2px solid #fbbf24; border-radius: 2px; pointer-events: none; }
+.td-add { position: absolute; z-index: 1; top: 0; left: 0; right: 0; height: calc(4px + var(--rd-top, 0px)); padding: 0; border: 0; background: none; color: var(--primary-color, #18a058); font-size: 14px; line-height: 1; opacity: 0; cursor: pointer; }
+.td-add:hover, .td-add:focus-visible { opacity: 1; background: rgba(24, 160, 88, .16); }
+.sd-add { position: absolute; z-index: 1; top: calc(4px + var(--rd-top, 0px)); bottom: calc(4px + var(--rd-base, 0px)); width: var(--rd-side); padding: 0; border: 0; background: none; color: var(--primary-color, #18a058); font-size: 14px; opacity: 0; cursor: pointer; }
+.sd-add.is-left { left: 0; } .sd-add.is-right { right: 0; }
+.sd-add:hover, .sd-add:focus-visible { opacity: 1; background: rgba(24, 160, 88, .16); }
 .d-photo.d-eared, .d-hl.d-eared { left: -12px; width: calc(100% + 24px); max-width: none; }
 .d-name-photo { background: rgba(0, 0, 0, .62); color: #fff; padding: 1px 5px; border-radius: 3px; font-size: 11px; }
 /* 裝置群組軌：括線開口朝左（朝向機櫃裡的成員），每台成員一個刻度；標籤在所有軌道的右邊 */
@@ -1453,6 +1627,17 @@ function goGroup(id: string) {
 .rack-frame.is-lack .u-row:not(.is-top) { background: rgba(127, 127, 127, 0.04) padding-box; }
 .rack-frame.is-lack .u-row.has-board { border-bottom: var(--rd-board) solid transparent; }
 
+/* 辦公桌：桌面與桌腳是一張 SVG，墊在裝置後面；列本身不畫線 */
+.rack-frame.is-desk {
+  position: relative;
+  isolation: isolate;
+  border: none; border-radius: 0; background: transparent;
+  padding: 4px 0;
+}
+.rack-frame.is-desk::after { content: none; }
+.desk-frame { position: absolute; left: 0; z-index: -1; pointer-events: none; overflow: visible; }
+.rack-frame.is-desk .u-row { border-bottom: var(--rd-board, 0px) solid transparent; }
+
 /* 卡片寬度跟著機櫃走：窄機櫃（例如 42 公分的層架）不要再撐滿整欄，旁邊留一大片空白。
    下限是工具列本身的寬度，否則正面／背面、拉桿、匯出會被擠到換行。 */
 .rack-diagram-card {
@@ -1463,9 +1648,6 @@ function goGroup(id: string) {
 /* 有工具列時才需要撐到工具列的寬度，否則按鈕會被擠到換行 */
 .rack-diagram-card:has(.rd-toolbar) { min-width: min(320px, 100%); }
 
-/* 顯示大小拉桿 */
-.zoom-ctl { display: flex; align-items: center; gap: 8px; }
-.zoom-ctl__val { font-size: 11px; opacity: 0.6; min-width: 32px; text-align: right; }
 /* 縮放：transform 會脫離版面流，外層要跟著縮高度，否則下面會留一大塊空白。
    ⚠️ **不可以 overflow:hidden** —— 那個高度只算了各層高度＋層板，沒算外框的 padding、
    邊框與柱腳往下突出的部分，一裁就把三種機架的「腳」都切掉了（看起來像最下一層之後
@@ -1482,6 +1664,7 @@ function goGroup(id: string) {
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y;
 }
+.rack-scroll--box { overflow-y: auto; max-height: max(360px, calc(100vh - 190px)); }
 /* 縮圖一定放得下，不需要捲：機櫃比名稱窄時，名稱會撐出一條捲軸、還被切掉尾巴 */
 .rd-compact .rack-scroll { overflow: visible; }
 .rack-zoom > .rack-wrap {
@@ -1591,6 +1774,9 @@ function goGroup(id: string) {
 .u-part.u-occupied { color: #fff; font-size: 12px; }
 .u-part.u-occupied.u-top { border-top: 2px solid rgba(0, 0, 0, 0.32); }
 .u-part.u-occupied.u-bottom { border-bottom: 2px solid rgba(0, 0, 0, 0.32); }
+/* 照實際大小畫的裝置不畫外框。要放在上面兩條的後面：權重相同，放前面會被蓋回灰線
+   （頂板上方那一列後面沒有層板，看起來就是設備旁多了一條橫線） */
+.u-part.u-occupied.u-real { border-color: transparent; }
 /* 「跨多 U 中間不要有分隔線」由 partVStyle() 用行內 style 處理 ——
    行內樣式會蓋掉這裡的 CSS，寫在這層是沒有用的。 */
 .u-part.u-gap { color: rgba(127, 127, 127, 0.5); justify-content: center; }
@@ -1652,7 +1838,7 @@ function goGroup(id: string) {
    選擇器要比 App.vue 的 `html[data-theme="dark"] .n-card`（全站卡片外框）更明確，否則深色主題下
    外框還在（儀表板機櫃卡片看得出來，2026-10-01） */
 .n-card.rd-bare { background: transparent; box-shadow: none; border: none; }
-.rd-bare :deep(.n-card__content) { padding: 0; }
+.rd-bare :deep(.n-card-content) { padding: 0; }
 .rd-bare :deep(.n-card-header) { display: none; }
 /* 聚焦模式（裝置詳細頁標示本機）：其他裝置**維持原色**，本機加粗琥珀框。
    以前是把其他裝置疊一層 62% 白色淡化，結果整櫃變成深淺不一的灰、白字看不到（10-23 客戶）。

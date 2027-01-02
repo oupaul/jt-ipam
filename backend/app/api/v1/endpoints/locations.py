@@ -40,6 +40,13 @@ from app.schemas.location import (
 )
 from app.services import floor_layout
 from app.services.permission import get_object_permission, has_permission
+from app.services.rack import (
+    RackPlacementError,
+    assert_rack_height_ok,
+    fit_kind,
+    level_heights_mm,
+    rescale_below_desk,
+)
 
 router = APIRouter(tags=["locations"])
 
@@ -350,7 +357,7 @@ async def create_location(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> LocationRead:
     # 照角色授權（萬用的機房寫入權），不是只看「管理員」開關；單位只是顯示歸屬，要看得到
-    await require_create(session, user, "location", parents={"customer": payload.customer_id})
+    await require_create(session, user, "location", parents={"customer": payload.customer_id}, wildcard_only=True)
     obj = Location(**payload.model_dump())
     session.add(obj)
     try:
@@ -552,7 +559,8 @@ async def _apply_room(session: AsyncSession, location_id: uuid.UUID, payload: Ra
             loc.room_width_mm, loc.room_depth_mm = size
             changes["room_mm"] = list(size)
     if "objects" in given:
-        objects = [o.model_dump(mode="json") for o in payload.objects or []]
+        # 沒換邊的不記 flip：跟這一欄之前存的一樣，才不會沒改東西也算一次異動
+        objects = [o.model_dump(mode="json", exclude=None if o.flip else {"flip"}) for o in payload.objects or []]
         if objects != (loc.floor_objects or []):
             changes["floor_objects"] = [len(loc.floor_objects or []), len(objects)]
             loc.floor_objects = objects
@@ -713,6 +721,11 @@ async def list_racks(
     )
 
 
+def _below_desk(rack: Rack) -> float:
+    """辦公桌桌下的淨空高（mm）；其他型態 0。"""
+    return level_heights_mm("desk", rack.row_height_mm, None, 1, board_mm=rack.board_mm)[0] if rack.kind == "desk" else 0.0
+
+
 @router.post("/racks", response_model=RackRead, status_code=201)
 async def create_rack(
     payload: RackCreate,
@@ -722,7 +735,12 @@ async def create_rack(
 ) -> RackRead:
     # 機櫃的萬用寫入權，或對選的機房有寫入權（被指派某個機房的人可以在那裡新增機櫃）
     await require_create(session, user, "rack", parents={"location": payload.location_id})
-    obj = Rack(**payload.model_dump())
+    values = payload.model_dump()
+    try:
+        fit = fit_kind(payload.kind, values, payload.model_fields_set)
+    except RackPlacementError as exc:
+        raise HTTPException(status_code=422, detail=detail_of(exc, "rack_placement_error")) from exc
+    obj = Rack(**{**values, **fit})
     session.add(obj)
     await session.flush()
     await append_audit(
@@ -731,7 +749,7 @@ async def create_rack(
         actor_ip=request.client.host if request.client else None,
         actor_user_agent=request.headers.get("user-agent"),
         object_type="rack", object_id=str(obj.id), action="create",
-        diff={"after": payload.model_dump(mode="json")},
+        diff={"after": {**payload.model_dump(mode="json"), **fit}},
         request_id=getattr(request.state, "request_id", None),
     )
     await session.commit()
@@ -759,22 +777,44 @@ async def update_rack(
         await require_visible(session, user, "location", changes["location_id"], not_found="location not found")
         await require_move(session, user, object_type="rack", object_id=obj.id,
                            dest_type="location", dest_id=changes["location_id"])
+    order = changes.pop("level_order", None)
+    old_kind, old_below = obj.kind, _below_desk(obj)
+    try:
+        fit = fit_kind(old_kind, {**{k: getattr(obj, k) for k in ("kind", "u_height", "row_height_mm", "width_mm", "leg_type", "casters")}, **changes}, set(changes))
+    except RackPlacementError as exc:
+        raise HTTPException(status_code=422, detail=detail_of(exc, "rack_placement_error")) from exc
+    changes |= fit
+    moved: dict[str, int] = {}
+    if order is not None:
+        # 先重排（裝置跟著原本那一層走），層數與層高再照送來的值寫；任何一步失敗都整筆不做
+        from app.services.rack_levels import LevelOpError, reorder_levels
+        try:
+            if len(order) != (changes.get("u_height") or obj.u_height):
+                raise LevelOpError("各層的順序與層數不符", code="rack_level_order_invalid")
+            moved["moved_devices"] = await reorder_levels(session, obj, order)
+        except LevelOpError as exc:      # 檢查都在動手之前：丟出來時什麼都還沒改
+            raise HTTPException(status_code=422 if exc.code == "rack_level_order_invalid" else 409,
+                                detail=detail_of(exc, "rack_level_error")) from exc
     # 縮小 U 高前防呆：不可低於既有裝置的最高 U
     if "u_height" in changes and changes["u_height"] < obj.u_height:
-        from app.services.rack import RackPlacementError, assert_rack_height_ok
         try:
             await assert_rack_height_ok(session, rack_id=obj.id, new_height=changes["u_height"])
         except RackPlacementError as exc:
+            if changes.get("kind") == "desk" and exc.code == "rack_shrink_blocked":
+                exc = RackPlacementError(f"無法改成辦公桌：只有桌下與桌面兩個位置，以下裝置要先移走 → {exc.params['devices']}",
+                                         code="rack_desk_shrink_blocked", devices=exc.params["devices"])
             raise HTTPException(status_code=409, detail=detail_of(exc, "rack_placement_error")) from exc
     for k, v in changes.items():
         setattr(obj, k, v)
+    if old_kind == obj.kind == "desk":
+        await rescale_below_desk(session, rack_id=obj.id, old_mm=old_below, new_mm=_below_desk(obj))
     await append_audit(
         session,
         actor_user_id=str(user.id),
         actor_ip=request.client.host if request.client else None,
         actor_user_agent=request.headers.get("user-agent"),
         object_type="rack", object_id=str(obj.id), action="update",
-        diff={"before": before, "changes": payload.model_dump(exclude_unset=True, mode="json")},
+        diff={"before": before, "changes": {**payload.model_dump(exclude_unset=True, mode="json"), **fit, **moved}},
         request_id=getattr(request.state, "request_id", None),
     )
     await session.commit()

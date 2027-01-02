@@ -29,13 +29,16 @@ set -euo pipefail
 FROM_REF="${1:-}"
 IMAGE="${2:-debian:12}"
 REPO="${JT_IPAM_REPO:-https://github.com/jasoncheng7115/jt-ipam.git}"
-NAME="jt-upgrade-test-$(echo "$IMAGE" | tr -c 'a-z0-9' '-')"
+# 名稱帶起點版本：同一台機器可以同時從好幾個舊版各跑一次
+NAME="jt-upgrade-test-$(echo "$IMAGE-${FROM_REF:-prev}" | tr -c 'a-z0-9\n' '-')"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FAILED=0
 
 say()  { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 pass() { printf '  \033[1;32mPASS\033[0m %s\n' "$*"; }
 fail() { printf '  \033[1;31mFAIL\033[0m %s\n' "$*"; FAILED=$((FAILED + 1)); }
+UNVERIFIED=0
+skip() { printf '  \033[1;33mUNVERIFIED\033[0m %s\n' "$*"; UNVERIFIED=$((UNVERIFIED + 1)); }
 dex()  { docker exec "$NAME" "$@"; }
 
 command -v docker >/dev/null || { echo "docker is required"; exit 1; }
@@ -93,6 +96,9 @@ done
 [[ "$state" == running || "$state" == degraded ]] || { fail "systemd never came up"; exit 1; }
 pass "systemd is up ($state)"
 
+# 很舊的安裝程式（0.4.x）要求系統先有 gpg 與 sudo；後來的版本自己會裝，所以只替 0.x 補，新版缺套件才看得出來
+case "$FROM_REF" in v0.*) dex sh -c '{ command -v gpg && command -v sudo; } >/dev/null || ! command -v apt-get >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnupg sudo' >/dev/null 2>&1 || true ;; esac
+
 say "Cloning the repository at $FROM_REF (what an existing site has)"
 # 刻意建成一般分支而不是 detached HEAD：升級走 `git pull --ff-only`，
 # detached HEAD 下那個指令根本不成立，測起來就不是客戶的情境。
@@ -113,6 +119,10 @@ say "Installing $FROM_REF (this is the site's starting state)"
 if dex env DEBIAN_FRONTEND=noninteractive bash /opt/jt-ipam/scripts/jt-ipam.sh install \
         >/tmp/$NAME.install.log 2>&1; then
     pass "install exited 0"
+# 0.4.x 的安裝程式有兩個老毛病，再執行就過：找 Python 時 grep -q 遇上 pipefail 偶爾誤判沒有；最後只 reload 沒啟動的 nginx
+elif [[ "$FROM_REF" == v0.4.* ]] && { ok=; for _ in 1 2 3; do dex systemctl start nginx >/dev/null 2>&1 || true
+        dex env DEBIAN_FRONTEND=noninteractive bash /opt/jt-ipam/scripts/jt-ipam.sh install >/tmp/$NAME.install.log 2>&1 && ok=1 && break; done; [[ -n "$ok" ]]; }; then
+    pass "install exited 0 (after another try)"
 else
     fail "install of $FROM_REF failed -- last 40 lines:"; tail -40 "/tmp/$NAME.install.log"
     echo "Container kept as '$NAME'"; exit 1
@@ -133,7 +143,11 @@ dex bash -c 'set -a; . /etc/jt-ipam/backend.env; set +a;
 # 正背面同一 U、空線標、已除役線。升級要逐筆比對這些資料，所以先在「上一版」建好。
 # fixture 在新版的 repo 裡（掛進來的 /srv/jt-ipam-origin）；沒有掛載（從遠端 clone）就略過。
 FIXTURE=/srv/jt-ipam-origin/scripts/upgrade-fixture.sql
-if dex test -r "$FIXTURE"; then
+# 固定案例用到配線架（0097）與電源埠；更舊的版本沒有這些資料表，只驗升級本身
+OLD_REV="$(dex bash -c 'ls /opt/jt-ipam/backend/alembic/versions | grep -oE "^[0-9]{4}" | sort | tail -1' 2>/dev/null || echo 9999)"
+if (( 10#$OLD_REV < 97 )); then
+  skip "physical fixture: the schema of $FROM_REF ($OLD_REV) is older than the tables it needs"
+elif dex test -r "$FIXTURE"; then
   say "Loading the physical fixture into the old version"
   dex bash -c 'set -a; . /etc/jt-ipam/backend.env; set +a;
     PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -h "${POSTGRES_HOST:-127.0.0.1}" -U "$POSTGRES_USER" \
@@ -145,6 +159,10 @@ say "Running scripts/jt-ipam.sh upgrade (the part an existing site does)"
 if dex env DEBIAN_FRONTEND=noninteractive bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade \
         >/tmp/$NAME.upgrade.log 2>&1; then
     pass "upgrade exited 0"
+# 0.4.x 的升級腳本不會換 Node，停在建置網頁；那時程式已經是新的，再執行一次就由新腳本做完（客戶也是這樣做）
+elif [[ "$FROM_REF" == v0.4.* ]] && dex env DEBIAN_FRONTEND=noninteractive bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade \
+        >/tmp/$NAME.upgrade.log 2>&1; then
+    pass "upgrade exited 0 (second run, by the script of the new version)"
 else
     fail "upgrade failed -- last 60 lines:"; tail -60 "/tmp/$NAME.upgrade.log"
 fi
@@ -245,6 +263,9 @@ else
 fi
 sperm=$(dex stat -c '%U:%G %a' /etc/jt-ipam/sunshine-gateway.secret 2>/dev/null || echo missing)
 [[ "$sperm" == "root:jtipam 640" ]] && pass "Sunshine gateway secret is private ($sperm)" || fail "Sunshine gateway secret is $sperm"
+# what the service writes to must belong to the account it runs as, also when the checkout belongs to root (0.4.x)
+bad_own=$(dex sh -c "stat -c '%U %n' /var/lib/jt-ipam /var/lib/jt-ipam/uploads /var/lib/jt-ipam/uploads/floorplans /var/lib/jt-ipam/tls-apply | grep -v '^jtipam '" 2>&1 || true)
+[[ -z "$bad_own" ]] && pass "the folders the service writes to belong to it" || fail "folders the service cannot write to: $bad_own"
 
 # 參考資料排程（GeoIP／OUI／Recog）：舊版站台從來沒有這三個 timer —— upgrade 要補上，而且每支都要真的跑成功
 for unit in jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh jt-ipam-device-library-refresh; do
@@ -261,8 +282,14 @@ for unit in jt-ipam-geoip-refresh jt-ipam-oui-refresh jt-ipam-recog-refresh jt-i
     if [[ "$result" == success ]]; then
         pass "$unit ran successfully"
     else
-        fail "$unit Result=$result"
-        dex journalctl -u "$unit" -n 25 --no-pager || true
+        # GitHub 未登入時同一個對外位址一小時只能問 60 次，同時跑好幾套關卡會用完：這是環境限制不是產品問題，
+        # 記成「未驗證」；同一版至少要有一套真的通過這項（TEST_CHECKLIST 5b）
+        log="$(dex journalctl -u "$unit" -n 25 --no-pager 2>/dev/null || true)"
+        if grep -q 'request limit reached' <<<"$log"; then
+            skip "$unit: GitHub request limit reached on this network"
+        else
+            fail "$unit Result=$result"; printf '%s\n' "$log"
+        fi
     fi
 done
 # Recog is optional, but a host that can reach GitHub must end up with it installed
@@ -298,12 +325,47 @@ else
     fail "doctor is unhappy after the upgrade:"; tail -30 "/tmp/$NAME.doctor.log"
 fi
 
+# ── 網路不開放 npm registry 的站台（2026-12-31 客戶實例）──
+# 擋掉 registry、清掉主機上現有的套件，從前一個提交再升級一次。
+say "Upgrading again on a network that does not allow the npm registry"
+serving() { [[ "$(dex curl -sk -o /dev/null -w '%{http_code}' --max-time 20 https://127.0.0.1/api/v1/system/version || true)" =~ ^(200|401)$ ]]; }
+dex sh -c 'printf "0.0.0.0 registry.npmjs.org\n:: registry.npmjs.org\n" >> /etc/hosts; mkdir -p /srv/fe/v'"$TO_VER"'
+           cd /opt/jt-ipam && bash scripts/frontend-package.sh pack '"$TO_VER"' /srv/fe/v'"$TO_VER"'
+           rm -rf frontend/node_modules /var/lib/jt-ipam/.local/share/pnpm /var/lib/jt-ipam/.cache/pnpm' || fail "could not prepare the blocked network"
+# a secret that an earlier upgrade left to root alone is handed back by the next one, with its contents
+key_was="$(dex sh -c 'chown root:root /etc/jt-ipam/sunshine-gateway.secret 2>/dev/null; cat /etc/jt-ipam/sunshine-gateway.secret 2>/dev/null')"
+back="$(dex su "$(dex stat -c %U /opt/jt-ipam)" -s /bin/sh -c 'git -C /opt/jt-ipam reset -q --hard HEAD~1 && git -C /opt/jt-ipam rev-parse HEAD')"
+if dex env DEBIAN_FRONTEND=noninteractive JT_IPAM_RELEASE_BASE=file:///srv/none bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade \
+        >/tmp/$NAME.blocked.log 2>&1; then
+    fail "npm and GitHub both blocked: the upgrade should have stopped"
+else
+    if grep -q 'registry.npmjs.org' /tmp/$NAME.blocked.log && grep -q -- '--frontend-tarball' /tmp/$NAME.blocked.log && ! grep -q '    at ' /tmp/$NAME.blocked.log; then
+        pass "npm and GitHub both blocked: stops with an explanation"
+    else fail "npm and GitHub both blocked: no usable explanation:"; tail -40 /tmp/$NAME.blocked.log; fi
+    if ! grep -q 'Stopping writes' /tmp/$NAME.blocked.log && serving; then pass "the site kept running"; else fail "the site was stopped"; fi
+    [[ "$(dex git -c safe.directory=/opt/jt-ipam -C /opt/jt-ipam rev-parse HEAD)" == "$back" ]] \
+        && pass "the source is back at the version that is running" || fail "the source was left at the new version"
+fi
+if dex env DEBIAN_FRONTEND=noninteractive JT_IPAM_RELEASE_BASE=file:///srv/fe bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade \
+        >/tmp/$NAME.prebuilt.log 2>&1 && grep -q 'Using the prebuilt web UI' /tmp/$NAME.prebuilt.log; then
+    pass "only npm blocked: upgraded with the prebuilt web UI"
+    serving && [[ "$(dex curl -sk https://127.0.0.1/version.json)" == *"\"$TO_VER\""* ]] && pass "the site answers and serves the new web UI" || fail "the site does not answer after the prebuilt upgrade"
+else
+    fail "only npm blocked: upgrade failed -- last 40 lines:"; tail -40 /tmp/$NAME.prebuilt.log
+fi
+
+if [[ -n "$key_was" ]]; then
+    [[ "$(dex stat -c '%U:%G %a' /etc/jt-ipam/sunshine-gateway.secret)" == "root:jtipam 640" && "$(dex cat /etc/jt-ipam/sunshine-gateway.secret)" == "$key_was" ]] \
+        && pass "a Sunshine secret that belonged to root alone is readable again, unchanged" || fail "the Sunshine secret still belongs to root alone, or was replaced"
+fi
+
 say "Result"
 if [[ $FAILED -eq 0 ]]; then
     printf '\033[1;32mUpgrade %s -> v%s on %s is clean.\033[0m\n' "$FROM_REF" "$TO_VER" "$IMAGE"
 else
     printf '\033[1;31m%d check(s) failed.\033[0m\n' "$FAILED"
 fi
+if (( UNVERIFIED > 0 )); then echo "$UNVERIFIED check(s) not verified here: they must pass on another system before a release."; fi
 echo "Container kept as '$NAME' for inspection: docker exec -it $NAME bash"
 echo "Remove it with: docker rm -f -v $NAME"
 exit $((FAILED > 0))

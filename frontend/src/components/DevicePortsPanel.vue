@@ -17,6 +17,7 @@ import { renderMacWithVendor } from "@/utils/macVendor";
 import { withExportValue } from "@/utils/tableExport";
 import { formatVlanList, hasPortVlan, portVlanSortKey } from "@/utils/vlanList";
 import { fmtDateTime } from "@/utils/datetime";
+import { escHtmlLabel } from "@/utils/platePictures";
 import { saveBlob } from "@/utils/saveFile";
 const props = defineProps<{ deviceId: string; deviceName: string; admin: boolean }>();
 const { t } = useI18n();
@@ -277,12 +278,12 @@ function exportTraceDrawio() {
   const cells: string[] = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
   nodes.forEach((n, i) => {
     const label = `${n.device_name || n.object_type || "—"}\n${n.port_name || (n.object_id ? n.object_id.slice(0, 8) : "")}`;
-    cells.push(`<mxCell id="n${i}" value="${escapeXml(label)}" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef2ff;strokeColor=#6366f1;" vertex="1" parent="1"><mxGeometry x="120" y="${40 + i * 110}" width="240" height="56" as="geometry"/></mxCell>`);
+    cells.push(`<mxCell id="n${i}" value="${escHtmlLabel(label)}" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef2ff;strokeColor=#6366f1;" vertex="1" parent="1"><mxGeometry x="120" y="${40 + i * 110}" width="240" height="56" as="geometry"/></mxCell>`);
     if (i > 0) {
       const hop = hops[i - 1];
       const lbl = hop?.internal ? t("ports.internal_link") : `${hop?.cable_type || "cable"}${hop?.cable_label ? " · " + hop.cable_label : ""}`;
       const style = hop?.internal ? "dashed=1;strokeColor=#f0a020;" : `strokeColor=${hop?.cable_color || "#888888"};`;
-      cells.push(`<mxCell id="e${i}" value="${escapeXml(lbl)}" style="endArrow=none;html=1;${style}" edge="1" parent="1" source="n${i - 1}" target="n${i}"><mxGeometry relative="1" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="e${i}" value="${escHtmlLabel(lbl)}" style="endArrow=none;html=1;${style}" edge="1" parent="1" source="n${i - 1}" target="n${i}"><mxGeometry relative="1" as="geometry"/></mxCell>`);
     }
   });
   const xml =
@@ -357,11 +358,11 @@ const cols = computed<DataTableColumns<DevicePort>>(() => [
   { title: t("ports.col_type"), key: "type", width: 90,
     sorter: (a, b) => t("ports.type_" + a.type).localeCompare(t("ports.type_" + b.type)),
     render: (r) => h(NTag, { size: "small", type: TYPE_TAG[r.type] ?? "info", bordered: false }, () => t("ports.type_" + r.type)) },
-  { title: t("ports.col_link"), key: "link", minWidth: 150,
+  { title: t("ports.col_link"), key: "link", minWidth: 220,
     sorter: (a, b) => natCompare(a.link ?? "", b.link ?? ""),
     render: (r) => r.link
       // 純文字 tooltip：避免把綠色 tag 放進深色 tooltip 造成淺色主題配色錯
-      ? h("span", { style: "display:inline-flex;align-items:center;gap:4px;max-width:100%" }, [
+      ? h("span", { style: "display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%" }, [       // 欄拉窄時「自動」換到下一行，不蓋到隔壁欄
           h(NTooltip, null, {
             trigger: () => h(NTag, { size: "small", type: "success", bordered: false, style: "max-width:100%" },
               () => h("span", { style: "display:inline-block;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom" }, "→ " + r.link)),

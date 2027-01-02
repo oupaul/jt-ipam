@@ -52,9 +52,14 @@ class LocationRead(LocationBase):
 RackNumbering = Literal["top-down", "bottom-up"]
 RackFace = Literal["front", "rear"]
 RackKind = Literal["rack", "industrial", "shelf", "wire_shelf", "wood_shelf",
-                   "angle_shelf", "kallax", "lackrack"]
+                   "angle_shelf", "kallax", "lackrack", "desk"]
 #: 表面顏色（各型態可用的見 services/rack.py 的 FINISHES；不適用的值畫圖時用該型態預設色）
-RackFinish = Literal["gray", "black", "white", "galvanized", "black_brown", "oak", "brown"]
+RackFinish = Literal["gray", "black", "white", "galvanized", "black_brown", "oak", "brown",
+                     # 辦公桌：桌面＿腳架
+                     "light_white", "light_black", "light_gray", "walnut_white",
+                     "walnut_black", "walnut_gray", "white_white", "white_black",
+                     "white_gray", "black_white", "black_black", "black_gray"]
+RackLegType = Literal["fixed", "adjustable"]
 
 
 class RackBase(StrictModel):
@@ -65,8 +70,11 @@ class RackBase(StrictModel):
     # issue #30：rack＝標準 19" 機櫃（以 U 計）、shelf＝層架（以「層」計）
     kind: RackKind = "rack"
     finish: RackFinish | None = None
+    leg_type: RackLegType | None = None      # 辦公桌的桌腳：固定或升降；null＝固定
+    casters: bool | None = None              # 辦公桌有沒有輪子；null＝沒有
     width_mm: Annotated[int | None, Field(ge=100, le=2000)] = None
-    row_height_mm: Annotated[int | None, Field(ge=10, le=1000)] = None
+    # 每層高度；辦公桌是桌面離地高度（600～1300，其他型態最多 1000，見 services/rack.py 的 fit_kind）
+    row_height_mm: Annotated[int | None, Field(ge=10, le=1300)] = None
     # 逐層高度（mm），由第 1 層起算。層架的層板一層一層各自可調；
     # 不給就整台用 row_height_mm。長度不必剛好等於層數，少的用 row_height_mm 補。
     level_heights: Annotated[list[Annotated[int, Field(ge=10, le=1000)]] | None,
@@ -90,13 +98,20 @@ class RackCreate(RackBase):
 
 
 class RackUpdate(StrictModel):
+    # 重排各層：由第 1 層起，每一層原本是第幾層（新的一層＝null）；長度＝存檔後的層數。
+    # 裝置與預留跟著原本那一層走。不帶＝裝置的層號不變
+    level_order: Annotated[list[Annotated[int, Field(ge=1, le=99)] | None] | None,
+                           Field(min_length=1, max_length=99)] = None
     name: Annotated[str | None, Field(min_length=1, max_length=64)] = None
     location_id: uuid.UUID | None = None
     u_height: Annotated[int | None, Field(ge=1, le=99)] = None
     kind: RackKind | None = None
     finish: RackFinish | None = None
+    leg_type: RackLegType | None = None      # 辦公桌的桌腳：固定或升降；null＝固定
+    casters: bool | None = None              # 辦公桌有沒有輪子；null＝沒有
     width_mm: Annotated[int | None, Field(ge=100, le=2000)] = None
-    row_height_mm: Annotated[int | None, Field(ge=10, le=1000)] = None
+    # 每層高度；辦公桌是桌面離地高度（600～1300，其他型態最多 1000，見 services/rack.py 的 fit_kind）
+    row_height_mm: Annotated[int | None, Field(ge=10, le=1300)] = None
     # 逐層高度（mm），由第 1 層起算。層架的層板一層一層各自可調；
     # 不給就整台用 row_height_mm。長度不必剛好等於層數，少的用 row_height_mm 補。
     level_heights: Annotated[list[Annotated[int, Field(ge=10, le=1000)]] | None,
@@ -164,6 +179,8 @@ class FloorObject(StrictModel):
     h: Annotated[float, Field(ge=0.0001, le=2)]
     rot: Annotated[int, Field(ge=0, le=359)] = 0
     label: Annotated[str | None, Field(max_length=64)] = None
+    #: 門用：門軸換到另一側。從房間裡面對門，不換是左開、換了是右開
+    flip: bool = False
 
 
 class RackPositionsUpdate(StrictModel):

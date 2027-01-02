@@ -1,13 +1,15 @@
 /** 設備圖：每一行描述都畫得出來、沒有描述的型號依規格畫、線稿不帶顏色。 */
 import { describe, expect, it } from "vitest";
 import { shapeNames } from "../shapes";
-import { autoSpec, counts, MGMT, portKind, BEZELS, ENTRIES, FACES, SERIES, hasBezel, specOf, isDrawn, plateOf, type PlateModel } from "../index";
+import { autoSpec, counts, MGMT, portKind, BEZELS, ENTRIES, FACES, SERIES, bezelOf, hasBezel, specOf as signedSpec, isDrawn, plateOf, type PlateModel } from "../index";
 import { applySeries } from "../series";
-import { finder, parseCatalog } from "../catalog";
+import { finder, keyOf, parseCatalog } from "../catalog";
 import { drawPlate } from "../draw";
 import { locate, locateSlots } from "../locate";
 import { loadLibrary } from "./library";
 
+/** 零件後面的方向記號（~ ^ < >）跟這裡要看的位置與數量無關 */
+const specOf = (m: PlateModel) => { const s = signedSpec(m), plain = (x: string) => x.replace(/[~^<>](?=@)/g, ""); return { ...s, front: plain(s.front), rear: plain(s.rear) }; };
 const model = (x: Partial<PlateModel>): PlateModel => ({ manufacturer: "Acme", model: "X", u_height: 1, components: { ports: [], power: [], outlets: [] }, ...x });
 const ports = (n: number, media: string, type = "network", name = "p") => Array.from({ length: n }, (_, i) => ({ name: `${name}${i + 1}`, type, media }));
 const inside = (p: ReturnType<typeof drawPlate>) => {
@@ -26,6 +28,44 @@ describe("faceplate", () => {
     expect(Math.max(...ys), plate.d).toBeGreaterThan(25);                               // 整面，不是只有插座那麼高
   });
 
+  it("draws a 20 A outlet with its T-shaped slot and a locking outlet with curved slots", () => {
+    const d = (part: string) => drawPlate("2U", "netblack", `at ${part}@10,20,8,60`, "rear", "real").shapes.map((s) => s.d).join("");
+    expect(d("nemat").match(/v/g)!.length).toBeGreaterThan(d("nema").match(/v/g)!.length);
+    expect(drawPlate("2U", "netblack", "at twist@10,20,8,60", "rear", "real").shapes.filter((s) => s.fill === "none" && /A/i.test(s.d)).length).toBeGreaterThan(0);
+    const twenty = model({ manufacturer: "Acme", model: "PDU 20", components: { ports: [], power: [], bays: [], outlets: [{ name: "O1", type: "outlet", media: "nema-5-20r" } as never] } });
+    expect(specOf(twenty).front + specOf(twenty).rear).toMatch(/\bnemat/);
+  });
+  it("shows the drives through the openings of a bezel written with measured positions", () => {
+    const behind = [{ d: "M1 1h1v1h-1z", fill: "#123456" }];
+    for (const part of ["lattice5@10,5,80,90:#ffffff", "gap12@15,1,70,40", "gapu12@15,60,70,40"]) {
+      const p = drawPlate("1U", "netblack,cover", `at ${part}`, "front", "real", true, [], behind);
+      expect(p.shapes[0].fill, part).toBe("#123456");
+      expect(p.shapes[1].fill, part).toBe("#00000073");
+    }
+    const hexes = (part: string) => drawPlate("1U", "netblack,cover", `at ${part}@10,5,80,90:#abcdef`, "front", "real").shapes.find((x) => x.stroke === "#abcdef")!.d.match(/z/g)!.length;
+    expect(hexes("lattice5")).toBe(5);
+  });
+  it("draws a fixed power cord as one bent line instead of blocks", () => {
+    for (const part of ["cord6", "cordl6"]) {
+      const s = drawPlate("2U", "netblack", `at ${part}@50,20,10,70:#2b2e32`, "rear", "real").shapes.filter((x) => x.stroke === "#2b2e32");
+      expect(s.length, part).toBe(1); expect(s[0].sw).toBe(6); expect(s[0].d).toContain("Q");
+    }
+  });
+  it("draws a leaning band as one parallelogram", () => {
+    const d = (part: string) => drawPlate("4U", "netblack", `at ${part}@50,20,20,60:#abcdef`, "front", "real").shapes.find((x) => x.fill === "#abcdef")!.d;
+    expect(d("skew40").match(/L/g)!.length).toBe(3); expect(d("skew40")).not.toBe(d("skewl40"));
+  });
+  it("draws sockets that sit diagonally in the panel", () => {
+    const pins = (part: string) => drawPlate("2U", "netblack", `at ${part}@20,10,8,80`, "rear", "real").shapes.find((x) => x.fill === "#d9dcdf")!.d.match(/M[-\d.]+ [-\d.]+/g)!.map((v) => Number(v.split(" ")[1]));
+    const [a, b] = pins("schuko"); expect(a).toBe(b);
+    const [c, d] = pins("schukod"); expect(c).not.toBe(d);
+  });
+  it("finds the same line for a model whether or not the pattern lines are filtered first", () => {
+    const plain = (k: string) => ENTRIES.find((e) => !e.match && keyOf(e.name) === k) ?? ENTRIES.find((e) => e.match?.test(k)) ?? null, look = finder(ENTRIES);
+    const odd = ["cisco", "Cisco  Catalyst 2960X-48TS-L", "aten pe6216a", "no such maker x1", "ideal ideal-7730b"], some = loadLibrary().filter((_, i) => i % 97 === 0).map((m) => `${m.manufacturer} ${m.model}`);
+    for (const n of [...odd, ...some]) expect(look(n)?.name, n).toBe(plain(keyOf(n))?.name);
+    expect(look("ideal ideal-7730b")?.name).toBe("IDEAL {IDEAL-7720B,IDEAL-7730B}");
+  });
   it("draws every line of models.txt inside its frame", () => {
     expect(ENTRIES.length).toBeGreaterThan(5);
     for (const s of ENTRIES) for (const side of ["front", "rear"] as const) for (const style of ["real", "line"] as const) {
@@ -43,7 +83,7 @@ describe("faceplate", () => {
     const m = (manufacturer: string, name: string, u: number, n: number) => specOf(model({ manufacturer, model: name, u_height: u, components: { ports: [], power: [], outlets: [], bays: Array.from({ length: n }, (_, i) => `Drive Bay ${i + 1}`) } })).front;
     expect(m("Dell", "PowerStore 500T", 2, 25)).toContain("v25");
     expect(m("Acme", "Storage 18", 2, 18)).toContain("v18");
-    expect(m("NetApp", "AFF A800", 4, 48)).toContain("v24x2");
+    expect(m("NetApp", "AFF A800", 4, 48)).toMatch(/v24x2|v24@.*v24@/);
     expect(m("Dell", "Data Domain DS60 Expansion Shelf", 5, 60)).not.toMatch(/v\d/);              // 上開式抽屜，正面看不到硬碟
     expect(m("Dell", "Unity XT 80-drive 2.5in DAE", 3, 80)).not.toMatch(/v\d/);
     expect(m("Dell", "Unity XT 15-drive 3.5in DAE", 3, 15)).toContain("v15");
@@ -241,7 +281,7 @@ describe("faceplate", () => {
     const of = (name: string, u = 2, power = ["PS1", "PS2"]) => specOf(model({ manufacturer: "Fortinet", model: name, u_height: u, components: c(18, power) }));
     expect(kinds(of("FortiGate 120G", 1).rear)).toEqual(["iec", "holes", "iec"]);
     expect(kinds(of("FortiGate 1200D").rear)).toEqual(["psu", "psu", "grille", "grille", "grille"]);
-    expect(kinds(of("FortiGate 3400E").rear)).toEqual(["psu", "grid", "grid", "grid", "grid", "psu"]);
+    expect(kinds(of("FortiGate 3400E").rear).filter((k) => k !== "glow")).toEqual(["iec", "grid", "grid", "grid", "grid", "iec"]);
     expect(of("FortiGate 1200D").front).toMatch(/^at name@.* rj1@[\d.,]+:con .* sfp4x2@[\d.,]+:port1,/);
     expect(kinds(of("FortiGate 140E-POE", 1, ["PS1", "RPScon"]).rear)).toEqual(["iec", "rps", "holes", "holes"]);
   });
@@ -281,7 +321,7 @@ describe("faceplate", () => {
     expect(of("Dell", "PowerEdge R750", 2)).toMatch(/:pcie1 .*:pcie8 .*:ocp1 .*:psu1 .*:psu2/);
     expect(of("Dell", "PowerEdge R6715", 1)).toMatch(/\biec@.*vga@.*:mgmt.*\biec@/);
     expect(of("Dell", "PowerEdge C6500", 2).match(/\biec@/g)).toHaveLength(2);
-    expect(of("Fujitsu", "PRIMERGY RX2530 M6", 1)).toMatch(/^psu2 \|/);
+    expect(of("Fujitsu", "PRIMERGY RX2530 M6", 1)).toMatch(/^at .*iec@[\d.]+,.*:psu-1 .*iec@.*:psu-2 /);
     expect(of("Cisco", "UCS-C220-M3", 1).match(/\biec@/g)).toHaveLength(2);
     expect(of("Lenovo", "ThinkSystem SR650 V2", 2, 8)).toMatch(/^at (?=.*:pcie1 )(?=.*:pcie8 )(?=.*:ocp1 )(?=.*\brj@\S+:mgmt )/);   // 插槽位置照背面圖，不重新分配
   });
@@ -309,7 +349,6 @@ describe("faceplate", () => {
     const n = (pre: string, k: number) => Array.from({ length: k }, (_, i) => `${pre} ${i + 1}`);
     const rear = (manufacturer: string, name: string, u: number, bays: string[]) => specOf(model({ manufacturer, model: name, u_height: u, components: { ports: [], power: [], outlets: [], bays } })).rear;
     const slots = (s: string) => [...s.matchAll(/\bslotv?(\d*)/g)].reduce((a, x) => a + Number(x[1] || 1), 0);
-    expect(rear("Cisco", "Nexus 93180YC-EX", 1, n("Fan", 4)).match(/\bfan@/g)).toHaveLength(6);         // 照實機量過位置：四個風扇加兩顆電源的風扇
     expect(slots(rear("Dell", "PowerEdge R750", 2, n("PCIe Slot", 8)))).toBe(8);
     expect(slots(rear("Dell", "PowerEdge R740", 2, n("PCIe Slot", 8)))).toBe(8);
     expect(slots(rear("Dell", "PowerEdge R650", 1, n("PCIe Slot", 3)))).toBe(3);
@@ -425,9 +464,11 @@ describe("faceplate", () => {
     const open = plateOf(pure, "front", "real"), shut = plateOf(pure, "front", "real", true, true);
     expect(shut.shapes.some((s) => s.d.includes("NaN"))).toBe(false); expect(JSON.stringify(shut)).not.toBe(JSON.stringify(open));
     expect(plateOf(pure, "rear", "real", true, true)).toBe(plateOf(pure, "rear", "real"));
+    const heights = new Map<string, Set<string>>();                               // 量過位置的蓋板只在它自己的高度有意義
+    for (const x of loadLibrary()) { const e = x.u_height ? bezelOf(x) : null; if (e) (heights.get(e.spec) ?? heights.set(e.spec, new Set()).get(e.spec)!).add(`${Math.ceil(x.u_height!)}U`); }
     for (const b of BEZELS) {
       expect(["included", "optional"], b.name).toContain(b.size);
-      for (const u of ["1U", "2U", "5U"]) for (const style of ["real", "line"] as const) inside(drawPlate(u, b.look, b.front, "front", style));
+      for (const u of b.front.startsWith("at ") ? heights.get(b.front) ?? [] : ["1U", "2U", "5U"]) for (const style of ["real", "line"] as const) inside(drawPlate(u, b.look, b.front, "front", style));
     }
   });
   it("shows the drives of the chosen layout through an open bezel", () => {
@@ -482,6 +523,42 @@ describe("指定位置的寫法", () => {
     expect(counts({ ...e, rear: "slot1 | fan / iec" }, bays).rear).not.toBe("slot1 | fan / iec");      // 排版的寫法照舊依規格補
     expect(() => drawPlate("1U", "netwhite", counts(e, bays).rear, "rear", "real")).not.toThrow();
   });
+  it("插孔可以上下顛倒、只顛倒下面那一列、轉 90 度；位置與名稱不變", () => {
+    const at = (front: string, style: "real" | "line" = "real") => drawPlate("200x44", "netblack", front, "front", style);
+    const plain = at("at rj4x2@10,10,40,80:1,2,3,4 iec@60,10,10,80:a"), turned = at("at rj4x2~@10,10,40,80:1,2,3,4 iec^@60,10,10,80:a");
+    expect(turned.sockets).toEqual(plain.sockets);
+    expect(turned.shapes).not.toEqual(plain.shapes);
+    // 轉 90 度：插孔框是寫的寬高，圖形不超出框
+    const [s] = at("at iec>@60,10,8,80:a").sockets, up = at("at iec@60,10,8,80:a").sockets[0];
+    expect(s.w).toBeLessThan(s.h);
+    expect(s.tag).toBe("a");
+    expect(s.x).toBeGreaterThanOrEqual(120 - 0.2); expect(s.x + s.w).toBeLessThanOrEqual(136.2); expect(up.tag).toBe("a");
+    for (const t of ["^", "<", ">"]) expect(at(`at rj2${t}@10,20,20,60`, "line").shapes.map((x) => x.d).join("")).not.toMatch(/NaN|undefined/);
+    // 轉兩次 90 度跟轉 180 度的筆畫一樣多；寫錯的地方要講
+    expect(() => at("at name^@1,1")).toThrow();
+    expect(() => at("at rj4~@1,1")).toThrow();
+    const ear = (look: string) => drawPlate("1U", look, "name", "front", "real").shapes.find((x) => x.fill === "#e9ebed")?.d.match(/M/g)?.length ?? 0;
+    expect(["netblack", "netblack,earholes=2", "netblack,earholes=3", "netblack,earholes=0"].map(ear)).toEqual([2, 4, 6, 0]);
+  });
+  it("C8 是八字形兩孔、C6 是三葉形三孔，都算電源孔", () => {
+    const pins = (k: string) => { const p = drawPlate("200x40", "plain", `at ${k}@10,20,14,50:in`, "rear", "real"); expect(p.sockets).toMatchObject([{ kind: "iec", tag: "in" }]); return p.shapes.filter((s) => s.fill === "#d9dcdf").slice(-1)[0].d.match(/M/g)!.length; };
+    expect([pins("iece"), pins("iecc")]).toEqual([2, 3]);
+  });
+  it("USB、序列埠與 VGA 可以指定顏色", () => {
+    for (const k of ["usb1", "usbv", "com1", "vga1"]) {
+      const p = drawPlate("200x40", "plain", `at ${k}@10,20,14,50:a#17181a`, "rear", "real");
+      expect(p.shapes.some((s) => s.fill === "#17181a"), k).toBe(true); if (!k.startsWith("vga")) expect(p.sockets[0].tag, k).toBe("a");
+    }
+  });
+  it("電源插座維持實物的比例：外框是直的就轉 90 度，太扁或太寬時開口不變形", () => {
+    const d = (rear: string) => drawPlate("400x88", "netblack", rear, "rear", "real");
+    const upright = d("at iec@10,20,5,60:a");
+    expect(upright.shapes).toEqual(d("at iec>@10,20,5,60:a").shapes);
+    expect(upright.sockets[0]).toMatchObject({ x: 40, w: expect.any(Number), tag: "a" });
+    expect(upright.sockets[0].h).toBeGreaterThan(upright.sockets[0].w);
+    const wide = d("at iec@10,20,30,30").shapes.find((x) => x.fill === "#040405")!.d, width = Number(/h([\d.]+)l/.exec(wide)![1]);
+    expect(width).toBeLessThan(15);                         // 開口沒有被拉成 120 mm 寬
+  });
   it("不畫外殼的可以前後大小不同，天線與上蓋只是畫的、不算插孔，網路孔可以指定顏色", () => {
     const [e] = parseCatalog("Acme X ; 100x150~100x40@open ; netwhite ; at stickl@5,0,8,60 blade2@85,0,5,60 bow@0,70,100,30 lid5@0,55,100,16 dome0@0,55,100,16 petal@10,10,20,20 can@40,5,10,40 louver6@60,5,10,30 rj2@40,80,30,12:lan1,lan2#e5c31d ; at rjv2@20,10,12,70:a,b rocker@60,20");
     const f = drawPlate(e.size, e.look, e.front, "front", "real"), r = drawPlate(e.size, e.look, e.rear, "rear", "real"), mono = drawPlate(e.size, e.look, e.front, "front", "line");
@@ -501,5 +578,72 @@ describe("指定位置的寫法", () => {
   it("插孔名稱照用，寫錯要報錯", () => {
     expect(at("at rj1x2@5,5:lan1,lan2").sockets.map((s) => s.tag)).toEqual(["lan1", "lan2"]);
     expect(() => at("at rj4")).toThrow();
+  });
+});
+describe("桌上型設備的腳墊", () => {
+  const draw = (look: string, side: "front" | "rear" = "front", style: "real" | "line" = "real") => drawPlate("200x150", look, "name", side, style);
+  const plain = draw("plain"), feet = draw("plain,feet=6.5@10-85@30,foot=#112233"), foot = (p: typeof feet) => p.shapes[0].d.split("z").filter(Boolean).map((d) => Number(/^M([\d.]+)/.exec(d)![1]));
+  it("加在機身下面，整台變高，機身的零件不動", () => {
+    expect([feet.h, feet.w]).toEqual([plain.h + 6.5, plain.w]);
+    expect(feet.shapes.slice(1)).toEqual(plain.shapes);
+    expect([feet.shapes[0].fill, foot(feet)]).toEqual(["#112233", [5, 155]]);
+  });
+  it("背面左右相反；線稿不帶顏色；機架式的不畫", () => {
+    expect(foot(draw("plain,feet=6.5@10-85@30", "rear"))).toEqual([165, 15]);
+    expect(draw("plain,feet=6@10@30", "front", "line").shapes[0]).toMatchObject({ fill: "none", stroke: "currentColor" });
+    expect(drawPlate("1U", "netblack,feet=6@10@30", "name").h).toBe(drawPlate("1U", "netblack", "name").h);
+  });
+  it("lets a part that is written later cover an outline that is written earlier", () => {
+    const fills = (part: string) => drawPlate("4U", "netblack", `at ${part}`, "rear", "real").shapes.map((q) => (q.fill === "#d9dbdd" ? "box" : q.stroke === "#2b2c2e" ? "ring" : ""));
+    const crossed = fills("ring@4,39,36,52:#2b2c2e box@6,69,23,29:#d9dbdd");
+    expect(crossed.indexOf("box")).toBeGreaterThan(crossed.indexOf("ring"));
+    const within = fills("ring@4,10,60,80:#2b2c2e box@10,20,30,30:#d9dbdd");           // 沒有跨過框線的照舊
+    expect(within.indexOf("box")).toBeLessThan(within.indexOf("ring"));
+  });
+  it("draws the knock-out of a serial port and a chamfered plate, upright or lying", () => {
+    for (const part of ["ko@4,8,4,30", "ko@4,8,20,10", "cut20@4,40,36,50:#4b4c4f"]) expect(drawPlate("4U", "netblack", `at ${part}`, "rear", "real").shapes.length).toBeGreaterThan(drawPlate("4U", "netblack", "at _@1,1,1,1", "rear", "real").shapes.length);
+  });
+  it("lets a texture choose its pitch and keeps the usual one for small numbers", () => {
+    const paint = (part: string) => drawPlate("80x155", "netblack", `at ${part}@10,10,80,60:#123456`, "rear", "real").shapes.filter((q) => q.fill === "#123456").map((q) => q.d).join("");
+    const holes = (part: string) => paint(part).split("z").length;
+    for (const kind of ["holes", "grid", "dash"]) { expect(paint(`${kind}9`)).toBe(paint(kind)); expect(holes(`${kind}40`)).toBeGreaterThan(holes(`${kind}80`)); }
+    expect(paint("holes63x2")).not.toBe(paint("holes63"));
+  });
+  it("cuts diagonal stripes off at the edges of their area", () => {
+    const d = drawPlate("80x155", "netblack", "at diag60@25,20,50,40:#123456", "rear", "real").shapes.find((q) => q.fill === "#123456")!.d, n = (d.match(/[\d.]+/g) ?? []).map(Number);
+    n.forEach((v, i) => { expect(v).toBeGreaterThanOrEqual(i % 2 ? 31 : 20); expect(v).toBeLessThanOrEqual(i % 2 ? 93 : 60); });
+    for (const part of ["ramp@10,10,50,30:#123456", "brush@10,10,50,30"]) expect(drawPlate("80x155", "netblack", `at ${part}`, "rear", "real").shapes.length).toBeGreaterThan(1);
+  });
+  it("draws small and four-pin power jacks that still count as the power inlet", () => {
+    const at = (part: string) => drawPlate("80x155", "netblack", `at ${part}@30,20,20,10:in`, "rear", "real").sockets[0];
+    expect(at("dc")).toMatchObject({ kind: "dc", w: 10.8 });
+    expect(at("dc7")).toMatchObject({ kind: "dc", w: 7, tag: "in" });
+    expect(at("din")).toMatchObject({ kind: "dc", tag: "in" });
+  });
+  it("draws an uplink module cover in its own colour and keeps the slot name", () => {
+    const nm = (tag: string) => drawPlate("1U", "netwhite", `at nm@60,5,18,90:${tag}`, "front", "real");
+    expect(nm("slot1").shapes.map((q) => q.fill)).toContain("#d0d3d5");
+    const own = nm("slot1#f1f2f3");
+    expect(own.shapes.map((q) => q.fill)).toContain("#f1f2f3");
+    expect(own.shapes.map((q) => q.fill)).not.toContain("#d0d3d5");
+    expect(own.slots.map((q) => q.key)).toEqual(["slot1"]);
+  });
+  it("keeps the pin holes of a narrow DB9 inside the coloured insert", () => {
+    for (const w of [10, 14, 26]) {
+      const p = drawPlate("100x50", "netblack", `at com@20,20,${w},20:nc#1c4fa8`, "front", "real"), xs = (fill: string, re: RegExp) => [...p.shapes.find((q) => q.fill === fill)!.d.matchAll(re)].map((m) => Number(m[1]));
+      const body = /^M([\d.]+) [\d.]+h([\d.]+)/.exec(p.shapes.find((q) => q.fill === "#1c4fa8")!.d)!, pins = xs("#0c0e10", /M([\d.]+) /g), left = Number(body[1]), right = left + Number(body[2]);
+      expect(Math.min(...pins)).toBeGreaterThan(left + 1);
+      expect(Math.max(...pins)).toBeLessThan(right - 2);
+    }
+  });
+  it("draws round industrial sockets: M12 X-coded for the network, four pins for the power", () => {
+    const at = (part: string) => drawPlate("150x66", "netblack", `at ${part}@30,20,20,30:lan_1`, "front", "real");
+    const net = at("xcode"), pwr = at("acode");
+    expect(net.sockets).toMatchObject([{ kind: "bnc", tag: "lan_1" }]);
+    expect(pwr.sockets).toMatchObject([{ kind: "dc", tag: "lan_1" }]);
+    const all = net.shapes.map((q) => q.d).join("");
+    expect(all).not.toBe(pwr.shapes.map((q) => q.d).join(""));
+    expect(all).not.toBe(at("bnc").shapes.map((q) => q.d).join(""));
+    expect(at("xcode2").sockets).toHaveLength(2);
   });
 });

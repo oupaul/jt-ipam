@@ -11,7 +11,12 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import CurrentUser, require_admin, require_object_perm
+from app.api.v1.dependencies import (
+    CurrentUser,
+    no_readonly_reveal,
+    require_admin,
+    require_object_perm,
+)
 from app.core.db import get_session
 from app.core.sqlin import in_values
 from app.models.address import IPAddress
@@ -23,6 +28,7 @@ from app.services.rack import (
     RACK_REF_WIDTH_MM,
     RACK_REF_WIDTH_PX,
     RACK_SLOTS,
+    SIDE_KINDS,
     brace_levels,
     floor_default_mm,
     has_open_top,
@@ -55,6 +61,8 @@ def _floor_px(rack) -> float:  # type: ignore[no-untyped-def]
     per_mm = v_px_per_mm(kind)      # 層架寬高同一個比例，機櫃沿用 1U＝28px
     if mm is None and dflt is not None:
         return dflt * per_mm
+    if kind == "desk":
+        return 0.0                  # 第 1 層就是地板
     if kind == "kallax":
         return float(mm or 0) * per_mm
     px = float(mm) * per_mm if mm else 0.0
@@ -67,7 +75,8 @@ def _size(rack) -> tuple[float, list[float]]:  # type: ignore[no-untyped-def]
                            getattr(rack, "width_mm", None),
                            getattr(rack, "row_height_mm", None),
                            getattr(rack, "level_heights", None),
-                           getattr(rack, "u_height", None))
+                           getattr(rack, "u_height", None),
+                           getattr(rack, "board_mm", None))
 
 router = APIRouter(prefix="/racks", tags=["racks"])
 
@@ -89,6 +98,7 @@ class RackDeviceSlot(StrictModel):
     rack_vslot: int = 0
     rack_vslot_span: int = RACK_SLOTS
     rack_ears: bool = True
+    on_edge: bool = False
     front_bezel: bool | None = None      # 可拆的前蓋板：None＝照型號預設
     front_layout: str | None = None      # 硬碟配置：None＝照型號預設
     rear_layout: str | None = None
@@ -99,6 +109,38 @@ class RackDeviceSlot(StrictModel):
     photo: dict[str, Any] | None = None
     # 裝了哪些擴充卡：[{id, bay_key, kind, height, name, ports: [{type, media}]}]，設備圖把卡畫在插槽裡
     cards: list[dict[str, Any]] = []
+
+
+class RackSideDevice(StrictModel):
+    """直立裝在側邊走線空間的裝置（長條 PDU）：不佔 U 位。左右從 `rack_face` 那一面看。"""
+    device_id: uuid.UUID
+    name: str
+    type: str
+    vendor: str | None
+    model: str | None
+    primary_ip: str | None
+    rack_face: str
+    side_mount: str
+    side_col: int                   # 第幾排，0 靠立柱
+    side_u: int                     # 下緣在第幾 U
+    side_len: int                   # 佔幾 U 高
+    side_flip: bool                 # 電源線那一端朝下
+    photo: dict[str, Any] | None = None
+
+
+class RackTopDevice(StrictModel):
+    """放在機櫃頂端的裝置（零食包、小主機）：不佔 U 位。左右從 `rack_face` 那一面看。"""
+    device_id: uuid.UUID
+    name: str
+    type: str
+    vendor: str | None
+    model: str | None
+    primary_ip: str | None
+    rack_face: str
+    u_size: int                     # 沒選型號時的高度；有型號就照實際大小畫
+    rack_slot: int
+    rack_slot_span: int
+    photo: dict[str, Any] | None = None
 
 
 class RackReservationSlot(StrictModel):
@@ -142,6 +184,9 @@ class RackDiagram(StrictModel):
     render_top_px: float = 0.0
     # 表面顏色（沒有顏色選項的型態是 None）
     finish: str | None = None
+    # 辦公桌的桌腳：fixed／adjustable（其他型態是 None）
+    leg_type: str | None = None
+    casters: bool | None = None
     # KALLAX 有幾欄（其他型態是 1）與內隔板的寬 px
     render_cols: int = 1
     render_divider_px: float = 0.0
@@ -149,13 +194,20 @@ class RackDiagram(StrictModel):
     numbering: str = "top-down"
     face: str = "front"
     devices: list[RackDeviceSlot]
+    side_devices: list[RackSideDevice] = []
+    top_devices: list[RackTopDevice] = []
     reservations: list[RackReservationSlot] = []
     conflicts: list[dict[str, Any]]    # 同一 U 被多 device 佔用 / 越界
 
 
 
-async def _group_info(session: AsyncSession, devices: list[Any], rack_id: uuid.UUID) -> dict[uuid.UUID, dict[str, Any]]:
-    """機櫃裡的裝置群組成員 → 群組資訊；不在這個機櫃的成員依機櫃彙總（沒放機櫃的另外算）。"""
+async def _group_info(session: AsyncSession, devices: list[Any], rack_id: uuid.UUID, *,
+                      vis_dev: set[uuid.UUID] | None = None,
+                      vis_rack: set[uuid.UUID] | None = None) -> dict[uuid.UUID, dict[str, Any]]:
+    """機櫃裡的裝置群組成員 → 群組資訊；不在這個機櫃的成員依機櫃彙總（沒放機櫃的另外算）。
+
+    `vis_dev`：看得到的裝置（None＝全部）。別的機櫃裡看不到的成員不算、也不說在哪一座。
+    `vis_rack`：看得到的機櫃；成員看得到、放的機櫃看不到時不列那一座。"""
     from app.models.device_group import DeviceGroup
     gids = {d.group_id for d in devices if getattr(d, "group_id", None)}
     if not gids:
@@ -164,6 +216,8 @@ async def _group_info(session: AsyncSession, devices: list[Any], rack_id: uuid.U
         select(DeviceGroup).where(in_values(DeviceGroup.id, gids)))).scalars().all()}
     members = (await session.execute(select(Device.id, Device.group_id, Device.rack_id).where(
         in_values(Device.group_id, gids)))).all()
+    if vis_dev is not None:
+        members = [m for m in members if m[2] == rack_id or m[0] in vis_dev]
     other_racks = {r for _i, _g, r in members if r and r != rack_id}
     rack_names = dict((await session.execute(select(Rack.id, Rack.name).where(
         in_values(Rack.id, other_racks)))).all()) if other_racks else {}
@@ -172,7 +226,7 @@ async def _group_info(session: AsyncSession, devices: list[Any], rack_id: uuid.U
         mine = [m for m in members if m[1] == gid]
         away: dict[uuid.UUID, int] = {}
         for _i, _g, r in mine:
-            if r and r != rack_id:
+            if r and r != rack_id and (vis_rack is None or r in vis_rack):
                 away[r] = away.get(r, 0) + 1
         per_group[gid] = {"total": len(mine), "unracked": sum(1 for m in mine if not m[2]),
                           "elsewhere": [{"rack_id": str(r), "rack_name": rack_names.get(r), "count": n}
@@ -195,7 +249,7 @@ async def _photos(session: AsyncSession, devices: list[Any]) -> dict[uuid.UUID, 
     out = {}
     for m in (await session.execute(select(DeviceModel).where(in_values(DeviceModel.id, ids)))).scalars():
         # 沒有上傳照片的也要回：前端用型號的規格畫設備圖
-        out[m.id] = {"id": str(m.id), "full_depth": m.full_depth, **{s: image_path(m, s) is not None for s in ("front", "rear")}}
+        out[m.id] = {"id": str(m.id), "name": f"{m.manufacturer} {m.model}", "full_depth": m.full_depth, **{s: image_path(m, s) is not None for s in ("front", "rear")}}
     return out
 
 
@@ -223,6 +277,8 @@ async def rack_diagram(
         ).scalars().all()
     )
 
+    from app.services.permission import visible_ids
+
     # 拼 primary IP（如果有）
     primary_ip_ids = [d.primary_ip_id for d in devices if d.primary_ip_id]
     ip_map: dict[uuid.UUID, str] = {}
@@ -238,11 +294,13 @@ async def rack_diagram(
     # 沒設 primary_ip 的裝置：退而求其次，抓任一掛在該裝置的 IP（tooltip 也能顯示 IP）
     no_primary = [d.id for d in devices if not d.primary_ip_id]
     fallback_ip: dict[uuid.UUID, str] = {}
-    if no_primary:
+    vis_ip = await visible_ids(session, user=_user, object_type="ip") if no_primary else None      # 主要 IP 以外的位址照 IP 的權限
+    if no_primary and (vis_ip is None or vis_ip):
         fb_rows = (
             await session.execute(
                 select(IPAddress)
-                .where(IPAddress.device_id.in_(no_primary))  # bounded: devices in one rack
+                .where(IPAddress.device_id.in_(no_primary),  # bounded: devices in one rack
+                       *([] if vis_ip is None else [in_values(IPAddress.id, vis_ip)]))
                 .order_by(IPAddress.ip)
             )
         ).scalars().all()
@@ -250,7 +308,9 @@ async def rack_diagram(
             if ip.device_id is not None and ip.device_id not in fallback_ip:
                 fallback_ip[ip.device_id] = str(ip.ip).split("/")[0]
 
-    group_info = await _group_info(session, devices, rack_id)
+    group_info = await _group_info(session, devices, rack_id,
+                                   vis_dev=await visible_ids(session, user=_user, object_type="device"),
+                                   vis_rack=await visible_ids(session, user=_user, object_type="rack"))
     photos = await _photos(session, devices)
     from app.services.device_cards import cards_of_many
     cards = await cards_of_many(session, {d.id for d in devices if d.device_model_id})      # 一次查完整座機櫃
@@ -264,7 +324,26 @@ async def rack_diagram(
     # 可放的位置數：層架比 u_height 多一個（最上面那片板的上面）
     _limit = placeable_levels(getattr(rack, "kind", None), rack.u_height)
 
+    side: list[RackSideDevice] = []
+    on_top: list[RackTopDevice] = []
     for d in devices:
+        if d.side_mount == "top" and getattr(rack, "kind", "rack") in SIDE_KINDS:
+            on_top.append(RackTopDevice(
+                device_id=d.id, name=d.name, type=d.type, vendor=d.vendor, model=d.model,
+                primary_ip=ip_map.get(d.primary_ip_id) if d.primary_ip_id else fallback_ip.get(d.id), rack_face=d.rack_face or "front",
+                u_size=d.u_size or 1, rack_slot=d.rack_slot or 0, rack_slot_span=d.rack_slot_span or RACK_SLOTS,
+                photo=photos.get(d.device_model_id) if d.device_model_id else None))
+            continue
+        if d.side_mount and getattr(rack, "kind", "rack") in SIDE_KINDS:
+            lo, size = d.side_u or 1, d.side_len or rack.u_height
+            side.append(RackSideDevice(
+                device_id=d.id, name=d.name, type=d.type, vendor=d.vendor, model=d.model,
+                primary_ip=ip_map.get(d.primary_ip_id) if d.primary_ip_id else fallback_ip.get(d.id), rack_face=d.rack_face or "rear",
+                side_mount=d.side_mount, side_col=d.side_col, side_u=lo, side_len=size, side_flip=d.side_flip,
+                photo=photos.get(d.device_model_id) if d.device_model_id else None))
+            if (over := lo + size - 1 - rack.u_height) > 0:
+                conflicts.append({"type": "side_too_long", "device_id": str(d.id), "name": d.name, "over": over})
+            continue
         if d.u_position is None or d.u_size is None:
             # 未設定 U 位的設備不畫；給 conflict 報告
             conflicts.append({
@@ -314,7 +393,7 @@ async def rack_diagram(
                 rack_slot_span=span,
                 rack_vslot=int(getattr(d, "rack_vslot", 0) or 0),
                 rack_vslot_span=int(getattr(d, "rack_vslot_span", RACK_SLOTS) or RACK_SLOTS),
-                rack_ears=d.rack_ears, front_bezel=d.front_bezel, front_layout=d.front_layout, rear_layout=d.rear_layout,
+                rack_ears=d.rack_ears, on_edge=d.on_edge, front_bezel=d.front_bezel, front_layout=d.front_layout, rear_layout=d.rear_layout,
                 group=group_info.get(d.id),
                 photo=photos.get(d.device_model_id) if d.device_model_id else None,
                 cards=cards.get(d.id, []),
@@ -363,6 +442,8 @@ async def rack_diagram(
         render_board_px_list=boards,
         render_top_px=top_px,
         finish=normalize_finish(kind, getattr(rack, "finish", None)),
+        leg_type=(rack.leg_type or "fixed") if kind == "desk" else None,
+        casters=bool(rack.casters) if kind == "desk" else None,
         render_cols=kallax_columns(getattr(rack, "width_mm", None)) if kind == "kallax" else 1,
         render_divider_px=(KALLAX_DIVIDER_MM * RACK_REF_WIDTH_PX / RACK_REF_WIDTH_MM
                            if kind == "kallax" else 0.0),
@@ -372,9 +453,10 @@ async def rack_diagram(
                                   rack.u_height,
                                   getattr(rack, "level_heights", None)),
         location_id=rack.location_id,
-        numbering=rack.numbering,
+        numbering="top-down" if kind == "desk" else rack.numbering,      # 桌面永遠在上面
         face=rack.face,
         devices=slots,
+        side_devices=side, top_devices=on_top,
         reservations=[RackReservationSlot.model_validate(r) for r in reserved],
         conflicts=conflicts,
     )
@@ -420,6 +502,7 @@ async def rack_embed_svg(
           "u_size": d.u_size, "rack_slot": d.rack_slot,
           "rack_slot_span": d.rack_slot_span, "rack_face": d.rack_face,
           "rack_vslot": d.rack_vslot, "rack_vslot_span": d.rack_vslot_span,
+          "side_mount": d.side_mount, "side_col": d.side_col, "side_u": d.side_u, "side_len": d.side_len,
           # 裝置群組：只帶名稱與總台數（別的機櫃在哪不放進對外的圖）
           "group": ({"id": groups[d.id]["id"], "name": groups[d.id]["name"], "total": groups[d.id]["total"]}
                     if d.id in groups else None)}
@@ -429,6 +512,7 @@ async def rack_embed_svg(
         row_height_mm=getattr(rack, "row_height_mm", None),
         level_heights=getattr(rack, "level_heights", None),
         board_mm=getattr(rack, "board_mm", None),
+        finish=rack.finish, leg_type=rack.leg_type, casters=bool(rack.casters),
     )
     return Response(
         content=svg,
@@ -480,7 +564,7 @@ async def get_rack_embed_ep(
     return _embed_out(await get_rack_embed(session))
 
 
-@admin_router.get("/rack-embed/token")
+@admin_router.get("/rack-embed/token", dependencies=[Depends(no_readonly_reveal)])
 async def reveal_rack_embed_token(
     user: CurrentUser, request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],

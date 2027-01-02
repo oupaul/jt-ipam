@@ -538,7 +538,7 @@ Heights, ports and power supplies of devices come from the
 Common models it does not have are added by the [jt-ipam project](https://github.com/jasoncheng7115/jt-ipam). Both sources are on GitHub and each is updated by the weekly
 check; when one cannot be reached, the other is still updated.
 
-- All realistic and line drawings are original work of the jt-ipam project, made from public product specifications. They are illustrations, not manufacturer images, and contain no vendor logos. Product names and trademarks belong to their owners and are used only to identify the models.
+- All realistic and line drawings are original work of the jt-ipam project, made with public product specifications and product photos as reference. They are illustrations, not manufacturer images, and contain no vendor logos. Product names and trademarks belong to their owners and are used only to identify the models.
 - Every update is checked automatically; nobody has to confirm it. When the height, number of ports, power supplies, outlets, weight or wattage becomes implausible, or a specification verified by jt-ipam would be undone, the installed data is kept and the model is listed at the top of the Models page.
 - The models and corrections added by jt-ipam are released under CC0 as well and can be used freely.
 - `jt-ipam.sh install` and `upgrade` import a bundled copy; no Internet access is needed.
@@ -608,7 +608,7 @@ Every run, successful or not, writes `/var/backups/jt-ipam/last-run`: the result
 
 The backup directory holds the database dump **and** `backend.env`, which contains the key that decrypts the secrets in that dump. Set a backup passphrase under **Admin → System Settings → Daily backup encryption** (at least 12 characters): from then on each day's backup is packed and encrypted into one file, `/var/backups/jt-ipam/jt-ipam-<date>.jtbak` (scrypt-derived key, AES-256-GCM in 1 MiB chunks; a truncated, reordered or modified file fails to decrypt), and the plain directory is removed. `last-run` records `encrypted=1`; while no passphrase is set, the diagnostics page and `doctor` warn.
 
-Keep the passphrase somewhere other than this host (a password manager): without it the backups cannot be decrypted. After changing it, older backups still need the passphrase they were made with. The decrypt tool needs only Python 3 and `cryptography` (`apt install python3-cryptography`), so it also works on a fresh machine before jt-ipam is reinstalled:
+Keep the passphrase somewhere other than this host (a password manager): without it the backups cannot be decrypted. After changing it, older backups still need the passphrase they were made with. The decrypt tool needs only Python 3 and `cryptography` (`apt install python3-cryptography`), so it also works on a fresh machine before jt-ipam is reinstalled. On a host where jt-ipam is installed the package is already there, nothing has to be installed:
 
 ```bash
 python3 /opt/jt-ipam/backend/app/services/backup_crypt.py decrypt \
@@ -677,6 +677,11 @@ One-shot upgrade via the unified script (git pull → backup → pip → stop wr
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
 # already pulled, skip git pull:  sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull
 ```
+
+> **Sites with a restricted network**: an upgrade needs outgoing HTTPS to `github.com`, `pypi.org` and `files.pythonhosted.org`. The packages of
+> the web UI come from `registry.npmjs.org`; without access to it, the prebuilt files of the same version from
+> `release-assets.githubusercontent.com` are used, or a file at hand given with `--frontend-tarball`. Behind a proxy, run
+> `sudo HTTPS_PROXY=http://<proxy>:<port> bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade`.
 
 The equivalent manual steps (run individually if needed):
 

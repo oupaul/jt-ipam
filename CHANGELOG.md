@@ -4,9 +4,380 @@ All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/); versions track
 `frontend/package.json` / `backend/app/version.py`.
 
-## [Unreleased]
+## [1.0.46] - 2027-01-02
+
+### Added
+- **Motherboard back panels**
+  - A new part: the serial console on an RJ45 socket. A light blue frame tells it apart from the network ports, and it takes a cable like any other port.
+  - 18 Supermicro boards, such as the A2SAV and X11SDW series, now show this socket.
+  - 724 more boards: 65 from Supermicro, 58 from Biostar, many ASUS, Gigabyte and Foxconn desktop boards of the years 2004 to 2018, the others are Advantech, Kontron, DFI, Commell, ECS, Fujitsu, Colorful, Sapphire, EVGA, Maxsun, MACHINIST, Zotac, Gigabyte server and workstation boards, Tyan, Intel and more.
+  - Two new parts: FireWire (IEEE 1394) and coaxial audio (S/PDIF RCA).
+  - A network port can be set to 100M.
+- **Graphics cards**: 648 more, 1,450 in total: Gigabyte, MSI, Sapphire, ASRock, PowerColor, Inno3D, Gainward, Palit, Zotac, Colorful, KFA2, PNY, EVGA, Sparkle and more.
+- **Cable picture: colors by VLAN**: set “Cable color” to “By VLAN” and every VLAN gets its own color, with one fixed color for trunks and one for cables without VLAN data; the key lists them. The menu appears when a port in the racks reports a VLAN. Pointing at a cable shows its VLAN too. A cable with different VLANs at its two ends is red, and the exported cable list has a VLAN column.
 
 ### Fixed
+- **Upgrading from 0.6.35 or earlier stopped half-way**: the data check of the upgrade took the conversion of the rack width field for lost data, ended with “upgrade data check failed” and left the site stopped. No data was lost. The check now follows the rules of the conversion. Three other intended clean-ups on the way from older versions (an address that moved to another device, a MAC wrongly marked as entered by hand, an online time that only came from ARP) are no longer reported either. Upgrades from versions before 0.4.79 failed earlier, while the existing data was listed, because the table of the power ports did not exist yet; this is corrected too. A site that stopped there only has to run the upgrade again with this version.
+- **Sites whose program folder belongs to root** (mostly installed with 0.4.x): an upgrade handed the folders for floor plan uploads and for the change of the site certificate, and the secret file of the Sunshine gateway, to root, so these functions did not work; the upgrade to this version corrects it. From 0.4.x the first run stops while the web pages are built, because the old upgrade script does not update Node.js; run the upgrade once more and it completes.
+- **Importing a large system export**: the web page could not import an export file over 16 MB, because nginx refused it. Files up to 512 MB work now, and an upgrade adjusts the nginx settings of an existing site. On a slow line, the upload and the download no longer stop after 15 seconds, and when the check of a file fails, the real reason is shown instead of always “wrong passphrase”. If another reverse proxy is in front of jt-ipam, raise its upload limit yourself.
+- **Lists that search while typing**: on a slow connection, the result of an earlier input no longer replaces the result of a later one (linking an IP to a device, device groups, maintenance windows, IP change assessment, services, relay nodes, war room and dashboard cards). In the IP change assessment, changing the old IP clears the record found for the previous one, so it can no longer be used by mistake. When several overlapping subnets contain the new IP, the choices show the description, section and unit, and a changed new IP asks again.
+- **Pins**: when they cannot be loaded, this no longer counts as “no pins” and overwrites them; signing in with another account in the same tab no longer shows the pins of the previous one. When the settings of a dashboard card cannot be saved, its window stays open and says so; pinning several subnets in a row no longer loses one of them.
+- **System export and import**: a connection without progress for 2 minutes stops with an explanation; the check can be cancelled; after choosing another file or passphrase the earlier result can no longer be applied; an import of only a part says so.
+- **“Replace” when importing a system export**
+  - Tables that could not be cleared are listed with the reason, instead of reporting a complete import.
+  - Task records and sign-in sessions in the export file are not imported, so the running import and the current sign-in are no longer cleared.
+  - References that were not restored (such as the primary IP of a device) are counted in full; changing the mode clears the earlier preview; a file that was imported needs a new check before it can be imported again.
+- **Importing a system export**
+  - When a row was not written, its references are no longer filled in afterwards; when merging, that used to change the row this machine already had.
+  - On the command line, an incomplete import (tables not cleared, references not restored, secrets not written) lists the reasons and ends with a failure code.
+  - All reasons are listed, not only the first few; when the record of the task cannot be reached for 5 minutes, the page stops waiting and says so. While the outcome is unknown, or after the staged file expired, “Apply” stays disabled and the reason is shown.
+  - A checked file can be imported only once, also when two windows apply it at the same moment. When the service is restarted or the database connection is lost while the data is being written, the page says that the data may have been imported already, instead of offering to import it again; an import that succeeded is no longer shown as failed when only its audit record could not be written, and the page says so.
+- **nginx settings during an upgrade**: hand-edited settings are examined more carefully; they are changed only when that is certain, otherwise they stay as they are and a hint says what to add. Working copies and backups get new names, so no file of the administrator is overwritten.
+- **Pins that were not saved are reported** and go back to what they were; a subnet pinned earlier in another tab is no longer overwritten.
+- **Changing the rack in the wiring diagram**: when loading fails, the previous rack is no longer left on the screen; when you change the rack or select another cable while a change is being saved, your selection is left alone. Undoing the placement of a wall outlet puts it back into the rack it was in before.
+- **Background tasks**: when the database restarts at the moment the final state is written, it is tried again until it is stored, so a task no longer stays “running”. Characters the database does not accept are replaced in the report; a report that cannot be stored at all is marked “No report” instead of looking as if nothing had failed. When rows of a CSV import were refused, the panel of background tasks lists how many and shows a warning icon, no longer just “Done”.
+- **Maintenance windows**: after a change of the scope, saving waits until the affected objects are counted and confirmed again; when they cannot be counted, the reason is shown.
+- **Expansion cards in the rack**: after the sockets of a built-in model were corrected, newly fitted cards use the corrected drawing; fitted cards stay as they are.
+- **Ports suggested by MAC address for boards and cards**: a run of consecutive MAC addresses fills only the network ports, no longer the serial ports.
+
+## [1.0.45] - 2027-01-02
+
+### Added
+- **Graphics cards**: the library in the card picker now has a “Graphics cards (GPU)” type with 800 cards, from GeForce, Quadro, RTX PRO, Radeon and Arc to data centre cards such as the H100 and L40S.
+  - The outputs (DisplayPort, HDMI, DVI, VGA, USB-C) are drawn on the bracket in their real order.
+  - A card that takes two to four slots covers the slots next to it, and those can no longer be used for other cards. The number of slots can be changed, for example after fitting a water block.
+  - The library can be filtered by type: graphics card, RJ45, SFP, QSFP, Fibre Channel, SAS and others.
+- **More motherboards**: over 5,000 models to choose from, up from 250, with a filter by maker.
+- **Zoom keeps the centre of the view**: in the wiring diagram, a single rack and a row of racks, instead of zooming towards the top left; the slider has “−” and “+” buttons in steps of 10%. A rack larger than 100% scrolls inside its frame, so the scroll bars stay in sight.
+- **Cables whose socket is not known** end in an unplugged plug in a dashed circle, different from the mark for an assumed socket; the legend shows it.
+- **Doors in the floor plan**: a door dragged to a wall docks there and opens into the room; the hinge can be on the left or on the right.
+- The cards of the rack page can be folded by clicking their title; each browser remembers it.
+- The size of a rack (width, depth and height) is shown when you point at it or click it in the floor plan.
+- During an export the page is covered and shows “Exporting” until the file is ready.
+
+### Changed
+- **Wiring diagram: cables end where the sockets are**
+  - With front and rear side by side, a cable goes straight to the side that has the socket. With only one side shown, the end that is on the other side is a label that says so.
+  - Onboard network ports, network cards and management ports are matched to their sockets by name, number of ports and consecutive MAC addresses.
+  - A bridge or a port that was renamed counts as the same network card, so a cable is no longer drawn twice.
+- **Wiring diagram: key and list**
+  - The key now lists the colour of each kind of cable.
+  - The list on the right can be folded away.
+  - The hints are at the bottom, with keys drawn as keys.
+- **Cables found automatically from MAC tables**
+  - Management ports (IPMI, iDRAC, iLO) are recognised by their own MAC address and connected.
+  - Ports that lead to another switch, and the addresses of virtual machines, no longer lead to a cable.
+  - The same network card seen on two switch ports becomes a suggestion instead of a cable.
+- **Cables found automatically from neighbours and MAC tables**: a socket that LLDP or CDP already shows connected elsewhere gets a suggestion instead of a second cable.
+- **Rack page**: racks can be enlarged to 250%, and the buttons have the same size as in the wiring diagram. A rack opened from the floor plan no longer has a second frame around it.
+
+### Security
+- Adding a location needs write permission for locations; write permission on a unit alone is no longer enough.
+- In the rack picture, a device without a primary IP shows only an address that the reader may see.
+- An MCP batch holds at most 50 messages, and each message counts towards the request limit.
+
+## [1.0.44] - 2027-01-01
+
+### Added
+- **Rack wiring diagram**: the “Wiring” button on the rack page draws the recorded cables on the real sockets of the device pictures.
+  - See: click a cable and its whole path lights up while the others fade; hover over a socket to see where it goes.
+  - Connect: click two sockets, or drag from one to the other. Enter a number to connect a whole row at once with numbered labels; if one of them cannot be connected, none is.
+  - Route: cables are spread over both sides of the rack and short jumpers go straight. Drag a cable to move it; the place is kept, and you can go back to automatic at any time.
+  - Look at network cables, at power cables or at both; the page starts with network cables.
+  - Power: click an outlet of a PDU or UPS, then the power supply of a server, and it is connected, with undo. Drag an end to move it, or unplug it. Each PDU has its own color, so you see at once whether both supplies of a server hang on the same one.
+  - An outlet that was only registered on a feed can be dragged to its socket on the PDU and is remembered; the feed and the device stay as they are.
+  - Click a device to see only its cables; the others fade and the list shows just those.
+  - Hold the space bar and drag to move the view, no matter what is under the pointer.
+  - Up to 8 racks at once, or front and rear side by side.
+  - Export as SVG, PNG and draw.io (devices and cables are objects you can edit, and cables follow a device you move), and the list as CSV, Excel, OpenDocument, Markdown or plain text.
+  - The page opens for viewing; administrators choose Edit to connect, move or drag cables and to change how they are drawn.
+  - Drag the end of a cable to another socket to move it, with undo.
+  - Cables to another rack go over the top, under the bottom or straight across, for all of them or one by one.
+  - A cable end whose socket is not known yet (hollow dot) can be dragged to the socket it is really in, with undo.
+  - Empty PCIe slots and the 5.25 and 3.5 inch bays at the front can be clicked too: install or change a network card or a drive cage right in the diagram.
+  - Ports that do not show which socket they are, such as eno1 on a server, are listed: click one, then its socket in the picture, and it is remembered. When only one socket is possible it is assumed and marked with an orange question mark.
+  - Cables found automatically, assumed sockets and unknown sockets each have their own mark, with a key.
+  - Devices whose model lists no ports, such as many storage systems, can be cabled on the sockets seen in the picture, and you can name the port while connecting.
+  - Devices that are not full depth show their rear panel when nothing is mounted behind them, so the sockets there can be used.
+  - Wooden, wire and angle iron shelves, KALLAX and LackRack are drawn as they are, with the cables outside the posts.
+  - Devices on top of the rack and vertical PDUs beside it are drawn as they are, and their sockets can be connected like any other.
+  - When zoomed in, choosing a cable in the list scrolls the picture to its end, and dragging a cable to the edge scrolls the picture along.
+- **Motherboard back panels**: self-built machines now show the network ports of their motherboard, and you can connect cables to them.
+  - Choose the board by model: 250 motherboards, 50 each for desktop, Mini-ITX, workstation, server and industrial, with the ports placed as in the manual or on photos (for example Supermicro X11SDV-8C+-TLN2F, ASRock Rack X570D4I-2T and Supermicro X13SAZ-F).
+  - For other boards there are 38 general back panels.
+  - Pick the closest one, then drag, add or delete parts in the picture and set port names and speeds until it matches the real board.
+  - Parts snap to their neighbours while you drag, with guide lines; hold Alt to place them freely.
+  - Search the templates by maker or model.
+  - A changed panel is remembered, so the next machine of the same kind can use it directly.
+  - When you change or replace a panel, ports with the same name and their cables stay. Sockets can also be matched to ports the system already has.
+  - Click the opening of the chassis on the device page or in the wiring diagram to choose one.
+  - **95 PC cases** in the model library with front and rear drawn like the real ones, for general, workstation, NAS and gaming builds: METALFISH S5 MAX, Lian Li, In Win, Cooler Master, Thermaltake, SilverStone, FSP, Jonsbo, Fractal Design, Phanteks, Corsair, NZXT, ASUS, Antec and others. Motherboard, expansion cards and bay accessories are chosen on the drawing.
+  - 68 chassis now have the position of their expansion slots or motherboard opening, so the sockets of a network card show up in the picture and can be connected.
+- **99 Innovision chassis**: rack-mount from 1U to 8U, tower, NAS (2 to 8 bays, including the NAS06J), wall-mount and GPU chassis with front and rear drawn like the real ones; chassis with a door can be shown closed.
+- **41 U-NAS models**: bare NAS chassis (NSC and HSC series) and complete desktop and rack units from 2 to 36 bays. The rack units and some desktop units have a front drawing only.
+- **More accessories for 5.25 and 3.5 inch bays**: card readers, front USB and audio panels, fan controllers, displays and drawers, drawn in the picture as well; the list can be searched.
+- **An office desk as a kind of rack**: companies without a rack can show the machines standing on or below a desk as they are.
+  - The places are the desk top and the floor below; devices stand side by side or stacked on both.
+  - Fixed or height-adjustable legs: when you change the height, the legs and the top move in the drawing and the devices keep their size; casters are optional.
+  - Top in light wood, walnut, white or black, frame in white, black or grey; 800 to 2000 mm wide, 600 to 1300 mm high.
+  - The rear view shows the cross beam and the cable tray; exports, embedded images, the wiring diagram, the floor plan and the AI chat know it too.
+- **Plan cabling from the AI chat and MCP**: for example "connect ports 1 to 16 of SW-01 to PP-A01, labels from A01-01".
+  - Ask what a device in a rack is connected to, which devices have no cable, which cables run between two racks and which ports are still free.
+  - "Any two free ports" works: the system picks them and lists them on the confirmation card. A cable with one end in a console port is pointed out.
+  - The cables are checked and listed first, and created together after you confirm; if one cannot be connected, none are created.
+  - It only adds cables and never moves or deletes one. Planning and creating need an administrator; a read-only MCP key can only look.
+
+### Changed
+- **Styled Excel and OpenDocument exports**: a dark heading row, grid lines, alternate row shading and column widths that fit the content; the heading row stays in view and has filters, printing fits one page wide in landscape, and numbers are stored as numbers. Lists from the rack and wiring pages also color the device type and the cable. This applies to the exports of every page.
+- **The wiring diagram stays smooth in full racks**: while you zoom, move the view or point at cables, the pictures of the devices are no longer drawn again each time.
+- **AI chat and MCP know the power cords of the wiring diagram**: a device shows which PDU or UPS and which socket each of its power supplies is plugged into, and a PDU shows what it supplies. Asking where something is in the web UI also finds the cards of the system settings and the switches of a page.
+- IP change assessment: assessing a PDU or UPS lists the devices plugged into it.
+- Rack page: the room and rack lists can be searched by typing, so sites with many rooms no longer need to scroll.
+- **Sites whose network does not allow npm can upgrade**: when `registry.npmjs.org` cannot be reached, the upgrade uses the prebuilt web UI of the same version from the GitHub release.
+  - When neither can be reached, a few lines say which address is blocked and what can be done, instead of pages of retries.
+  - Hosts without any Internet access can use a file at hand with `--frontend-tarball`.
+  - Sites behind a proxy: the setting in `sudo HTTPS_PROXY=… jt-ipam.sh upgrade` now also reaches git and pip.
+
+### Fixed
+- Embedded rack images use the colour set for the rack; they were always drawn in the default colour.
+- **A stricter sign-in** (from the source code review of this version; upgrading soon is recommended):
+  - The user name and password sign-in of the phpIPAM compatible API no longer accepts accounts that need two-factor authentication; use an API token created in the web interface. It also has the same rate limit as the web sign-in. Advisory: [GHSA-rmjm-mh9j-wg9h](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-rmjm-mh9j-wg9h).
+  - Wrong passwords sent at the same moment are all counted towards the lock. RADIUS is asked about the account that was found, also when signing in with an e-mail address.
+  - Signing out also works when the web UI and the API have different addresses; one sign-in request can be at most 1 MB.
+  - Signing in to LDAP with an e-mail address checks that the account found is the person the directory verified. Advisory: [GHSA-2pmj-8h79-mxf2](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-2pmj-8h79-mxf2).
+  - A SAML response must answer a sign-in started in the same browser and works once; a sign-in that is under way during the upgrade has to be started again. Opening jt-ipam from the portal of the identity provider starts a normal sign-in by itself.
+  - Wrong codes are no longer forgotten when the password is entered again; wrong passwords while changing the password, turning off two-factor authentication or creating recovery codes count as well and lock the account.
+  - Resetting a password or two-factor authentication, or signing a user out, also ends sign-ins that were not finished; resetting the administrator password on the command line signs out all devices.
+  - Codes and recovery codes work once even when sent twice at the same time; a session is revoked for reuse only when a real earlier token comes back.
+- **A security report with every version**: from this version on, every release carries a security report in English and Traditional Chinese: the results of the automated checks and tests, the exceptions for dependencies and when they end, the results of ZAP and CodeQL, the source code review, the regression tests of each published advisory, and what was not checked. The source code review is done by OpenAI Codex.
+- **Consoles** (from the source code review of this version):
+  - A console opened with an API token ends when the token is revoked or expires.
+  - While a remote file is being overwritten, the temporary file can only be read by its owner; if the original permissions cannot be set, the file is not replaced.
+  - A noVNC connection ends as soon as the browser is closed and no longer occupies a place.
+  - One instruction and the number of streams sent by a browser have a limit, in jt-ipam and in relay nodes (1.0.1).
+  - A relay node only connects to the address that was checked.
+  - When the last step of overwriting a remote file fails, no temporary file is left behind.
+  - Overwriting a remote file keeps its owner and group; if the group cannot be kept and others could then read it, the file is not replaced.
+  - SSH and SFTP with a password use only that password, never a key of the service account.
+  - Consoles of virtual machines are found by MAC address only within the same customer, and not when two machines share one.
+  - The display of the FreeRDP engine needs a cookie.
+- **Administration and tools** (from the source code review of this version):
+  - Read-only API tokens cannot read agent keys, the MCP key or embed tokens, nor download the private key of a certificate. Header values of webhooks are no longer shown after saving. Advisory: [GHSA-ggxv-8x3g-fg2h](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-ggxv-8x3g-fg2h).
+  - Tokens and webhook URLs of notification channels are no longer written to the audit log. Changes made earlier are still in it: if the audit log is forwarded to another system, replace them once.
+  - Changes to SSO settings, the AI triage of an IP and the AI analysis of a firewall change are now recorded in the audit log (they were not saved before).
+  - A grant for all firewalls or all clusters no longer shows devices and IPs the account has no permission for; maintenance schedules only answer for objects the account can see; device groups do not name racks, and the Cloudflare Tunnel layer does not show subnets, that the account cannot see.
+  - Network tools check the size of a network before expanding it, and the HTTP check does not download the content.
+  - Finding the next free IP is fast in very large subnets too.
+  - Checking a custom field against its pattern stops after two seconds; imported workbooks, GeoIP archives and uploads have size limits.
+  - Names in draw.io exports are always plain text.
+- **Installation and deployment** (from the source code review of this version):
+  - The TV link of the war room carries its token after the #, so it does not reach the log of the web server. Older links keep working, and their token is no longer logged.
+  - The scheduled updates of GeoIP, OUI, Recog and the model library can only write their own data.
+  - Agents refuse to update themselves to an older version (scan agent 1.24.2, RustDesk agent 1.4.2, relay node 1.0.2) and do not follow a redirect to another server; neither do their installers with the agent key. The install commands shown in the web UI only follow HTTPS redirects.
+  - An SNMP collection stops at 32 MB per query.
+  - Files with secrets are private from the moment they are created; the upgrade no longer runs Python of the service account as root. Advisory: [GHSA-4qv4-2fvj-jq93](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-4qv4-2fvj-jq93).
+  - `OUTBOUND_ALLOW_HOSTS`, which never limited anything, was removed. Use `OUTBOUND_ALLOW_PRIVATE=false` with `OUTBOUND_ALLOW_CIDRS`.
+  - Docker: the database uses an account that is not an administrator (new installations), the client address is taken from the connection, and the pages cannot be embedded by other sites.
+  - **Docker: uploaded floor plans are now kept in a volume.** They were lost when the containers were recreated. Save them before updating from an older version, see `deploy/docker/README.md`.
+- **AI and investigation** (from the source code review of this version):
+  - Accounts with only some subnets do not see data that is matched by address only when another customer, VRF or section has a larger network around it. This includes the virtual machine shown for an address or a device. Advisory: [GHSA-mfqh-5pfq-vq4p](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-mfqh-5pfq-vq4p).
+  - The next free address also skips addresses that were seen in use in a parent or child subnet of the same VRF.
+  - Investigating an address no longer shows accounts with only some subnets the monitoring, virtual machine, Kubernetes, Wazuh and DHCP data of the same address in an overlapping network.
+  - A local MCP connection (stdio) checks its token on every request and ends as soon as the token is revoked or expires.
+  - Confirming the same IP change draft again creates only one plan.
+  - Text that looks like a formula is exported to CSV as plain text.
+- **Backups and certificate agents** (from the source code review of this version; Linux agent 0.4.181 and Windows agent 1.3.2, updated automatically):
+  - The daily backup is encrypted by the service account instead of root, and the backup directory belongs to root.
+  - When the backup passphrase cannot be read, the backup fails and the system check says so, instead of writing plain files.
+  - Restoring an encrypted backup always creates new private files, and a damaged file can no longer ask for excessive memory.
+  - The certificate agents prepare private files where only administrators can reach them and never open what somebody else put in the output directory; the Linux agent keeps its copies for the rollback in its own private directory. The Windows installer stops when its data folder was created by an ordinary user. Advisory: [GHSA-jw54-frpf-6q3h](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-jw54-frpf-6q3h).
+  - Private key files get their permissions before any content is written, the agent key no longer appears in the arguments of curl, and Zimbra files are staged in a new directory that belongs to root.
+- **Permissions are applied the same way everywhere** (from the source code review of this version; upgrading soon is recommended):
+  - A subnet takes the customer of its parent only within the same section. Creating a larger subnet used to move subnets without a customer in other sections as well. Advisory: [GHSA-hm8v-x78q-22p2](https://github.com/jasoncheng7115/jt-ipam/security/advisories/GHSA-hm8v-x78q-22p2).
+  - A grant on all racks, all locations or all customers covers the devices, subnets and sections that are really under them, so lists and single objects agree.
+  - Shared addresses, the representative and members in other racks of a device group are listed only when you may see them, and only those are counted.
+  - The name list of the war room and the sources of ISOinsight leases show only what the account may see.
+  - The “virtual machine” mark of an address or device no longer matches a machine of another customer with the same address range.
+  - Subnets in the topology always follow your subnet permissions, also for accounts that may read the infrastructure.
+- A failed package download during an upgrade left the site down: the packages are now fetched before the database or any service is touched, and when that fails the upgrade stops while the site keeps running.
+- If any step fails after the services were stopped, the backend and the scheduled jobs are started again.
+- Searchable device and IP lists: opening the same record for editing a second time could show an ID instead of the name, and fast typing could leave the results of an earlier search.
+- The AI chat could say a device has no cables although it does: the device details now include the cable on each port and its other end. `get_device` over MCP no longer lists empty port fields.
+
+## [1.0.43] - 2026-12-31
+
+### Changed
+- Device pictures load faster on racks with many brands: each brand has its own index, so loading another brand no longer rebuilds everything.
+
+### Fixed
+- Feed failure simulation: the title of the last card wrapped to two lines and pushed its number down; it is now “Load losing power”.
+
+## [1.0.42] - 2026-12-31
+
+### Added
+- **More models of five Taiwanese brands in the model library**, front and rear drawn from photos of the real devices.
+  - MSI: 1U, 2U and 4U rack servers and multi-node servers, 17 models.
+  - MiTAC: R1520G6, R2520G6 and M2810Z5 servers, 7 models.
+  - Tyan: Thunder and Transport servers, 16 models.
+  - Lanner: NCA network appliances, LEC and NCI industrial firewalls, 50 models.
+  - Wiwynn: SV328R server.
+- **Four new Taiwanese brands in the model library**, front and rear drawn from photos of the real devices; the few sides without a photo follow the maker's data sheet drawing.
+  - AAEON: FWS network appliances, BOXER fanless and AI computers, UP Xtreme, 24 models.
+  - ARBOR Technology: ARES, AEC, FPC and IEC industrial and edge AI computers, 14 models.
+  - Sintrones: ABOX, VBOX, SBOX, EBOX, RBOX and IBOX in-vehicle and railway computers, 30 models.
+  - Winmate: 2U rack computer and fanless industrial computers, 6 models.
+- Device pictures can show round M12 network sockets and four-pin round power sockets, so railway and in-vehicle devices look like the real ones.
+
+### Changed
+- Model library: the snack bags are found with the single character 「乖」, so results appear while typing.
+
+### Fixed
+- The pin holes of a narrow DB9 serial port in a device picture no longer lie outside the connector.
+
+## [1.0.41] - 2026-12-30
+
+### Added
+- **More Taiwanese brands in the model library**, front and rear drawn from photos of the real devices.
+  - Portwell: ANS network appliances, WEBS and PJAI industrial computers, 22 models.
+  - AEWIN: SCB network appliances, BIS, BAS and MIS servers, 32 models.
+  - IBASE: INA network appliances, AMI, ASB, CMI and EC industrial computers, 11 more models.
+
+### Fixed
+- **Many device pictures were missing when a whole row of racks was shown**: every model was read with its own request, and those above the request rate limit were left without a picture. They are now read together, and a rate-limited read is retried.
+- **A picture of your own did not fill the snack bag**: the white, grey or black background around a product photo is removed, so the print covers the whole bag. Pictures already uploaded do not have to be uploaded again.
+
+## [1.0.40] - 2026-12-30
+
+### Added
+- **The green snack bag of Taiwanese server rooms**: a generic "Green Snack Bag" in the model library, in 40g, 52g and 80g; searching for "snack" finds it.
+  - **Your own picture**: press "Use my own picture" in the device drawing of the device page. A photo is printed on the bag with folds, sealed ends and highlights; a picture with a transparent background is shown as it is.
+  - **Red or yellow bags**: you are asked once more before the picture is used.
+  - **Lying flat**: each size also comes lying flat, for a bag on another device.
+- **On top of the rack**: a new way to mount a device, also through the plus sign on the roof in the rack diagram. It takes no rack units, is drawn at its real size and is part of the exported pictures.
+- **Expiry date and replacement interval**: for UPS batteries, consumables, snack bags and other things that are replaced regularly.
+  - Notices 30 and 7 days before and on the day; the device list can be filtered by it.
+  - "Replaced" on the device page fills in the next expiry date from the interval.
+  - Can be set in bulk and imported from a file.
+
+### Changed
+- Model photos can be changed on the device page, without going to the model library.
+- The note on device drawings now says that they are made with public product specifications and product photos as reference.
+
+### Fixed
+- **Saved system settings take effect at once in every backend process**: for up to a minute, some requests still used the old settings, and reloading the page showed old and new values in turn. This concerned LLM and MCP, notification channels, audit forwarding, the approval policy for IP requests and the source precedence lists.
+- **The "Columns" menu fits into low windows**: when it opened upwards, its first rows were cut off and could not be clicked.
+- **Column order: dropping between two rows works**: the drag used to hang and the order was not saved.
+- On a slow connection, a column order or selection changed just now is no longer overwritten by the older settings that arrive late.
+
+### Security
+- Development tools only: `minimatch` 11.0.25 or later (GHSA-p9q2-3w37-w9wr). It is not part of the web UI that is served.
+
+## [1.0.39] - 2026-12-30
+
+### Added
+- **Supermicro models filled in**: 252 more models, all with realistic drawings.
+  - **Servers**: X11 to X14 and H12 to H14 in 1U, 2U, tower, edge and mini formats, plus GPU servers.
+  - **Multi-node and blade**: BigTwin, GrandTwin, FatTwin, SuperBlade, MicroBlade.
+  - **Storage and chassis**: SSG and ASG series, CSE chassis, JBODs.
+  - **Switches**: SSE series.
+  - **Corrections**: 21 existing drawings follow the photos now, mainly power inlet direction and drive trays.
+- **New model**: Minisforum HM50, with front and rear drawings.
+- **ASRock mini PCs**: 33 models of the DeskMini, DeskMeet, DeskSlim and Jupiter series, all with front and rear drawings.
+- **Printer models filled in**: 1,933 more models of 30 makers, all with realistic drawings.
+  - **Office printers**: laser, ink jet, ink tank, large format and multifunction models of HP, Brother, Epson, Canon, Pantum and Samsung.
+  - **Copiers**: FUJIFILM, Fuji Xerox, Ricoh, Konica Minolta, Canon, Kyocera, Sharp, Toshiba, Xerox, Lexmark, OKI, Riso.
+  - **Label, receipt and card printers**: TSC, GoDEX, Argox, Zebra, SATO, Bixolon, Citizen, Star and others.
+  - A few printers and copiers have no published view of the rear; it is drawn as a plain case without ports.
+- **Device drawings can be exported** as SVG, PNG and draw.io.
+  - Exports of a rack, a shelf or a whole room used to be plain coloured boxes; they now carry the drawings on screen, with drive layouts, expansion cards, bezels and stacking.
+  - The panel drawing on the device page and the zoom window of the model library also have an Export button, with front and rear on one sheet.
+  - In draw.io every device is an object of its own: it can be selected and moved, shows its name and model on hover, and keeps them in its data.
+- **HPE front bezels completed**: from 23 to 109 models, every generation redrawn from photos.
+  - **Servers**: ProLiant Gen8 to Gen12, DL20, DL560, DL580, DX360, DX385, ML350, Apollo 2000 and 4200, SimpliVity 380.
+  - **Storage**: MSA, Nimble, Alletra, Primera, 3PAR 9000 and 20000, StoreOnce. 37 of them showed only the bezel before; taking it off now shows the drives behind.
+- **Stack devices on the same shelf level**: the device form has a new "Stacking" choice for the device it stands on; the position comes from the real size of both.
+  - In the rack picture the upper device stands right on the lower one. When something is already on top, it goes to the right of it.
+  - It can sit on the left, in the centre (default) or on the right, aligned with the real edges of the two devices.
+  - When the stack would be higher than the level it is refused, with the space that is left.
+- **2.5G RJ45 and 1G SFP in the common expansion cards**: 1, 2 or 4 ports each, for PCIe and OCP slots.
+- **Feet of desktop devices**: drawn for more than 250 models (Synology, QNAP, mini PCs and others) and counted in the height on shelves. The outer size of 10 QNAP models follows the maker now.
+- **Take the front bezel off on the device page**: when a device has its bezel fitted, the front picture has a button to take it off or put it back. It changes only the picture, not the setting of the device.
+- **Shelf levels can be dragged into another order**: edit the rack, turn on "Different height per level" and drag the handle on the left, or use the arrow keys. For example, add a tenth level to a shelf with nine and drag it to the bottom.
+  - Devices and reserved space stay on their level, and what stands on top of the shelf stays on top. The list shows which level each one was.
+  - A level with devices on it cannot be dropped; the levels of a device that takes several stay together.
+  - API: `PATCH /racks/{id}` accepts `level_order`.
+- **Where the specifications and drawings are published**: the README and the website now link to the device specifications (CC0 1.0) and device drawings in the GitHub repository.
+
+### Fixed
+- **Exports of wood and wire shelves**: the right post was cut off. PNG exports of rooms with many racks came out blank when they exceeded the browser's size limit; the scale is now reduced automatically.
+- **Drive layouts**: the default layout of Dell R440 and R760 and Lenovo SR650 V2 and V3 was labelled with a different number of drives than the picture shows (R760: 24, drawn 16). The labels are corrected and real 24 x 2.5" and 4 x 3.5" layouts are added.
+- **Shelf pictures**: devices lower than their level floated slightly above the board; all of them stand on it now.
+- **Device page**: the text "common.colon" appeared under the model; times no longer break in the middle.
+- **Upgrade**: on a busy host the backend can take longer to start; the upgrade script no longer reports a failure after 90 seconds. It keeps waiting while the service is running, up to 5 minutes.
+- **Upgrade**: background jobs that run during an upgrade are interrupted, and a weekly one (for example the model library update) then waited another week; they are now run again when the upgrade is done.
+- **Adding a level to a shelf**: changing the number of levels put a device on top of the shelf into the new level; it now stays on top.
+- **Editing a device on a shelf**: a position that is not an even fraction became the full level on saving; it is now kept unless changed.
+- **Expansion cards in upright slots were drawn sideways**: the RJ45, SFP and QSFP sockets now stand upright with the card, with the latch on the side of the circuit board, and sit in the lower half of a full-height bracket as on real cards. This affects every model with vertical slots: desktop cases, tower servers, NAS and industrial PCs.
+- **GeneSys MINI-203B redrawn from photos**: the black block at the top left is gone, the serial port knock-outs are thin outlines, nothing crosses the power supply any more and its inlet faces the right way. MINI-201B, 202B, 204B, 205B and 206B got the same corrections.
+- **Outlines no longer run across the parts in front of them**: about 160 drawings, for example connector plates and labels on printers and storage devices.
+
+## [1.0.38] - 2026-12-29
+
+### Added
+- **IP change log can leave out DHCP**: tick "Exclude DHCP" to hide the changes of addresses inside DHCP ranges, with a current lease or a reservation, and the records reported by DHCP servers. The API parameter is `exclude_dhcp`.
+- **40G in the common expansion cards**: QSFP+ with one or two ports, for PCIe and OCP slots.
+
+### Fixed
+- **Source filter of the IP change log**: choosing Wazuh, SNMP, Kea and other sources beyond the first seven returned every record. All sources filter now.
+- **Rack diagram**: realistic drawings on shelves and side by side no longer show grey lines above and below the device.
+
+## [1.0.37] - 2026-12-29
+
+### Added
+- **Racks take upright devices** (migration 0282): a long PDU is mounted in the side channel of a rack and takes no rack units.
+  - Choose "Upright at the side" in the device form, or press the plus sign in the side channel of the rack diagram. Set the side, the column, the lowest unit, the length and which way the cord leaves.
+  - Up to three columns on each side. The rack diagram, the exports, the embedded picture and the AI assistant know the position. A PDU longer than the rack is recorded as it is and marked.
+- **Desktop devices can stand on their side**: a Mac mini or a DGX Spark class machine is drawn upright when "Standing on its side" is ticked.
+- **Realistic drawings on shelves and side by side**: devices on a shelf, in a KALLAX or sharing a rack unit are drawn at their real size, standing on the shelf.
+- **More models and drawings**
+  - Power: FT, Powercom, IDEAL, Delta, Ablerex, SUNBOX and Aten.
+  - Mail security and archiving: Softnext, Cellopoint, Openfind, HGiga, Nusoft and AboCom.
+  - Redrawn after a comparison with photos: Apple, machines of the DGX Spark class, Shuttle, Ubiquiti, Mellanox SX6012, and many Cisco, HPE, Aruba, Dell, Juniper, Fortinet, Palo Alto, Arista, Extreme, Huawei, APC, Eaton, industrial network and storage models.
+  - More than one hundred Axiomtek models, and corrections to the existing ones from the data sheets.
+  - Aruba has an entry of its own in the list of makers.
+  - About one thousand further models measured one by one on photos: AIC, Infortrend, ASUS, ASRock Rack, Gigabyte, Chenbro, QCT, NetApp, Everpure, Nvidia, ASUSTOR, QNAP, Synology and others. All drawings were compared with photos a second and a third time and about 600 details corrected.
+  - About 9,600 network cameras are drawn with the real housing of the maker instead of a generic shape: Vivotek, LILIN, AVTech, GeoVision, Hikvision, Dahua, Uniview, TVT, i-PRO, Bosch, Sony, Hanwha, Reolink, VIGI and others. Rears that no source shows keep the generic drawing.
+  - About 430 models that had only one side drawn have the other side too.
+  - The external bays of 128 rack cases are drawn where they are, and 89 doors and panels count as removable front bezels.
+- **More front bezels**: Dell PowerEdge of the 12th, 13th and 17th generation, VxRail, PowerProtect DP4400, PowerVault ME4, ME5 and MD, DR4100, NX3240, and Cohesity C5000. The drives behind show through the openings.
+- **Accessories for external 5.25" and 3.5" bays** (migration 0281): choose what is installed under "Expansion slots" on the device page, the same way as expansion cards. For administrators only.
+  - **Built-in accessories**: common hot-swap racks for 2.5" and 3.5" drives, optical drives, and the GeneSys racks and internal brackets, 52 in total.
+  - **Quick custom**: number of drives, their size and the number of bays.
+  - **Accessories that take two or three bays**: the following bays name the accessory that covers them. When there are too few bays or one is taken, the change is refused and the message names the bay.
+  - **Shown in the drawings**: trays, locks and lights as on the real racks, in realistic and line drawings and in the rack diagram.
+- **GeneSys desktop chassis**: MINI-201B, MINI-205B, MINI-206B, MINI-204B-USB3 and MICRO-101B-USB3.
+- **GeneSys desktop chassis redrawn**: front and rear of MINI-202B, 203B, 204B and 207B, MICRO-100B to 103B and ATX-100B measured on photos of the real devices, with weights, expansion slots and drive bays.
+  - **Power supply of the MINI-203B**: choose 1U Flex or PS2 for the rear.
+  - **Door of the MICRO-100B**: the door counts as a front bezel and can be left out to see the 5.25" bays.
+- **GeneSys rack cases**: the external bays visible on the C238B, C260B, C330B, C335B, C338B, C430B, C440B, C480G, E266B, E266LB and ATX-101B can be clicked in the drawing to install an accessory.
+
+### Changed
+- The website introduces the realistic device drawings and the new floor plan, with screenshots in three languages.
+- **"Front drive bays" is now "Front layout"**, and the same for the rear, because it also selects the power supply.
+- **The linked model is shown where it matters**: the rack tooltip and the device page show the model chosen from the library; the text an integration reported is shown next to it.
+- **Drawings of tall devices** stand next to each other, front and rear; pictures of different height stand on the same line.
+- The menu for choosing a model is wider and shows the full name, and the small rack on the device page uses the full height next to the details.
+
+### Fixed
+- **Pages load faster**
+  - nginx now compresses the program files of the web interface. Upgrading adds the setting; sites that set gzip themselves are left alone.
+  - The drawing data is split by manufacturer, and a page downloads only the manufacturers it shows: it used to be 15 MB at once, now about 0.1 MB first and about 0.02 to 0.2 MB per manufacturer.
+  - The drawing of a model is found faster.
+- **Small rack at the top right of the device page**: 80 cm wide racks no longer stick out of the right edge of the card.
+- **Phones**: cards use the narrower side margins again, so the content gets more width.
+- **Power sockets keep their real proportions** in the drawings, turned the way they are on the device. Figure-eight and cloverleaf inlets, US 20 A outlets and locking outlets have a shape of their own.
+- The columns of the port table on the device page no longer overlap.
+- **Decrypting a backup**: the documented command also works when the Python of the system lacks the `cryptography` package; it uses the Python of jt-ipam, or says what to install.
 - **Slot names of a model**: long, repetitive names no longer slow processing down.
 
 ## [1.0.36] - 2026-12-28

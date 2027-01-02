@@ -5,7 +5,7 @@
  */
 import { computed, ref, watch } from "vue";
 import { RACK_SLOTS, WIDTH_PARTS, spanFor, slotFor, partsFor, posFor, usesLevels,
-  rackPickRows, rackRowIsTop, slotBoxPct, slotWhere } from "@/utils/rackSlots";
+  deskRowText, isDesk, levelMm, rackDefaults, rackPickRows, rackRowIsTop, slotBoxPct, slotWhere } from "@/utils/rackSlots";
 import { useI18n } from "vue-i18n";
 import {
   NModal, NForm, NFormItem, NInput, NInputNumber, NInputGroup, NSelect, NSpace, NIcon,
@@ -15,11 +15,13 @@ import {
   createDevice, updateDevice, type Device, type DeviceLifecycle, listLocations, listRacks, type Location, type Rack,
 } from "@/api/basic";
 import { getRackDiagram, type RackDiagram } from "@/api/racks";
+import { alignOf, planStack, supportOf, type Size, type Spot, type StackAlign } from "@/utils/stacking";
 import DeviceModelPicker, { type PickedModel } from "@/components/DeviceModelPicker.vue";
-import { applyDeviceModel, cachedDeviceModel, useLibraryModel } from "@/api/deviceModels";
+import { applyDeviceModel, cachedDeviceModel, libraryPlate, useLibraryModel } from "@/api/deviceModels";
+import type { PlateModel } from "@/faceplate";
 import { useAuthStore } from "@/stores/auth";
 import JtDatePicker from "@/components/JtDatePicker.vue";
-import { LIFECYCLES } from "@/utils/deviceLifecycle";
+import { nextExpiry, LIFECYCLES } from "@/utils/deviceLifecycle";
 import CustomFieldInputs from "@/components/CustomFieldInputs.vue";
 import { resolveRackLocation } from "@/utils/rackLocation";
 import { useIpOptions } from "@/composables/useIpOptions";
@@ -27,6 +29,8 @@ import { EditIcon, PlusIcon, SaveIcon, CancelIcon, RacksIcon } from "@/icons";
 import { useCustomers } from "@/composables/useCustomers";
 import { layoutOptions } from "@/composables/layoutLabel";
 import { apiErrMsg } from "@/api/client";
+import SideMountFields from "@/components/SideMountFields.vue";
+import { hasSideChannel, type SideMount } from "@/utils/sideMount";
 
 const props = defineProps<{ show: boolean; device: Device | null }>();
 const emit = defineEmits<{ (e: "update:show", v: boolean): void; (e: "saved"): void }>();
@@ -63,6 +67,7 @@ function onPickModel(m: PickedModel | null) {
   const units = m.u_height ? Math.max(1, Math.ceil(m.u_height)) : null;
   if (units && (f.u_size == null || (last && f.u_size === Math.max(1, Math.ceil(last.u_height))))) f.u_size = units;
   if (m.device_type && !props.device) f.type = m.device_type;
+  if (!m.id && m.slug && !m.u_height) void libraryPlate(m.slug).then(suggestSide);
 }
 const detectFrom = computed(() => ({ device_id: props.device?.id, ip_id: form.value.primary_ip_id ?? undefined,
   vendor: form.value.vendor.trim() || undefined, model: form.value.model.trim() || undefined }));
@@ -76,18 +81,20 @@ const form = ref<{
   name: string; fqdn: string; type: string; vendor: string; model: string; serial: string;
   description: string; location_id: string | null; rack_id: string | null;
   u_position: number | null; u_size: number | null;
-  rack_face: "front" | "rear" | null; rack_slot: number; rack_slot_span: number; rack_ears: boolean; front_bezel: boolean | null; front_layout: string; rear_layout: string; mgmt_address: string;
+  rack_face: "front" | "rear" | null; rack_slot: number; rack_slot_span: number; rack_ears: boolean; on_edge: boolean; front_bezel: boolean | null; front_layout: string; rear_layout: string; mgmt_address: string;
   customer_id: string | null; primary_ip_id: string | null;
   lifecycle: DeviceLifecycle; asset_tag: string;
-  purchased_on: string | null; warranty_until: string | null; support_until: string | null;
+  purchased_on: string | null; warranty_until: string | null; support_until: string | null; expires_on: string | null; replace_months: number | null;
 }>({
   name: "", fqdn: "", type: "server", vendor: "", model: "", serial: "", description: "",
   location_id: null, rack_id: null, u_position: null, u_size: null, rack_face: null,
-  rack_slot: 0, rack_slot_span: RACK_SLOTS, rack_ears: true, front_bezel: null, front_layout: "", rear_layout: "", mgmt_address: "", customer_id: null, primary_ip_id: null, ...emptyAsset(),
+  rack_slot: 0, rack_slot_span: RACK_SLOTS, rack_ears: true, on_edge: false, front_bezel: null, front_layout: "", rear_layout: "", mgmt_address: "", customer_id: null, primary_ip_id: null, ...emptyAsset(),
 });
 function emptyAsset() {
-  return { lifecycle: "active" as DeviceLifecycle, asset_tag: "", purchased_on: null, warranty_until: null, support_until: null };
+  return { lifecycle: "active" as DeviceLifecycle, asset_tag: "", purchased_on: null, warranty_until: null, support_until: null, expires_on: null, replace_months: null };
 }
+/** 填了更換週期、還沒有到期日：從採購日（沒填就是今天）往後算 */
+function fillExpiry(n: number | null) { if (n && !form.value.expires_on) form.value.expires_on = nextExpiry(n, form.value.purchased_on); }
 const lifecycleOpts = computed(() => LIFECYCLES.map((v) => ({ label: t(`devices.life_${v}`), value: v })));
 
 const typeOpts = ["server", "switch", "router", "firewall", "ap", "storage", "ipmi",
@@ -100,11 +107,21 @@ const rackFaceOpts = computed(() => [
 /** 所選機櫃是不是以「層」計 —— 表單標籤要跟著換，不然層架上會寫「U 位」。 */
 const rackUsesLevels = computed(() =>
   usesLevels((racks.value.find((r) => r.id === form.value.rack_id) as any)?.kind));
+/** 辦公桌：位置用選的（桌面、桌下），一台一定只佔一層 */
+const onDesk = computed(() => isDesk((racks.value.find((r) => r.id === form.value.rack_id) as any)?.kind));
+const deskOpts = computed(() => [2, 1].map((u) => ({ label: deskRowText(u, t), value: u })));
+watch(onDesk, (on) => { if (on && (form.value.u_position ?? 0) > 2) form.value.u_position = null; });
+/** 存著的位置不是整齊的幾分之一（照實際尺寸排的）：多一個「目前的位置」，不動它就原樣存回去 */
+const keptH = ref<{ at: number; span: number } | null>(null), keptV = ref<{ at: number; span: number } | null>(null);
+const kept = (at: number, span: number) => ((WIDTH_PARTS as readonly number[]).includes(RACK_SLOTS / span) && at % span === 0 ? null : { at, span });
+const keptOpt = (k: { at: number; span: number } | null) => (k ? [{ label: t("devices.slot_kept", { n: Math.round((k.span / RACK_SLOTS) * 100) }), value: 0 }] : []);
+const hBox = () => (widthParts.value === 0 && keptH.value ? keptH.value : { at: slotFor(widthParts.value, widthPos.value), span: spanFor(widthParts.value) });
+const vBox = () => (heightParts.value === 0 && keptV.value ? keptV.value : { at: slotFor(heightParts.value, heightPos.value), span: spanFor(heightParts.value) });
 const rackSideOpts = computed(() => [
   // 層架上「整 U」要寫成「整層」—— 同一組選項在兩種機架上用字不同
   { label: rackUsesLevels.value ? t("devices.rack_height_full") : t("devices.rack_width_full"),
     value: 1 },
-  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })),
+  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })), ...keptOpt(keptH.value),
 ]);
 // 寬度／位置是介面用的暫存，送出時換算回 rack_slot / rack_slot_span（issue #31）
 const widthParts = ref<number>(1);
@@ -118,11 +135,33 @@ const heightParts = ref<number>(1);
 const heightPos = ref<number>(1);
 const rackHeightOpts = computed(() => [
   { label: t("devices.rack_height_full"), value: 1 },
-  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })),
+  ...WIDTH_PARTS.filter((n) => n > 1).map((n) => ({ label: t("devices.rack_width_nth", { n }), value: n })), ...keptOpt(keptV.value),
 ]);
 const heightPosOpts = computed(() => Array.from({ length: heightParts.value }, (_, i) => ({
   label: t("devices.rack_vpos_nth", { n: i + 1 }), value: i + 1,
 })));
+// 安裝方式：佔 U 位、直立裝在側邊走線空間（長條 PDU），或放在機櫃頂端
+const mount = ref<"u" | "side" | "top">("u");
+const side = ref<SideMount>(newSide());
+function newSide(): SideMount { return { side_mount: "left", side_col: 0, side_u: 1, side_len: 40, side_flip: false, rack_face: "rear" }; }
+const rackHeight = computed(() => racks.value.find((r) => r.id === form.value.rack_id)?.u_height);
+const canSide = computed(() => !!form.value.rack_id && hasSideChannel((racks.value.find((r) => r.id === form.value.rack_id) as any)?.kind));
+const onSide = computed(() => canSide.value && mount.value === "side");
+/** 放在機櫃頂端：左右位置沿用橫向格位，沒有第幾 U */
+const onTop = computed(() => canSide.value && mount.value === "top"), offU = computed(() => onSide.value || onTop.value);
+const mountOpts = computed(() => [{ value: "u", label: t("devices.mount_u") }, { value: "side", label: t("devices.mount_side") }, { value: "top", label: t("devices.mount_top") }]);
+/** 型號是直立裝的長條：帶入長度；還沒放位置的就先選直立 */
+async function suggestSide(m: PlateModel | null) {
+  if (!m) return;
+  const f = await import("@/faceplate");
+  if (!f.isUpright(m)) {      // 桌上型的沒有「幾 U」：放進機櫃時照實際高度算
+    if (!m.u_height && form.value.u_size == null) { await f.loadPlates(m.manufacturer).catch(() => undefined); form.value.u_size ??= Math.max(1, Math.ceil(f.faceSizes(m).h / 44.45)); }
+    return;
+  }
+  if (props.device?.side_mount && props.device.device_model_id === modelId.value) return;
+  side.value = { ...side.value, side_len: f.uprightUnits(m) };
+  if (form.value.u_position == null) mount.value = "side";
+}
 // 主要 IP：搜尋走後端，見 useIpOptions 的說明（GitHub issue #27）
 const { options: ipOptions, loading: ipLoading, search: searchIps,
         onSearch: onIpSearch, ensure: ensureIp } = useIpOptions();
@@ -151,15 +190,18 @@ async function loadLists() {
 /** 型號有畫前蓋板才問有沒有裝；設備圖的描述檔很大，要用到時才載入 */
 const bezel = ref<{ included: boolean } | null>(null), layouts = ref<{ side: "front" | "rear"; options: { value: string; label: string }[] }[]>([]);
 watch([modelId, () => props.show], async ([id, show]) => {
-  bezel.value = null; layouts.value = [];
+  bezel.value = null; layouts.value = []; desktop.value = false;
   if (!id || !show) return;
   const [m, f] = await Promise.all([cachedDeviceModel(id), import("@/faceplate")]);
   if (!m || modelId.value !== id) return;
-  bezel.value = f.bezelOf(m);
+  bezel.value = f.bezelOf(m); desktop.value = !m.u_height && !f.isUpright(m);
+  void suggestSide(m);
   layouts.value = (["front", "rear"] as const).map((side) => ({ side, options: layoutOptions(f.layoutsOf(m, side), t) })).filter((x) => x.options.length);
   // 換了型號：這個型號沒有的配置就回到預設，畫面上選的才等於存進去的
   for (const side of ["front", "rear"] as const) if (!f.layoutsOf(m, side).slice(1).some((x) => x.key === form.value[`${side}_layout`])) form.value[`${side}_layout`] = "";
 });
+/** 桌上型設備才問要不要立起來擺 */
+const desktop = ref(false);
 const bezelChoice = computed({
   get: () => (form.value.front_bezel === null ? "model" : form.value.front_bezel ? "yes" : "no"),
   set: (v: string) => { form.value.front_bezel = v === "model" ? null : v === "yes"; },
@@ -177,21 +219,26 @@ function fillForm(d: Device | null) {
       location_id: d.location_id, rack_id: d.rack_id, u_position: d.u_position, u_size: d.u_size,
       rack_face: (d as any).rack_face ?? null,
       rack_slot: (d as any).rack_slot ?? 0,
-      rack_slot_span: (d as any).rack_slot_span ?? RACK_SLOTS, rack_ears: d.rack_ears ?? true, front_bezel: d.front_bezel ?? null, front_layout: d.front_layout ?? "", rear_layout: d.rear_layout ?? "", mgmt_address: d.mgmt_address ?? "",
+      rack_slot_span: (d as any).rack_slot_span ?? RACK_SLOTS, rack_ears: d.rack_ears ?? true, on_edge: !!d.on_edge, front_bezel: d.front_bezel ?? null, front_layout: d.front_layout ?? "", rear_layout: d.rear_layout ?? "", mgmt_address: d.mgmt_address ?? "",
       customer_id: d.customer_id ?? null, primary_ip_id: (d as any).primary_ip_id ?? null,
       lifecycle: d.lifecycle ?? "active", asset_tag: d.asset_tag ?? "", purchased_on: d.purchased_on ?? null,
-      warranty_until: d.warranty_until ?? null, support_until: d.support_until ?? null,
+      warranty_until: d.warranty_until ?? null, support_until: d.support_until ?? null, expires_on: d.expires_on ?? null, replace_months: d.replace_months ?? null,
     };
     // 既有資料還原成介面上的「寬度 + 第幾格」
-    widthParts.value = partsFor((d as any).rack_slot_span);
-    widthPos.value = posFor((d as any).rack_slot, widthParts.value);
-    heightParts.value = partsFor((d as any).rack_vslot_span);
-    heightPos.value = posFor((d as any).rack_vslot, heightParts.value);
+    keptH.value = d.rack_id ? kept(d.rack_slot ?? 0, d.rack_slot_span ?? RACK_SLOTS) : null;
+    keptV.value = d.rack_id ? kept(d.rack_vslot ?? 0, d.rack_vslot_span ?? RACK_SLOTS) : null;
+    widthParts.value = keptH.value ? 0 : partsFor((d as any).rack_slot_span);
+    if (!keptH.value) widthPos.value = posFor((d as any).rack_slot, widthParts.value);
+    heightParts.value = keptV.value ? 0 : partsFor((d as any).rack_vslot_span);
+    if (!keptV.value) heightPos.value = posFor((d as any).rack_vslot, heightParts.value);
+    mount.value = d.side_mount === "top" ? "top" : d.side_mount ? "side" : "u";
+    side.value = d.side_mount && d.side_mount !== "top" ? { side_mount: d.side_mount, side_col: d.side_col ?? 0, side_u: d.side_u ?? 1, side_len: d.side_len ?? 1, side_flip: !!d.side_flip, rack_face: d.rack_face ?? "rear" } : newSide();
   } else {
+    mount.value = "u"; side.value = newSide(); keptH.value = keptV.value = null;
     form.value = {
       name: "", fqdn: "", type: "server", vendor: "", model: "", serial: "", description: "",
       location_id: null, rack_id: null, u_position: null, u_size: null, rack_face: null,
-      rack_slot: 0, rack_slot_span: RACK_SLOTS, rack_ears: true, front_bezel: null, front_layout: "", rear_layout: "", mgmt_address: "", customer_id: null, primary_ip_id: null, ...emptyAsset(),
+      rack_slot: 0, rack_slot_span: RACK_SLOTS, rack_ears: true, on_edge: false, front_bezel: null, front_layout: "", rear_layout: "", mgmt_address: "", customer_id: null, primary_ip_id: null, ...emptyAsset(),
     };
   }
 }
@@ -251,12 +298,8 @@ const uHalf = computed<Record<number, Occupant[]>>(() => {
 });
 /** 這台「將要佔的那一塊」——橫向依佔寬、垂直依佔高（機櫃沒有佔高＝整格）。 */
 function wantBox() {
-  const h0 = slotFor(widthParts.value, widthPos.value);
-  const v0 = rackUsesLevels.value ? slotFor(heightParts.value, heightPos.value) : 0;
-  return {
-    h0, h1: h0 + spanFor(widthParts.value),
-    v0, v1: v0 + (rackUsesLevels.value ? spanFor(heightParts.value) : RACK_SLOTS),
-  };
+  const h = hBox(), v = rackUsesLevels.value ? vBox() : { at: 0, span: RACK_SLOTS };
+  return { h0: h.at, h1: h.at + h.span, v0: v.at, v1: v.at + v.span };
 }
 function uPickable(u: number): boolean {
   const occ = uHalf.value[u];
@@ -292,7 +335,7 @@ function uCellText(u: number): string {
 const uRows = computed(() => rackPickRows(uPickerDiagram.value as any));
 /** 列首的字：開放頂多出來的那一列標「頂」，其餘標層號／U 號。 */
 function uRowLabel(u: number): string {
-  return rackRowIsTop(uPickerDiagram.value as any, u) ? t("racks.level_top") : String(u);
+  return rackRowIsTop(uPickerDiagram.value as any, u) ? t("racks.level_top") : isDesk(uPickerDiagram.value?.kind) ? deskRowText(u, t) : String(u);
 }
 async function openUPicker() {
   if (!form.value.rack_id) return;
@@ -306,6 +349,48 @@ function pickU(u: number) {
   form.value.u_position = u;
   if (!form.value.u_size) form.value.u_size = 1;
   showUPicker.value = false;
+}
+
+// ── 層架：同一層上下疊放 ──
+const stackOn = ref<string | null>(null), stackAlign = ref<StackAlign | null>("center"), stackWas = ref<{ on: string | null; align: StackAlign | null; u: number | null; model: string | null } | null>(null);
+const alignOpts = computed(() => (["left", "center", "right"] as const).map((v) => ({ label: t(`devices.stack_${v}`), value: v })));
+const spotOf = (d: RackDiagram["devices"][number]): Spot => ({ id: d.device_id, name: d.name, h0: d.rack_slot ?? 0, h1: (d.rack_slot ?? 0) + (d.rack_slot_span ?? RACK_SLOTS), v0: d.rack_vslot ?? 0, v1: (d.rack_vslot ?? 0) + (d.rack_vslot_span ?? RACK_SLOTS) });
+/** 同一層、同一面的其他裝置 */
+const levelMates = computed(() => (!rackUsesLevels.value || form.value.u_position == null ? [] : (uPickerDiagram.value?.devices ?? []).filter((d) => d.device_id !== props.device?.id && (d.rack_face ?? "front") === (form.value.rack_face ?? "front")
+  && d.u_position <= form.value.u_position! && d.u_position + d.u_size > form.value.u_position!)));
+const stackOpts = computed(() => [{ label: t("devices.stack_none"), value: "" }, ...levelMates.value.map((d) => ({ label: t("devices.stack_on", { name: d.name }), value: d.device_id }))]);
+const stackPick = computed({ get: () => stackOn.value ?? "", set: (v: string) => { stackOn.value = v || null; stackAlign.value = "center"; if (!v && keptV.value) keptV.value = { ...keptV.value, at: 0 }; } });
+watch(levelMates, (l) => { if (stackOn.value && !l.some((d) => d.device_id === stackOn.value)) stackOn.value = null; });
+watch([() => props.show, () => form.value.rack_id, rackUsesLevels], async ([show, rack, levels]) => {
+  if (!show || !rack || !levels) { stackOn.value = null; stackWas.value = null; return; }
+  const dia = uPickerDiagram.value?.rack_id === rack ? uPickerDiagram.value : await getRackDiagram(rack).catch(() => null);
+  if (!dia || form.value.rack_id !== rack || !props.show) return;
+  uPickerDiagram.value = dia;
+  const me = dia.devices.find((d) => d.device_id === props.device?.id);
+  if (!me || me.u_position !== form.value.u_position) return;
+  const under = supportOf(spotOf(me), levelMates.value.map(spotOf));
+  stackOn.value = under?.id ?? null; stackAlign.value = under ? alignOf(spotOf(me), under) : "center";
+  stackWas.value = { on: stackOn.value, align: stackAlign.value, u: me.u_position, model: modelId.value };
+});
+/** 型號畫得出來才知道實際尺寸；機架式的有沒有機架耳、桌上型的有沒有立起來都算進去 */
+async function sizeOf(id: string | null | undefined, ears: boolean, edge: boolean): Promise<Size | null> {
+  const [m, f] = id ? await Promise.all([cachedDeviceModel(id), import("@/faceplate")]) : [null, null];
+  if (!m || !f) return null;
+  await f.loadPlates(m.manufacturer).catch(() => undefined);
+  const { w, h } = f.faceSizes(m), wide = m.u_height && !ears ? w - 43 : w;
+  return edge ? { w: h, h: wide } : { w: wide, h };
+}
+/** 疊放的位置：沒改過就原樣留著，改了才重算。放不下會說明並停下來 */
+async function stackBox(): Promise<Partial<Record<"rack_slot" | "rack_slot_span" | "rack_vslot" | "rack_vslot_span", number>> | null> {
+  const below = levelMates.value.find((d) => d.device_id === stackOn.value), was = stackWas.value;
+  if (!rackUsesLevels.value || !below || (was && was.on === stackOn.value && was.align === stackAlign.value && was.u === form.value.u_position && was.model === modelId.value)) return {};
+  const rack = racks.value.find((r) => r.id === form.value.rack_id) as any, d = rackDefaults(rack?.kind), u = form.value.u_position!;
+  const level: Size = { w: rack?.width_mm || d.width, h: levelMm(rack, u) };
+  const plan = planStack({ id: props.device?.id ?? "", below: spotOf(below), others: levelMates.value.map(spotOf), level, span: hBox().span, vspan: vBox().span, open: onDesk.value ? u > 1 : u > (rack?.u_height ?? u), align: stackAlign.value ?? "center",
+    size: await sizeOf(modelId.value, form.value.rack_ears, form.value.on_edge), belowSize: await sizeOf(below.photo?.id, below.rack_ears !== false, !!below.on_edge) });
+  if (!plan.ok) { msg.error(t(plan.reason === "tall" ? "devices.stack_too_tall" : "devices.stack_no_room", { name: below.name, n: plan.free }), { duration: 8000, closable: true }); return null; }
+  if (plan.belowSpan != null) await updateDevice(below.device_id, { rack_vslot_span: plan.belowSpan });
+  return { rack_slot: plan.slot, rack_slot_span: plan.span, rack_vslot: plan.vslot, rack_vslot_span: plan.vspan };
 }
 
 async function submit() {
@@ -322,24 +407,26 @@ async function submit() {
       picked.value = { ...picked.value, id: m.id };
       modelId.value = m.id;
     }
+    const stacked = await stackBox();
+    if (!stacked) return;
+    const h = hBox(), v = vBox(), levels = form.value.rack_id && rackUsesLevels.value;
     const payload = {
       name: form.value.name, fqdn: form.value.fqdn || null, type: form.value.type,
       vendor: form.value.vendor?.trim() || null, model: form.value.model?.trim() || null,
       serial: form.value.serial?.trim() || null, description: form.value.description ?? "",
       location_id: form.value.location_id, rack_id: form.value.rack_id,
-      u_position: form.value.u_position, u_size: form.value.u_size,
-      rack_face: form.value.rack_id ? form.value.rack_face : null,
-      rack_slot: form.value.rack_id ? slotFor(widthParts.value, widthPos.value) : 0,
-      rack_slot_span: form.value.rack_id ? spanFor(widthParts.value) : RACK_SLOTS, rack_ears: form.value.rack_ears, front_bezel: form.value.front_bezel,
+      ...(onSide.value ? { ...side.value, u_position: null } : onTop.value ? { side_mount: "top" as const, u_position: null, rack_face: form.value.rack_face ?? "front" } : { side_mount: null, u_position: form.value.u_position, rack_face: form.value.rack_id ? form.value.rack_face : null }),
+      u_size: onDesk.value ? 1 : form.value.u_size,
+      rack_slot: form.value.rack_id ? h.at : 0,
+      rack_slot_span: form.value.rack_id ? h.span : RACK_SLOTS, rack_ears: form.value.rack_ears, on_edge: form.value.on_edge && !offU.value, front_bezel: form.value.front_bezel,
       front_layout: form.value.front_layout || null, rear_layout: form.value.rear_layout || null, mgmt_address: form.value.mgmt_address.trim() || null,
       // 層架才有層內位置；機櫃一律整層佔滿，與改版前行為相同
-      rack_vslot: (form.value.rack_id && rackUsesLevels.value)
-        ? slotFor(heightParts.value, heightPos.value) : 0,
-      rack_vslot_span: (form.value.rack_id && rackUsesLevels.value)
-        ? spanFor(heightParts.value) : RACK_SLOTS,
+      rack_vslot: levels ? v.at : 0,
+      rack_vslot_span: levels ? v.span : RACK_SLOTS,
+      ...stacked,
       customer_id: form.value.customer_id, primary_ip_id: form.value.primary_ip_id, device_model_id: modelId.value,
       lifecycle: form.value.lifecycle, asset_tag: form.value.asset_tag.trim() || null, purchased_on: form.value.purchased_on,
-      warranty_until: form.value.warranty_until, support_until: form.value.support_until,
+      warranty_until: form.value.warranty_until, support_until: form.value.support_until, expires_on: form.value.expires_on, replace_months: form.value.replace_months,
       ...cfPart(),
     };
     const dev = props.device ? await updateDevice(props.device.id, payload) : await createDevice(payload);
@@ -422,10 +509,16 @@ async function submit() {
                     style="width: 100%" @update:value="onRackChange" />
         </n-form-item>
       </div>
-      <div class="dev-row">
+      <n-form-item v-if="canSide" :label="t('devices.mount_mode')">
+        <n-select v-model:value="mount" :options="mountOpts" data-testid="device-mount" />
+      </n-form-item>
+      <SideMountFields v-if="onSide" v-model:value="side" :rack-height="rackHeight" />
+      <p v-if="onTop" class="dev-hint" data-testid="device-top-hint">{{ t("devices.top_hint") }}</p>
+      <div v-if="!offU" class="dev-row">
         <n-form-item :label="rackUsesLevels ? t('devices.level_position') : t('devices.u_position')">
           <n-input-group>
-            <n-input-number v-model:value="form.u_position" :min="1" :max="99" clearable
+            <n-select v-if="onDesk" v-model:value="form.u_position" :options="deskOpts" clearable style="flex: 1" data-testid="device-desk-position" />
+            <n-input-number v-else v-model:value="form.u_position" :min="1" :max="99" clearable
                             :disabled="!form.rack_id" style="flex: 1" />
             <n-button :disabled="!form.rack_id" @click="openUPicker"
                       :title="rackUsesLevels ? t('devices.pick_level') : t('devices.pick_u')">
@@ -433,17 +526,25 @@ async function submit() {
             </n-button>
           </n-input-group>
         </n-form-item>
-        <n-form-item :label="rackUsesLevels ? t('devices.level_size') : t('devices.u_size')">
+        <n-form-item v-if="!onDesk" :label="rackUsesLevels ? t('devices.level_size') : t('devices.u_size')">
           <n-input-number v-model:value="form.u_size" :min="1" :max="99" clearable
                           :disabled="!form.rack_id" style="width: 100%" />
         </n-form-item>
       </div>
+      <div v-if="rackUsesLevels && !onSide && (levelMates.length || stackOn)" class="dev-row">
+        <n-form-item :label="t('devices.stack')" style="flex: 2 1 0; min-width: 0">
+          <n-select v-model:value="stackPick" :options="stackOpts" :consistent-menu-width="false" data-testid="device-stack" />
+        </n-form-item>
+        <n-form-item v-if="stackOn" :label="t('devices.stack_align')" style="flex: 1 1 0; min-width: 0">
+          <n-select v-model:value="stackAlign" :options="alignOpts" :placeholder="t('devices.stack_keep')" data-testid="device-stack-align" />
+        </n-form-item>
+      </div>
       <div class="dev-row">
-        <n-form-item :label="t('devices.rack_face')">
+        <n-form-item v-if="!onSide" :label="t('devices.rack_face')">
           <n-select v-model:value="form.rack_face" :options="rackFaceOpts" clearable
                     :disabled="!form.rack_id" :placeholder="t('devices.rack_face_front')" style="width: 100%" />
         </n-form-item>
-        <n-form-item class="slot-col" :label="t('devices.rack_width')">
+        <n-form-item v-if="!onSide && !stackOn" class="slot-col" :label="t('devices.rack_width')">
           <!-- 固定 120px 兩個併排會超出欄寬而換行：改成等分並允許縮，一列放得下 -->
           <div class="slot-pair">
             <n-select v-model:value="widthParts" :options="rackSideOpts" :disabled="!form.rack_id"
@@ -452,13 +553,16 @@ async function submit() {
                       :disabled="!form.rack_id" :consistent-menu-width="false" />
           </div>
         </n-form-item>
-        <n-form-item v-if="form.rack_id && !rackUsesLevels" :label="t('devices.rack_ears_label')">
+        <n-form-item v-if="form.rack_id && !rackUsesLevels && !offU" :label="t('devices.rack_ears_label')">
           <n-tooltip :style="{ maxWidth: '340px' }">
             <template #trigger>
               <n-checkbox v-model:checked="form.rack_ears" data-testid="device-rack-ears">{{ t("devices.rack_ears") }}</n-checkbox>
             </template>
             {{ t("devices.rack_ears_hint") }}
           </n-tooltip>
+        </n-form-item>
+        <n-form-item v-if="form.rack_id && !offU && (desktop || form.on_edge)" :label="t('devices.on_edge_label')">
+          <n-checkbox v-model:checked="form.on_edge" data-testid="device-on-edge">{{ t("devices.on_edge") }}</n-checkbox>
         </n-form-item>
         <n-form-item v-if="form.rack_id && !rackUsesLevels && bezel" :label="t('devices.front_bezel')">
           <n-select v-model:value="bezelChoice" :options="bezelOpts" :consistent-menu-width="false" data-testid="device-front-bezel" />
@@ -468,7 +572,7 @@ async function submit() {
         </n-form-item>
         <!-- 層內的上下位置：層架一層放得下疊起來的兩三台，也可以不放滿。
              機櫃沒有這個概念（一台就是佔滿整個 U），所以只在層架類出現。 -->
-        <n-form-item v-if="rackUsesLevels" class="slot-col" :label="t('devices.rack_height')">
+        <n-form-item v-if="rackUsesLevels && !stackOn" class="slot-col" :label="t('devices.rack_height')">
           <div class="slot-pair">
             <n-select v-model:value="heightParts" :options="rackHeightOpts" :disabled="!form.rack_id"
                       :consistent-menu-width="false" @update:value="heightPos = 1" />
@@ -491,6 +595,14 @@ async function submit() {
         <n-form-item v-for="k in (['purchased_on', 'warranty_until', 'support_until'] as const)" :key="k" :label="t(`devices.${k}`)">
           <JtDatePicker v-model:formatted-value="form[k]" type="date" value-format="yyyy-MM-dd" clearable
                         style="width: 100%" :placeholder="t('common.not_specified')" :data-testid="`device-${k}`" />
+        </n-form-item>
+      </div>
+      <div class="dev-row">
+        <n-form-item :label="t('devices.expires_on')">
+          <JtDatePicker v-model:formatted-value="form.expires_on" type="date" value-format="yyyy-MM-dd" clearable style="width: 100%" :placeholder="t('common.not_specified')" data-testid="device-expires_on" />
+        </n-form-item>
+        <n-form-item :label="t('devices.replace_months')">
+          <n-input-number v-model:value="form.replace_months" :min="1" :max="120" :precision="0" clearable style="width: 100%" :placeholder="t('common.not_specified')" data-testid="device-replace-months" @update:value="fillExpiry" />
         </n-form-item>
       </div>
       <p class="dev-hint">{{ t("devices.asset_hint") }}</p>

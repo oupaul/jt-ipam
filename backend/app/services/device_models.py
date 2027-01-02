@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +63,12 @@ def library_view(e: DeviceLibraryEntry, *, full: bool = False) -> dict[str, Any]
     return out
 
 
+#: 型號庫把 Aruba 的設備歸在 HPE、型號以 Aruba 開頭；找的人多半從品牌找，廠牌清單上另外列一項
+SUB_BRANDS = {"Aruba": "HPE"}
+#: 型號庫的搜尋欄只有英數字；大家口頭上怎麼叫，對到哪個關鍵字
+ALIASES = {"乖": "snackbag", "零食": "snackbag", "スナック": "snackbag", "お菓子": "snackbag"}
+
+
 async def search_library(
     session: AsyncSession, q: str = "", *, manufacturer: str | None = None, u_height: float | None = None,
     limit: int = 30, offset: int = 0, sort: str | None = None, desc: bool = False,
@@ -72,12 +78,16 @@ async def search_library(
     沒給關鍵字就是瀏覽：照廠牌、型號排。有關鍵字時每個字都要出現（廠牌、型號、料號任一處，
     忽略大小寫與符號）；完全相同的排最前面，再來是開頭相同的。
     """
-    words = [w for w in (lib.norm(x) for x in q.split()) if w][:8]
+    words = [w for w in (lib.norm(x) or next((v for k, v in ALIASES.items() if k in x), "") for x in q.split()) if w][:8]
     if q.strip() and not words:       # 只打了符號：不是瀏覽，是找不到
         return [], 0
     stmt = select(DeviceLibraryEntry)
     if manufacturer:
-        stmt = stmt.where(DeviceLibraryEntry.manufacturer == manufacturer)
+        if maker := SUB_BRANDS.get(manufacturer):
+            stmt = stmt.where(or_(DeviceLibraryEntry.manufacturer == manufacturer,
+                                  and_(DeviceLibraryEntry.manufacturer == maker, DeviceLibraryEntry.model.startswith(f"{manufacturer} "))))
+        else:
+            stmt = stmt.where(DeviceLibraryEntry.manufacturer == manufacturer)
     if u_height is not None:
         stmt = stmt.where(DeviceLibraryEntry.u_height == u_height)
     order: list[Any] = [func.lower(DeviceLibraryEntry.manufacturer), func.lower(DeviceLibraryEntry.model)]
@@ -109,7 +119,16 @@ async def library_manufacturers(session: AsyncSession) -> list[dict[str, Any]]:
     used = {str(x).lower() for x in (await session.execute(select(DeviceModel.manufacturer).distinct())).scalars()}
     rows = (await session.execute(select(DeviceLibraryEntry.manufacturer, func.count())
                                   .group_by(DeviceLibraryEntry.manufacturer))).all()
-    return [{"name": m, "models": int(n), "in_use": m.lower() in used} for m, n in sorted(rows, key=lambda r: r[0].lower())]
+    out = {m: {"name": m, "models": int(n), "in_use": m.lower() in used} for m, n in rows}
+    for brand, maker in SUB_BRANDS.items():
+        n = await session.scalar(select(func.count()).select_from(DeviceLibraryEntry).where(
+            DeviceLibraryEntry.manufacturer == maker, DeviceLibraryEntry.model.startswith(f"{brand} ")))
+        if n:
+            own = out.get(brand, {"models": 0})["models"]
+            mine = await session.scalar(select(DeviceModel.id).where(
+                or_(DeviceModel.manufacturer == brand, and_(DeviceModel.manufacturer == maker, DeviceModel.model.startswith(f"{brand} ")))).limit(1))
+            out[brand] = {"name": brand, "models": own + int(n), "in_use": mine is not None}
+    return sorted(out.values(), key=lambda r: r["name"].lower())
 
 
 async def use_library_entry(session: AsyncSession, slug: str) -> DeviceModel:

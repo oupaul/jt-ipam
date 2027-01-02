@@ -1,5 +1,6 @@
 /** 可拆的前蓋板：照型號預設、裝置上可以改、機櫃圖可以全部或單台打開。自己建資料、跑完刪掉。 */
 import { test, expect, type Page } from "@playwright/test";
+import { ownRoom } from "./helpers/ownRoom";
 
 const USER = process.env.E2E_ADMIN_USER || "admin", PASS = process.env.E2E_ADMIN_PASS || "", DIR = process.env.E2E_SHOT_DIR || "test-results";
 test.skip(!PASS, "需要 E2E_ADMIN_PASS");
@@ -34,7 +35,7 @@ test("前蓋板：預設、裝置設定、整櫃與單台切換", async ({ page,
   test.skip(!(await get("/device-models/library/status")).installed, "型號庫沒有匯入");
   await clean();
   try {
-    const rack = await post("/racks", { name: "bz-demo", location_id: (await get("/locations?page_size=5")).items[0].id, u_height: 22, width_mm: 600 });
+    const rack = await post("/racks", { name: "bz-demo", location_id: await ownRoom(get, post, "rack-bezels"), u_height: 22, width_mm: 600 });
     for (const [name, vendor, model, u, type, bezel] of DEV) {
       const hit = (await get(`/device-models/library?q=${encodeURIComponent(`${vendor} ${model}`)}&page_size=50`)).items.find((x: { model: string }) => x.model === model);
       expect(hit, `${vendor} ${model}`).toBeTruthy();
@@ -66,6 +67,24 @@ test("前蓋板：預設、裝置設定、整櫃與單台切換", async ({ page,
     await card.getByRole("button", { name: /背面/ }).first().click();
     await page.waitForTimeout(700);
     await card.locator(".rack-scroll").screenshot({ path: `${DIR}/bezel-rear.png` });
+    // 裝置頁：有裝蓋板的才有「拆下／裝上」，只換畫面、不改設定
+    const ids = Object.fromEntries((await get(`/racks/${rack.id}/diagram`)).devices.map((d: { name: string; device_id: string }) => [d.name, d.device_id]));
+    await page.evaluate(() => localStorage.removeItem("jt.rackBezels"));
+    await page.goto(`/devices/${ids["bz-dgx"]}`);
+    const front = page.getByTestId("cards-plate-front"), btn = page.getByTestId("cards-bezel"), face = () => front.getByTestId("faceplate").innerHTML();
+    await expect(btn).toHaveText(/拆下蓋板/, { timeout: 60_000 });
+    const on = await face();
+    await page.getByTestId("device-cards").screenshot({ path: `${DIR}/bezel-device-on.png` });
+    await btn.click();
+    await expect(btn).toHaveText(/裝上蓋板/);
+    expect(await face()).not.toBe(on);
+    await page.getByTestId("device-cards").screenshot({ path: `${DIR}/bezel-device-off.png` });
+    await btn.click();
+    await expect.poll(face).toBe(on);
+    expect((await get(`/devices/${ids["bz-dgx"]}`)).front_bezel ?? null).toBeNull();
+    await page.goto(`/devices/${ids["bz-dell"]}`);
+    await expect(front.getByTestId("faceplate")).toBeVisible({ timeout: 60_000 });
+    await expect(btn).toHaveCount(0);
   } finally {
     await clean();
   }

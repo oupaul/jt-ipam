@@ -6,7 +6,16 @@ import uuid
 from datetime import date
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -52,7 +61,17 @@ class Device(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     rack_vslot: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     rack_vslot_span: Mapped[int] = mapped_column(
         Integer, default=60, server_default="60", nullable=False)
+    # 直立裝在機櫃側邊的走線空間（長條 PDU，0282）：不佔 U 位，跟 u_position 二選一。左右從 rack_face 那一面看；
+    # side_col 是第幾排（0 靠立柱，往外遞增）、side_u 下緣在第幾 U、side_len 佔幾 U 高、side_flip 電源線那一端朝下
+    # top（0283）＝放在機櫃頂端，左右位置用 rack_slot／rack_slot_span，side_col 以下不使用
+    side_mount: Mapped[str | None] = mapped_column(String(5))
+    side_col: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0", nullable=False)
+    side_u: Mapped[int | None] = mapped_column(SmallInteger)
+    side_len: Mapped[int | None] = mapped_column(SmallInteger)
+    side_flip: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     # 有沒有裝機架耳（安裝托架）：機櫃圖正面要不要畫出蓋在孔位上的耳朵
+    #: 桌上型設備（Mac mini、DGX Spark 這類）立起來擺，機櫃圖就轉 90 度畫
+    on_edge: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     rack_ears: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     front_bezel: Mapped[bool | None] = mapped_column(Boolean)   # 可拆的前蓋板：True 有裝、False 沒裝、None 照型號預設（隨機附的有、選購的沒有）
     # 硬碟配置（0278）：同一型號有 24×2.5 吋、12×3.5 吋等不同機箱時，這一台是哪一種；None 照型號預設。代號見 frontend/src/faceplate/layouts.txt
@@ -82,6 +101,9 @@ class Device(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     purchased_on: Mapped[date | None] = mapped_column(Date)
     warranty_until: Mapped[date | None] = mapped_column(Date)
     support_until: Mapped[date | None] = mapped_column(Date)
+    # 到期日與幾個月更換一次（0284）：UPS 電池、濾網、零食包這類要定期換的
+    expires_on: Mapped[date | None] = mapped_column(Date)
+    replace_months: Mapped[int | None] = mapped_column(SmallInteger)
 
     __table_args__ = (
         CheckConstraint(

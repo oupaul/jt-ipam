@@ -72,7 +72,7 @@ class BaySpec(StrictModel):
     """一個插槽。`key` 是這個型號裡不重複的代號（沒給就依名稱產生），`position` 是名稱範本 `{module}` 要填的值。"""
     key: Annotated[str | None, Field(min_length=1, max_length=32, pattern=r"^[a-z0-9-]+$")] = None
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    kind: Literal["pcie", "ocp", "boss", "uplink", "psu", "other"] | None = None          # 沒給就依名稱判斷
+    kind: Literal["pcie", "ocp", "boss", "uplink", "od", "fd", "mb", "psu", "other"] | None = None          # 沒給就依名稱判斷
     position: Annotated[str | None, Field(max_length=32)] = None
     side: Literal["front", "rear"] | None = None
     height: Literal["fh", "lp"] | None = None
@@ -343,6 +343,15 @@ async def apply_suggestions(payload: ApplySuggestions, user: CurrentUser, reques
                            "code": exc.code, "params": exc.params})
     await session.commit()
     return {"applied": done, "errors": errors}
+
+
+@router.get("/by-ids")
+async def models_by_ids(user: CurrentUser, session: Session,
+                        ids: Annotated[list[uuid.UUID], Query(min_length=1, max_length=100)]) -> dict[str, Any]:
+    """一次讀多個型號（一整排機櫃的設備圖）。已經刪掉的不列。"""
+    rows = list((await session.execute(select(DeviceModel).where(in_values(DeviceModel.id, set(ids))))).scalars())
+    used = await _counts(session, user, [m.id for m in rows])
+    return {"items": [_view(m, used.get(m.id, 0)) for m in rows]}
 
 
 @router.get("/{model_id}")

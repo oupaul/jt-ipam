@@ -5,6 +5,7 @@
  * 「平面圖少了一台」，根本不知道還有機櫃等著被放上去。用量的：跟平面圖同一列、頂端對齊、不重疊。
  */
 import { test, expect } from "@playwright/test";
+import { pickSampleRoom } from "./helpers/rackRoom";
 
 const ADMIN_PASS = process.env.E2E_ADMIN_PASS || "";
 test.skip(!ADMIN_PASS, "需要 E2E_ADMIN_PASS");
@@ -30,16 +31,16 @@ for (const theme of ["light", "dark"] as const) test(`未擺放托盤在平面�
   await page.getByRole("button", { name: /登入/ }).click();
   await page.waitForURL((u: URL) => !u.pathname.includes("/login"));
   // 主題以後端偏好為準（登入後 hydrate 會蓋掉 localStorage）→ 用右上角選單切，並確認生效
-  await page.getByText(/^(淺色|深色|跟隨系統)$/).first().click();
+  await page.getByText(/^(淺色|深色|跟隨系統|自動)$/).first().click();
   await page.locator(".n-dropdown-option").filter({ hasText: theme === "light" ? "淺色" : "深色" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.goto("/racks");
   await page.waitForTimeout(600);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await page.locator(".n-base-selection").first().click();       // 選機房
-  await page.locator(".n-base-select-option").first().click();
+  await pickSampleRoom(page);
 
-  // 上傳平面圖 → 元件會自動進入編輯模式
+  // 上傳平面圖 → 元件會自動進入編輯模式（配置載入完才看得到上傳按鈕；隱藏的 input 要自己等）
+  await expect(page.getByTestId("fp-start").or(page.locator(".plan")).first()).toBeVisible({ timeout: 20_000 });
   await page.locator('input[type="file"]').first().setInputFiles(
     { name: "plan.png", mimeType: "image/png", buffer: PNG });
 

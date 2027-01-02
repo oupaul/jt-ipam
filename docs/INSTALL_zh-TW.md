@@ -505,7 +505,7 @@ OS 版本。沒有安裝時探測照常運作，只是認得比較少。
 設備的高度、連接埠與電源來自 [NetBox 社群的型號庫](https://github.com/netbox-community/devicetype-library)（CC0，公眾領域），在「裝置 → 型號」頁使用。
 它沒有的常見型號由 [jt-ipam 專案](https://github.com/jasoncheng7115/jt-ipam)補上。兩個來源都在 GitHub，每週檢查時各自更新；其中一個連不到，不影響另一個。
 
-- 所有擬真圖與線稿均為 jt-ipam 專案自有繪製。設備圖依公開的產品規格繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
+- 所有擬真圖與線稿均為 jt-ipam 專案自有繪製。設備圖參考公開的產品規格與產品照片繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
 - 每次更新都會先自動審核，不需要人工確認。高度、連接埠數、電源、插座、重量或功率變得不合理，或會改掉 jt-ipam 查證過的規格時，保留原本的資料，並列在「型號」頁上方。
 - jt-ipam 自己補的型號與更正也以 CC0 釋出，可以自由取用。
 - `jt-ipam.sh install` 與 `upgrade` 會匯入隨附的一份，不需要網路。
@@ -571,7 +571,7 @@ sudo systemctl enable --now jt-ipam-backup.timer
 
 備份目錄裡有資料庫 dump，**也有** `backend.env`（解密 dump 裡那些機密用的金鑰）。在 **管理 → 系統設定 → 每日備份加密** 設定備份密碼（至少 12 個字元）之後，每天的備份會整包加密成一個檔案 `/var/backups/jt-ipam/jt-ipam-<日期>.jtbak`（scrypt 導出金鑰、AES-256-GCM 以 1 MiB 為單位分塊加密；截斷、調換或修改都解不開），明文目錄刪除。`last-run` 會記 `encrypted=1`；沒設定密碼時系統診斷頁與 `doctor` 會提醒。
 
-密碼請存在這台主機以外的地方（例如密碼管理器）：忘記就解不開備份。更換密碼後，之前的備份仍要用當時的密碼解。解密工具只需要 Python 3 與 `cryptography`（`apt install python3-cryptography`），還沒重裝 jt-ipam 的新機器也能用：
+密碼請存在這台主機以外的地方（例如密碼管理器）：忘記就解不開備份。更換密碼後，之前的備份仍要用當時的密碼解。解密工具只需要 Python 3 與 `cryptography`（`apt install python3-cryptography`），還沒重裝 jt-ipam 的新機器也能用；裝有 jt-ipam 的主機已經有這個套件，不必另外安裝：
 
 ```bash
 python3 /opt/jt-ipam/backend/app/services/backup_crypt.py decrypt \
@@ -639,6 +639,10 @@ curl -X POST https://ipam.example.com/api/v1/audit/verify \
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
 # 已自行 git pull、不想再拉：  sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull
 ```
+
+> **網路有管制的站台**：升級需要對外 HTTPS 連到 `github.com`、`pypi.org`、`files.pythonhosted.org`。網頁介面的套件來自
+> `registry.npmjs.org`；不開放也可以，會改用 `release-assets.githubusercontent.com` 上同一版建置好的檔案，或用
+> `--frontend-tarball` 指定手上的檔案。走代理時執行 `sudo HTTPS_PROXY=http://<代理>:<埠> bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade`。
 
 等同的手動步驟（需要時逐步執行）：
 

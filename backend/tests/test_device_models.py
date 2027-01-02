@@ -109,6 +109,18 @@ async def test_browsing_marks_what_the_site_already_has(client, auth_headers, li
     assert (await client.get(f"{API}/library/manufacturers")).status_code == 401
 
 
+async def test_aruba_has_an_entry_of_its_own(client, auth_headers, library, db_session) -> None:
+    """型號庫把 Aruba 歸在 HPE：廠牌清單上兩邊都找得到。"""
+    from app.models.device_model import DeviceLibraryEntry
+    for slug, model in (("hpe-aruba-6100-24g", "Aruba 6100 24G"), ("hpe-proliant-dl20", "ProLiant DL20")):
+        db_session.add(DeviceLibraryEntry(slug=slug, path=f"x/{slug}", blob_sha="0" * 40, manufacturer="HPE", model=model, u_height=1, data={}, search=slug.replace("-", "")))
+    await db_session.commit()
+    makers = {x["name"]: x for x in (await client.get(f"{API}/library/manufacturers", headers=auth_headers)).json()["items"]}
+    assert (makers["Aruba"]["models"], makers["Aruba"]["in_use"], makers["HPE"]["models"]) == (1, False, 2)
+    r = (await client.get(f"{API}/library", headers=auth_headers, params={"manufacturer": "Aruba"})).json()
+    assert [x["model"] for x in r["items"]] == ["Aruba 6100 24G"]
+
+
 async def test_choosing_twice_gives_the_same_model(client, auth_headers, library) -> None:
     a, b = [await _use(client, auth_headers, "cisco-catalyst930048p") for _ in range(2)]
     assert a["id"] == b["id"] and a["weight_kg"] == 7.8 and len(a["components"]["ports"]) == 3
@@ -373,3 +385,21 @@ async def test_editing_a_model_keeps_its_slots(client, auth_headers, library, db
     assert r.json()["components"]["bays"] == [{"key": "ocp1", "name": "OCP1", "kind": "ocp"}]
     r = await client.patch(url, headers=auth_headers, json={"components": {"bays": [{"key": "Bad Key", "name": "x"}]}})
     assert r.status_code == 422
+
+
+async def test_many_models_are_read_in_one_request(client, auth_headers, db_session, library) -> None:
+    """一排機櫃有上百種型號：一次讀完，不要一種一個請求（會被頻率限制擋下）。"""
+    a, b = await _use(client, auth_headers, "dell-poweredger450"), await _use(client, auth_headers, "dell-poweredger750")
+    await _dev(db_session, device_model_id=uuid.UUID(a["id"]))
+    r = await client.get(f"{API}/by-ids", headers=auth_headers, params={"ids": [a["id"], b["id"], str(uuid.uuid4()), a["id"]]})
+    assert r.status_code == 200, r.text
+    got = {m["id"]: m for m in r.json()["items"]}
+    assert set(got) == {a["id"], b["id"]}
+    one = await client.get(f"{API}/{a['id']}", headers=auth_headers)
+    assert got[a["id"]] == one.json() and got[a["id"]]["device_count"] == 1
+    outsider = await _user(db_session)
+    r = await client.get(f"{API}/by-ids", headers=auth(outsider), params={"ids": [a["id"]]})
+    assert r.json()["items"][0]["device_count"] == 0
+    assert (await client.get(f"{API}/by-ids", params={"ids": [a["id"]]})).status_code == 401
+    assert (await client.get(f"{API}/by-ids", headers=auth_headers)).status_code == 422
+    assert (await client.get(f"{API}/by-ids", headers=auth_headers, params={"ids": [str(uuid.uuid4())] * 101})).status_code == 422

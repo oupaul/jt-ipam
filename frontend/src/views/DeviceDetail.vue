@@ -3,14 +3,14 @@ import { virtTagText } from "@/utils/virt";
 import { computed, h, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { usesLevels } from "@/utils/rackSlots";
+import { deskRowText, isDesk, rackRowsText, usesLevels } from "@/utils/rackSlots";
 import {
   NCard, NSpace, NIcon, NButton, NDescriptions, NDescriptionsItem,
   NTag, NDataTable, NSpin, NTooltip, NModal, NSelect, NPopconfirm, NAlert, NDropdown,
   useMessage, type DataTableColumns,
 } from "naive-ui";
 import { ArrowLeft as ArrowLeftIcon } from "@iconoir/vue";
-import { DevicesIcon, RefreshIcon, EditIcon, DeleteIcon, TopologyIcon, AddressesIcon, LibreNMSIcon, WazuhIcon, VirtualizationIcon, SubnetsIcon, LinkIcon , DhcpServerIcon, OpenNewWindowIcon, RustDeskIcon, ChangeImpactIcon, CancelIcon, CheckIcon, LockIcon } from "@/icons";
+import { DevicesIcon, RefreshIcon, EditIcon, DeleteIcon, TopologyIcon, AddressesIcon, LibreNMSIcon, WazuhIcon, VirtualizationIcon, SubnetsIcon, LinkIcon , DhcpServerIcon, OpenNewWindowIcon, RustDeskIcon, ChangeImpactIcon, CancelIcon, CheckIcon, LockIcon, ReplaceIcon } from "@/icons";
 import ChangeImpactWizard from "@/components/ChangeImpactWizard.vue";
 import MaintenanceQuickButton from "@/components/MaintenanceQuickButton.vue";
 import type { ScenarioType } from "@/api/changeImpact";
@@ -36,7 +36,8 @@ type RackDiagramData = Awaited<ReturnType<typeof getRackDiagram>>;
 import IPAddressEditModal from "@/components/IPAddressEditModal.vue";
 import DueDate from "@/components/DueDate.vue";
 import MgmtLinks from "@/components/MgmtLinks.vue";
-import { LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
+import ReplacedModal from "@/components/ReplacedModal.vue";
+import { EXPIRY_SOON_DAYS, LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
 import DeviceEditModal from "@/components/DeviceEditModal.vue";
 import LiveStatusDot from "@/components/LiveStatusDot.vue";
 import type { IPAddress } from "@/types";
@@ -53,11 +54,18 @@ import { useTablePagination } from "@/composables/useTablePagination";
 import { shortOcsAgent } from "@/utils/ocsAgent";
 import CertDeliveryPanel from "@/components/CertDeliveryPanel.vue";
 import type { CertDelivery } from "@/api/certificates";
-import { useDescColumns } from "@/composables/useDescColumns";
+import { useDescColumns, useElHeight } from "@/composables/useDescColumns";
+import { cachedDeviceModel, type DeviceModel } from "@/api/deviceModels";
+import { sideText, type SideMount } from "@/utils/sideMount";
+import { typeAhead } from "@/utils/lastOnly";
 
 // 標題在左的描述表格：寬度不夠三欄就改兩欄（iPad 橫向）
 const deviceDescEl = ref<any>(null);
 const descCols = useDescColumns(deviceDescEl);
+// 右邊的機櫃縮圖畫到跟左邊資料表一樣高；窄畫面疊成上下兩段時不低於預設高度
+const headInfoEl = ref<HTMLElement | null>(null);
+const headInfoH = useElHeight(headInfoEl);
+const rackThumbH = computed(() => (headInfoH.value ? Math.min(900, Math.max(460, headInfoH.value)) : null));
 const pg = useTablePagination();
 const { t, te } = useI18n();
 
@@ -152,6 +160,7 @@ const msg = useMessage();
 const device = ref<Device | null>(null);
 const portsPanel = ref<{ refresh: () => void } | null>(null);
 const editShow = ref(false);
+const showReplaced = ref(false);
 const relations = ref<RelationNode[]>([]);
 const location = ref<Location | null>(null);
 const rack = ref<Rack | null>(null);
@@ -172,6 +181,19 @@ function goBack() {
   void router.push({ name: "devices" });
 }
 const rackDiagram = ref<RackDiagramData | null>(null);
+/** 選用的裝置型號 */
+const linkedModel = ref<DeviceModel | null>(null);
+watch(() => device.value?.device_model_id, async (id) => {
+  const m = id ? await cachedDeviceModel(id) : null;
+  if (device.value?.device_model_id === id || !id) linkedModel.value = m;
+}, { immediate: true });
+/** 整合回報的廠牌型號，跟選用的型號不同才列 */
+const reportedModel = computed(() => {
+  const m = linkedModel.value, d = device.value;
+  if (!m || !d) return "";
+  const s = [d.vendor, d.model].filter(Boolean).join(" ").trim();
+  return s.toLowerCase() === `${m.manufacturer} ${m.model}`.toLowerCase() || s.toLowerCase() === m.model.toLowerCase() ? "" : s;
+});
 /** 帶著機櫃 id 去機櫃頁 —— 少了 query 只會停在「上次看的那一櫃」，看起來像點錯了。 */
 function openRackPage() {
   const id = device.value?.rack_id;
@@ -195,25 +217,21 @@ const linkOptions = computed(() => linkCandidates.value.map((a) => ({
 /** 候選位址向後端要，關鍵字也送過去。
  *  原本一次載 2000 筆再由前端過濾，站台超過那個數量時，要連結的那筆就不在清單裡，
  *  而且打關鍵字也找不到（同 GitHub issue #27 的裝置表單）。 */
-async function loadLinkCandidates(q?: string) {
+const linkFinder = typeAhead(async (q, mine) => {
   if (!device.value) return;
   linkLoading.value = true;
   try {
     const r = await listAddresses({ page: 1, pageSize: 200, q: q || undefined });
+    if (!mine()) return;
     // 已經掛在這台裝置上的不必再連一次
     linkCandidates.value = r.items.filter((a) => (a as any).device_id !== device.value!.id);
-  } catch { msg.error(t("errors.network")); }
-  finally { linkLoading.value = false; }
-}
-let linkSearchTimer: ReturnType<typeof setTimeout> | undefined;
-function onLinkSearch(q: string) {
-  clearTimeout(linkSearchTimer);
-  linkSearchTimer = setTimeout(() => void loadLinkCandidates(q), 250);
-}
+  } catch { if (mine()) msg.error(t("errors.network")); }
+  finally { if (mine()) linkLoading.value = false; }
+});
 async function openLinkIp() {
   if (!device.value) return;
   linkIpId.value = null;
-  await loadLinkCandidates();
+  await linkFinder.now();
   showLinkIp.value = true;
 }
 async function doLinkIp() {
@@ -524,12 +542,16 @@ onMounted(() => {
           </n-button>
         </n-space>
         <div class="dev-head-row">
-          <div class="dev-head-info">
-        <n-descriptions ref="deviceDescEl" bordered :column="descCols" size="small" label-placement="left">
+          <div ref="headInfoEl" class="dev-head-info">
+        <n-descriptions ref="deviceDescEl" class="dev-desc" bordered :column="descCols" size="small" label-placement="left">
           <n-descriptions-item :label="t('common.name')">{{ device.name }}</n-descriptions-item>
           <n-descriptions-item :label="t('common.type')">{{ t(`devices.type_${device.type}`) }}</n-descriptions-item>
-          <n-descriptions-item :label="t('devices.vendor')">{{ device.vendor ?? "—" }}</n-descriptions-item>
-          <n-descriptions-item :label="t('devices.model')">{{ device.model ?? "—" }}</n-descriptions-item>
+          <!-- 選了裝置型號就以它為準；整合回報的文字（常是作業系統或主機板名稱）另外標明 -->
+          <n-descriptions-item :label="t('devices.vendor')">{{ linkedModel?.manufacturer ?? device.vendor ?? "—" }}</n-descriptions-item>
+          <n-descriptions-item :label="t('devices.model')">
+            <span data-testid="device-model">{{ linkedModel?.model ?? device.model ?? "—" }}</span>
+            <div v-if="reportedModel" class="dev-reported" :title="t('rack_diagram.reported_model')">{{ t("devices.model_reported", { name: reportedModel }) }}</div>
+          </n-descriptions-item>
           <n-descriptions-item :label="t('devices.serial')">{{ device.serial ?? "—" }}</n-descriptions-item>
           <n-descriptions-item :label="t('devices.mgmt')" :span="descCols"><MgmtLinks :links="device.mgmt_links" /></n-descriptions-item>
           <n-descriptions-item :label="t('nav.locations')">
@@ -539,12 +561,14 @@ onMounted(() => {
           </n-descriptions-item>
           <n-descriptions-item :label="t('nav.racks')">
             <a v-if="rack" href="#" class="entity-link"
-               @click.prevent="openRackPage()">{{ rack.name }} ({{ rackUsesLevels
-                 ? t("racks.rows_levels", { n: rack.u_height }) : rack.u_height + "U" }})</a>
+               @click.prevent="openRackPage()">{{ rack.name }} ({{ rackRowsText(rack.u_height, rack.kind, t) }})</a>
             <span v-else>—</span>
           </n-descriptions-item>
-          <n-descriptions-item :label="rackUsesLevels ? t('devices.level_position') : t('devices.u_position')">{{ device.u_position ?? "—" }}</n-descriptions-item>
-          <n-descriptions-item :label="rackUsesLevels ? t('devices.level_size') : t('devices.u_size')">{{ device.u_size ?? "—" }}</n-descriptions-item>
+          <n-descriptions-item v-if="device.side_mount" :label="t(device.side_mount === 'top' ? 'devices.mount_mode' : 'devices.side_name')" :span="2">{{ sideText(device as unknown as SideMount, t) }}</n-descriptions-item>
+          <template v-else>
+            <n-descriptions-item :label="rackUsesLevels ? t('devices.level_position') : t('devices.u_position')">{{ device.u_position && isDesk(rack?.kind) ? deskRowText(device.u_position, t) : device.u_position ?? "—" }}</n-descriptions-item>
+            <n-descriptions-item v-if="!isDesk(rack?.kind)" :label="rackUsesLevels ? t('devices.level_size') : t('devices.u_size')">{{ device.u_size ?? "—" }}</n-descriptions-item>
+          </template>
           <n-descriptions-item :label="t('devices.rack_face')">
             {{ (device as any).rack_face === "rear" ? t("devices.rack_face_rear")
                : (device as any).rack_face === "front" ? t("devices.rack_face_front") : "—" }}
@@ -556,6 +580,11 @@ onMounted(() => {
           <n-descriptions-item :label="t('devices.purchased_on')">{{ device.purchased_on ?? "—" }}</n-descriptions-item>
           <n-descriptions-item :label="t('devices.warranty_until')"><DueDate :day="device.warranty_until" :lifecycle="device.lifecycle" /></n-descriptions-item>
           <n-descriptions-item :label="t('devices.support_until')" :span="2"><DueDate :day="device.support_until" :lifecycle="device.lifecycle" /></n-descriptions-item>
+          <n-descriptions-item v-if="device.expires_on || device.replace_months" :label="t('devices.expires_on')" :span="3">
+            <span class="dd-expiry"><DueDate :day="device.expires_on" :lifecycle="device.lifecycle" :soon="EXPIRY_SOON_DAYS" />
+              <span v-if="device.replace_months">{{ t("devices.replace_every", { n: device.replace_months }) }}</span>
+              <n-button size="tiny" data-testid="device-replaced" @click="showReplaced = true"><template #icon><n-icon><ReplaceIcon /></n-icon></template>{{ t("devices.replaced") }}</n-button></span>
+          </n-descriptions-item>
           <n-descriptions-item :label="t('nav.customers')" :span="3">
             <a v-if="device.customer_id" href="#" class="entity-link"
                @click.prevent="router.push({ name: 'customers' })">
@@ -566,15 +595,15 @@ onMounted(() => {
           <n-descriptions-item :label="t('common.description')" :span="3">
             {{ device.description ?? "—" }}
           </n-descriptions-item>
-          <n-descriptions-item :label="t('common.created_at')">{{ fmtDateTime(device.created_at) }}</n-descriptions-item>
-          <n-descriptions-item :label="t('common.updated_at')" :span="2">{{ fmtDateTime(device.updated_at) }}</n-descriptions-item>
+          <n-descriptions-item :label="t('common.created_at')"><span class="dev-time">{{ fmtDateTime(device.created_at) }}</span></n-descriptions-item>
+          <n-descriptions-item :label="t('common.updated_at')" :span="2"><span class="dev-time">{{ fmtDateTime(device.updated_at) }}</span></n-descriptions-item>
         </n-descriptions>
           </div>
           <!-- 縮圖就只是縮圖：正面／背面、縮放、匯出都留在機櫃頁。點它就過去看完整的。 -->
           <div v-if="rackDiagram" class="dev-head-rack" :title="t('racks.open_in_racks')"
                @click="openRackPage">
             <RackDiagram :diagram="rackDiagram" :show-legend="false" :highlight-id="device.id"
-                         :compact="true" :bare="true" :controls="false" />
+                         :compact="true" :bare="true" :controls="false" :max-height="rackThumbH" :face="device.side_mount ? device.rack_face ?? 'rear' : null" />
           </div>
         </div>
       </n-card>
@@ -590,8 +619,8 @@ onMounted(() => {
 
       <DeviceGroupCard v-if="device && device.group" :device-id="device.id" :group="device.group" />
 
-      <DeviceCardsPanel v-if="device" :device-id="device.id" :model-id="device.device_model_id" :admin="isAdmin"
-                        :front-layout="device.front_layout" :rear-layout="device.rear_layout" @changed="portsPanel?.refresh()" />
+      <DeviceCardsPanel v-if="device" :device-id="device.id" :name="device.name" :model-id="device.device_model_id" :admin="isAdmin"
+                        :front-layout="device.front_layout" :rear-layout="device.rear_layout" :bezel-set="device.front_bezel" @changed="portsPanel?.refresh()" />
 
       <DevicePortsPanel v-if="device" ref="portsPanel" :device-id="device.id" :device-name="device.name" :admin="isAdmin" />
 
@@ -889,7 +918,7 @@ onMounted(() => {
     <n-space vertical :size="12">
       <span style="font-size: 13px; opacity: .75">{{ t("devices.link_ip_hint") }}</span>
       <n-select v-model:value="linkIpId" :options="linkOptions" filterable clearable
-                remote :loading="linkLoading" @search="onLinkSearch"
+                remote :loading="linkLoading" @search="linkFinder.type"
                 :placeholder="t('devices.link_ip_ph')" />
       <n-space justify="end">
         <n-button @click="showLinkIp = false"><template #icon><n-icon><CancelIcon /></n-icon></template>{{ t("common.cancel") }}</n-button>
@@ -907,6 +936,7 @@ onMounted(() => {
   />
   <DeviceEditModal v-model:show="editShow" :device="device"
                    @saved="() => load(String(route.params.id))" />
+  <ReplacedModal v-if="device" v-model:show="showReplaced" :device="device" @done="load(String(route.params.id))" />
   <ChangeImpactWizard v-if="device && impact.settings.value.enabled" v-model:show="impactWizard"
                       :preset-scenario="impactScenario" :preset-target-id="device.id" :preset-label="device.name" />
 </template>
@@ -919,6 +949,10 @@ onMounted(() => {
   box-shadow: 0 0 0 2px var(--n-primary-color, #18a058);
   transition: box-shadow .35s ease;
 }
+/* 有兩行的欄位（來源回報的型號）旁邊那格也垂直置中，跟標題對齊；時間不從中間折行 */
+.dev-desc :deep(.n-descriptions-table-content), .dev-desc :deep(.n-descriptions-table-header) { vertical-align: middle !important; }
+.dev-reported { font-size: 12px; line-height: 1.5; opacity: .6; overflow-wrap: anywhere; }
+.dev-time { white-space: nowrap; }
 .int-hint {
   font-size: 12px;
   opacity: .7;
@@ -960,4 +994,5 @@ onMounted(() => {
 /* 寬度固定：縮圖依這個寬度縮到整張放得下 */
 .dev-head-rack { flex: 0 0 320px; min-width: 0; cursor: pointer; }
 @media (max-width: 900px) { .dev-head-rack { flex: 1 1 100%; } }
+.dd-expiry { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 </style>

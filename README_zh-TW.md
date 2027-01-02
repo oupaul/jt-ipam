@@ -1,7 +1,8 @@
-# jt-ipam v1.0.36
+# jt-ipam v1.0.46
 
 ### 為整合而生的 IPAM
 
+[![贊助](https://img.shields.io/badge/%E8%B4%8A%E5%8A%A9-Sponsor-e57000)](https://p.ecpay.com.tw/4CADF26)
 [![License](https://img.shields.io/github/license/jasoncheng7115/jt-ipam?color=blue)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/jasoncheng7115/jt-ipam)](https://github.com/jasoncheng7115/jt-ipam/commits/main)
 [![Stars](https://img.shields.io/github/stars/jasoncheng7115/jt-ipam?style=flat)](https://github.com/jasoncheng7115/jt-ipam/stargazers)
@@ -15,7 +16,7 @@
 
 > 可自架、以整合為核心的 IPAM，操作流程沿襲 phpIPAM 使用者熟悉的風格、全新獨立開發，整合多家 DNS Server、LibreNMS、OPNsense、pfSense、FortiGate、Palo Alto、Sophos、Check Point、MikroTik RouterOS、VyOS、OpenWrt、DrayTek Vigor、Windows DHCP Server、獨立的 Kea 與 ISC DHCP、Technitium DNS/DHCP、Cloudflare（Beta）、Proxmox VE、VMware ESXi / vCenter、Hyper-V / SCVMM、CubeCOS / OpenStack、Kubernetes、Wazuh、Zabbix、Checkmk 與本地 AI。
 >
-> 作者：Jason Tools Co., Ltd.（節省工具箱）｜授權：AGPL-3.0｜English: [README.md](README.md)｜日本語: [README_ja.md](README_ja.md)
+> 作者：Jason Cheng｜授權：AGPL-3.0｜English: [README.md](README.md)｜日本語: [README_ja.md](README_ja.md)
 
 ---
 
@@ -41,7 +42,7 @@ phpIPAM 老使用者幾乎零學習成本；以現代技術全新打造（非基
 
 **掃描代理**：裝在各網段的輕量代理，回報上線狀態、MAC、名稱（反查、NetBIOS、mDNS）與 OS，伺服器派工、代理自動更新，並有負載面板與超載通知。大子網路照實際遮罩登記也掃得動（例如 /8）：已登記的 IP 與最近 ARP 看過的位址每一輪都掃，其餘位址在背景慢慢探索新設備，不必為了掃描把網段切小。每個 IP 的主機名稱看得出是哪一台代理或哪個整合回報、最後什麼時候看到。
 
-也內建：**瀏覽器內遠端連線管理**，提供 SSH 終端機、**SFTP 檔案瀏覽器**（免另開工具就能上下傳檔案），外加 RDP、VNC 桌面、**BMC 序列主控台**（IPMI SOL，不經作業系統的獨立連線）與相容 RustDesk 的**網頁連線**（加密在瀏覽器裡完成，含檔案傳輸，不用裝 RustDesk 客戶端），以及 **Sunshine 遠端桌面**（在瀏覽器用 PC 做 3D 繪圖、玩遊戲或操作桌面，支援遊戲控制器與最高 120 fps）（BMC 與 Sunshine 為 **Beta**），全部在瀏覽器內，狀態列顯示連線時間，連線帳密預設不儲存、可選用**個人加密憑證金庫**（by-user、AES-GCM），**跳板主機**（後端連不到的站台，主控台可改走「後端 → 跳板 → 目標」；出口設在子網路、個別 IP 可覆寫，主機金鑰必須先釘選才允許連線）、物件層級 RBAC、單次 ticket→WebSocket 連線與完整稽核（每次連線都記下連了多久；RDP 與 VNC 走 **guacd**，這是 jt-ipam 逐 OS 版本預編、安裝時自動裝上的必要元件；舊的純 Python 引擎 aardwolf 改為選用的備用引擎；SSH 也可以改用 guacd）、**申請審核流程**（IP 申請與 IP 變更評估各自設定審核關卡：多關卡會簽 / 依序關卡，站內 + Email 通知）、**DNS 記錄檢視**（找出沒有對應 IPAM 的記錄）、**掃描代理**（ICMP/ARP/反解/NetBIOS/mDNS/OS 探測；安裝時會在主機上自動裝一個，掃描一律由代理執行）、管理員限定的 **IP 探測**（由服務、OS 指紋、banner、憑證推出這是什麼主機，並比對選用的 [Recog](https://github.com/rapid7/recog) 指紋庫（安裝時下載、每週檢查新版）；每個結論都附上依據）、**憑證集中保管與派送**（商業 / 自簽憑證一次上傳，純 bash 代理依排程自動派送到 nginx/apache/caddy/haproxy/Proxmox VE·PMG·PBS/Zimbra…等服務並重載；另有 **Windows / IIS 的 PowerShell 代理**，匯入 Windows 憑證存放區、換上 HTTPS 繫結，並實際連線確認送出的是新憑證，不對就自動還原；**推送到防火牆**（Beta）免裝代理，直接用 FortiGate、OPNsense、Palo Alto、pfSense 的管理 API 換上憑證，推完同樣連線確認、不對就換回；私鑰加密儲存、到期告警、可手動續簽）、**機房平面圖 + 機櫃立面圖**（標準機櫃、工業機櫃與層架/鍍鉻層架/角鋼層架/木質層架（IKEA IVAR 型）/IKEA KALLAX，以及 LackRack（LACK 邊桌當 19 吋機櫃），寬度可自訂、層高逐層設定、頂板上方也放得了設備、同一層還能上下疊放；同一列最多並排 6 台、正背面、SVG/PNG/draw.io 匯出）、**纜線追蹤**（多跳穿透）、IP 異動記錄與失聯 IP 回收、通用表格欄位選擇 + 多格式匯出。
+也內建：**瀏覽器內遠端連線管理**，提供 SSH 終端機、**SFTP 檔案瀏覽器**（免另開工具就能上下傳檔案），外加 RDP、VNC 桌面、**BMC 序列主控台**（IPMI SOL，不經作業系統的獨立連線）與相容 RustDesk 的**網頁連線**（加密在瀏覽器裡完成，含檔案傳輸，不用裝 RustDesk 客戶端），以及 **Sunshine 遠端桌面**（在瀏覽器用 PC 做 3D 繪圖、玩遊戲或操作桌面，支援遊戲控制器與最高 120 fps）（BMC 與 Sunshine 為 **Beta**），全部在瀏覽器內，狀態列顯示連線時間，連線帳密預設不儲存、可選用**個人加密憑證金庫**（by-user、AES-GCM），**跳板主機**（後端連不到的站台，主控台可改走「後端 → 跳板 → 目標」；出口設在子網路、個別 IP 可覆寫，主機金鑰必須先釘選才允許連線）、物件層級 RBAC、單次 ticket→WebSocket 連線與完整稽核（每次連線都記下連了多久；RDP 與 VNC 走 **guacd**，這是 jt-ipam 逐 OS 版本預編、安裝時自動裝上的必要元件；舊的純 Python 引擎 aardwolf 改為選用的備用引擎；SSH 也可以改用 guacd）、**申請審核流程**（IP 申請與 IP 變更評估各自設定審核關卡：多關卡會簽 / 依序關卡，站內 + Email 通知）、**DNS 記錄檢視**（找出沒有對應 IPAM 的記錄）、**掃描代理**（ICMP/ARP/反解/NetBIOS/mDNS/OS 探測；安裝時會在主機上自動裝一個，掃描一律由代理執行）、管理員限定的 **IP 探測**（由服務、OS 指紋、banner、憑證推出這是什麼主機，並比對選用的 [Recog](https://github.com/rapid7/recog) 指紋庫（安裝時下載、每週檢查新版）；每個結論都附上依據）、**憑證集中保管與派送**（商業 / 自簽憑證一次上傳，純 bash 代理依排程自動派送到 nginx/apache/caddy/haproxy/Proxmox VE·PMG·PBS/Zimbra…等服務並重載；另有 **Windows / IIS 的 PowerShell 代理**，匯入 Windows 憑證存放區、換上 HTTPS 繫結，並實際連線確認送出的是新憑證，不對就自動還原；**推送到防火牆**（Beta）免裝代理，直接用 FortiGate、OPNsense、Palo Alto、pfSense 的管理 API 換上憑證，推完同樣連線確認、不對就換回；私鑰加密儲存、到期告警、可手動續簽）、**機房平面圖 + 機櫃立面圖**（標準機櫃、工業機櫃與層架/鍍鉻層架/角鋼層架/木質層架（IKEA IVAR 型）/IKEA KALLAX，以及 LackRack（LACK 邊桌當 19 吋機櫃），寬度可自訂、層高逐層設定、頂板上方也放得了設備、同一層還能上下疊放；同一列最多並排 6 台、正背面、**擬真設備圖**（近一萬個型號照實物面板繪製，擴充卡與硬碟抽取架也畫得出來）、直立 PDU、SVG/PNG/draw.io 匯出）、**纜線追蹤**（多跳穿透）、IP 異動記錄與失聯 IP 回收、通用表格欄位選擇 + 多格式匯出。
 
 ## Graylog 記錄補實（DSV 對照表）
 
@@ -328,11 +329,30 @@ jt-ipam/
 用圖片而不是 iframe 是刻意的：本服務送 `frame-ancestors 'none'`，iframe 嵌入本來就會被
 擋，而放行特定來源等於自己打開點擊劫持的面。
 
+## 贊助
+
+這個專案由 Jason Cheng 開發與維護。如果對你有幫助，歡迎贊助，讓專案能持續更新與修補安全問題。
+
+[![贊助](https://img.shields.io/badge/Sponsor-%E8%B4%8A%E5%8A%A9-e57000?style=for-the-badge)](https://p.ecpay.com.tw/4CADF26)
+
+- 支援信用卡、Apple Pay、ATM 虛擬帳號（新台幣）
+- 贊助是自願支持，不包含技術支援或其他服務
+
 ## 授權
 
-AGPL-3.0-or-later｜商業支援請聯繫 Jason Tools。
+AGPL-3.0-or-later｜商業支援請聯繫 Jason Cheng。
 
 ### 設備圖
 
-設備圖由 jt-ipam 依公開的產品規格自行繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
+設備圖由 jt-ipam 參考公開的產品規格與產品照片自行繪製，是示意圖，不是原廠圖片，也不含廠商商標。產品名稱與商標屬於各自的所有者，這裡只用來辨識機型。
 型號的高度、連接埠與電源等規格來自 [NetBox 社群的型號庫](https://github.com/netbox-community/devicetype-library)（CC0）。它沒有的常見型號，由 [jt-ipam](https://github.com/jasoncheng7115/jt-ipam) 依原廠公開的規格補上，這些型號與更正同樣以 CC0 釋出。兩個來源每週都會各自更新。所有擬真圖與線稿均為 jt-ipam 專案自有繪製。
+
+我們補上的規格與自己畫的圖都公開在這個儲存庫，可以直接取用：
+
+| 內容 | 位置 | 授權 |
+|---|---|---|
+| 裝置規格（將近五千個型號：高度、連接埠、電源、插槽） | [`backend/app/resources/device_models_extra.txt`](backend/app/resources/device_models_extra.txt) | CC0 1.0 |
+| 上游規格的更正、原廠公布的耗電 | [`device_model_fixes.txt`](backend/app/resources/device_model_fixes.txt)、[`device_model_power.txt`](backend/app/resources/device_model_power.txt) | CC0 1.0 |
+| 設備圖（正面與背面、硬碟配置、前蓋板） | [`frontend/src/faceplate/`](frontend/src/faceplate)：[`models.txt`](frontend/src/faceplate/models.txt)、[`layouts.txt`](frontend/src/faceplate/layouts.txt)、[`bezels.txt`](frontend/src/faceplate/bezels.txt) | AGPL-3.0-or-later |
+
+設備圖以文字描述，一個機型一行，由 [`draw.ts`](frontend/src/faceplate/draw.ts) 畫成 SVG，寫法在檔案開頭。發現規格或圖與實機不同，歡迎開 [issue](https://github.com/jasoncheng7115/jt-ipam/issues) 告訴我們，附上照片或原廠文件更好。

@@ -106,6 +106,27 @@ def test_decrypt_tool_is_standalone() -> None:
             assert not any(a.name.startswith("app") for a in node.names)
 
 
+def test_decrypt_tool_without_cryptography(tmp_path) -> None:
+    """系統的 python3 多半沒有 cryptography：主機上有 jt-ipam 就改用它的 venv，沒有就說要裝什麼，不要噴 traceback。"""
+    import shutil
+    import subprocess
+    import sys
+    tool = tmp_path / "backend" / "app" / "services" / "backup_crypt.py"
+    tool.parent.mkdir(parents=True)
+    shutil.copy(bc.__file__, tool)
+    cmd = [sys.executable, "-I", "-S", str(tool), "decrypt", "a b.jtbak", "--out", "x"]    # -S：看不到 site-packages
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 3
+    assert "python3-cryptography" in r.stderr and "Traceback" not in r.stderr
+    venv = tmp_path / "backend" / ".venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.write_text('#!/bin/sh\nfor a in "$@"; do echo "[$a]"; done\n')
+    venv.chmod(0o755)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n")[:5] == [f"[{tool}]", "[decrypt]", "[a b.jtbak]", "[--out]", "[x]"]
+
+
 def test_cli_exit_codes(tmp_path, monkeypatch) -> None:
     from app.cli import backup_encrypt
 
@@ -151,8 +172,39 @@ def test_backup_script_encrypts_and_prunes_encrypted_files() -> None:
     assert 'echo "encrypted=$ENCRYPTED"' in sh
 
 
+def test_the_backup_runs_application_code_as_the_service_account() -> None:
+    """備份以 root 執行，但安裝目錄屬於服務帳號：那裡的 Python 一律換成服務帳號才執行。"""
+    sh = (ROOT / "scripts/jt-ipam-backup.sh").read_text(encoding="utf-8")
+    runs = [ln for ln in sh.splitlines() if ".venv/bin/python -m" in ln]
+    assert len(runs) == 1
+    assert "| as_app_owner env" in sh.split(runs[0])[0].rstrip().splitlines()[-1]
+    assert 'setpriv --reuid="$owner"' in sh.split("as_app_owner() {")[1].split("\n}")[0]
+
+
 def test_doctor_warns_about_unencrypted_backups() -> None:
     from app.services.self_check import backup_encryption_check_from
     assert backup_encryption_check_from(False, None).status == "warn"
     assert backup_encryption_check_from(True, "status=ok\nencrypted=0\n").status == "warn"
     assert backup_encryption_check_from(True, "status=ok\nencrypted=1\n").status == "ok"
+
+
+def test_stream_gives_the_same_format_as_a_directory(tmp_path) -> None:
+    """備份腳本走串流（加密的那一段不必是 root）；解得開、內容一樣，空的輸入要失敗。"""
+    import io
+    import tarfile
+
+    from app.services import backup_crypt as bc
+    src = tmp_path / "2026-10-09"
+    src.mkdir()
+    (src / "a.dump").write_bytes(b"x" * 3_000_000)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        t.add(src, arcname=src.name)
+    buf.seek(0)
+    out = tmp_path / "s.jtbak"
+    with open(out, "wb") as f:
+        bc.encrypt_stream(buf, f, src.name, "a-long-passphrase")
+    assert bc.decrypt_file(out, tmp_path / "r", "a-long-passphrase")["name"] == src.name
+    assert (tmp_path / "r" / src.name / "a.dump").read_bytes() == b"x" * 3_000_000
+    with pytest.raises(bc.BackupCryptError):
+        bc.encrypt_stream(io.BytesIO(), io.BytesIO(), "n", "a-long-passphrase")

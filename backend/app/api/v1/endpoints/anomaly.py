@@ -115,6 +115,7 @@ async def triage(
         actor_user_agent=request.headers.get("user-agent"),
         request_id=getattr(request.state, "request_id", None),
         object_type="anomaly", object_id=None, action="triage", diff={"ip": ip})
+    await session.commit()
     return result
 
 
@@ -179,6 +180,7 @@ async def fw_rule_change_analyze(
         request_id=getattr(request.state, "request_id", None),
         object_type="anomaly", object_id=None, action="fw_analyze",
         diff={"snapshot": str(snapshot_id)})
+    await session.commit()
     return result
 
 @router.post("/fw-rule-changes/{snapshot_id}/ack", dependencies=[Depends(require_admin)])

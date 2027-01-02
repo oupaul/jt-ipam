@@ -146,3 +146,19 @@ def test_site_pages_have_mobile_menu_and_browser_language() -> None:
         assert "fromBrowser()" in src, f"{p.name} 沒有依瀏覽器語言決定預設語言"
         # 頂列固定一行：放不下時先收 GitHub（nav-c1）、再收語言（nav-c2），不可以換成兩行（使用者 2026-10-10）
         assert "nav-c1" in src and "nav-c2" in src and "nav .nav-in{flex-wrap:nowrap}" in src, f"{p.name} 頂列會換行"
+
+
+def test_sponsor_block_is_chinese_only() -> None:
+    """贊助資訊刻意只放繁體中文（使用者 2027-01-01：付款頁只有中文）；英文、日文完全看不到，第一次載入也不閃出來。"""
+    root, link = DOCS.parent, "https://p.ecpay.com.tw/4CADF26"
+    assert link in (root / "README_zh-TW.md").read_text(encoding="utf-8")
+    for name in ("README.md", "README_ja.md"):
+        assert "ecpay" not in (root / name).read_text(encoding="utf-8"), f"{name} 不放贊助資訊"
+    page = (DOCS / "index.html").read_text(encoding="utf-8")
+    # 三處：導覽列（寬螢幕）、首屏（窄螢幕）、頁尾前的段落；每一處都只有中文看得到
+    assert page.count(link) == 3
+    assert len(re.findall(r'<a class="btn [^"]*zh-only sp sp-(?:nav|hero)" href="' + re.escape(link), page)) == 2
+    assert re.search(r'<section id="sponsor" class="zh-only[^"]*"', page)
+    assert ".zh-only{display:none}" in page and "body.lang-zh .zh-only{display:block}" in page
+    assert ".zh-only.btn{display:none}" in page, "按鈕的 display 會蓋過 .zh-only，英文版就看得到了"
+    assert not (root / ".github" / "FUNDING.yml").exists()

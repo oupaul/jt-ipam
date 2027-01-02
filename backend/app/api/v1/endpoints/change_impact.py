@@ -65,8 +65,9 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 def _err(exc: ScenarioError) -> HTTPException:
     params = {k: v for k, v in exc.params.items() if not isinstance(v, (list, dict))}
     detail = ui_detail(exc.code, str(exc), **params)
-    if "candidates" in exc.params:
-        detail["candidates"] = exc.params["candidates"]
+    for k in ("candidates", "options"):
+        if k in exc.params:
+            detail[k] = exc.params[k]
     return HTTPException(status_code=exc.status, detail=detail)
 
 
@@ -917,6 +918,9 @@ async def accept_ai_tasks(plan_id: uuid.UUID, body: AcceptDraftIn, user: Current
     art = await session.get(ImpactAIArtifact, body.artifact_id)
     run = await session.get(ImpactRun, art.run_id) if art else None
     if art is None or run is None or run.plan_id != plan.id or art.status != "completed":
+        raise HTTPException(404, detail="Draft not found")
+    # 讀取時會因為權限範圍不同而整份隱藏的內容，也不可以從這裡轉成待辦
+    if _artifact_out(art, await viewer(session, user))["hidden_scope_changed"]:
         raise HTTPException(404, detail="Draft not found")
     drafts = (art.output_json or {}).get("suggested_tasks") or []
     created = []

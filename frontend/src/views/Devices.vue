@@ -24,8 +24,9 @@ import DeviceGroupsPanel from "@/components/DeviceGroupsPanel.vue";
 import DeviceModelsPanel from "@/components/DeviceModelsPanel.vue";
 import DeviceLifecycleBulk from "@/components/DeviceLifecycleBulk.vue";
 import DueDate from "@/components/DueDate.vue";
-import { LIFECYCLES, LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
+import { EXPIRY_SOON_DAYS, LIFECYCLES, LIFECYCLE_TAG } from "@/utils/deviceLifecycle";
 import DeviceEditModal from "@/components/DeviceEditModal.vue";
+import { rackSpotText } from "@/utils/rackSlots";
 import { cmpNatural } from "@/utils/sort";
 import { listSubnets } from "@/api/subnets";
 import SnmpBulkAssign from "@/components/SnmpBulkAssign.vue";
@@ -193,7 +194,7 @@ async function loadSubnetOptions() {
 // 自訂欄位也列進「欄位」選單（GitHub issue #62），預設不顯示
 const cf = useCustomFieldColumns("device");
 // 資產欄位預設不顯示；用保固篩選時自動帶出日期（見 cols）
-const ASSET_COLS = ["lifecycle", "asset_tag", "purchased_on", "warranty_until", "support_until", "mgmt_address"];
+const ASSET_COLS = ["lifecycle", "asset_tag", "purchased_on", "warranty_until", "support_until", "expires_on", "mgmt_address"];
 const { visibleKeys, setVisible, reset, order, setOrder, orderColumns } = useColumnPrefs(
   "devices",
   // 全部可選欄位 / 預設顯示的欄位。**新增欄位要兩份都加** —— 只加到 catCols 的話，
@@ -314,7 +315,7 @@ const allCols = computed<DataTableColumns<Device>>(() => [
     render: (r) => {
       const rk = racks.value.find((x) => x.id === r.rack_id);
       if (!rk) return "—";
-      const label = r.u_position ? `${rk.name} U${r.u_position}` : rk.name;
+      const label = rackSpotText(rk.name, rk.kind, r.u_position, t);
       return links.rack(r.rack_id, label);
     },
     sorter: (a, b) => {
@@ -355,9 +356,9 @@ const allCols = computed<DataTableColumns<Device>>(() => [
     render: (r) => r.asset_tag ?? "—",
     sorter: (a, b) => cmpNatural(a.asset_tag ?? "", b.asset_tag ?? ""),
   },
-  ...(["purchased_on", "warranty_until", "support_until"] as const).map((k) => withExportValue({
+  ...(["purchased_on", "warranty_until", "support_until", "expires_on"] as const).map((k) => withExportValue({
     title: t(`devices.${k}`), key: k, width: k === "purchased_on" ? 116 : 190,
-    render: (r: Device) => (k === "purchased_on" ? r[k] ?? "—" : h(DueDate, { day: r[k], lifecycle: r.lifecycle })),
+    render: (r: Device) => (k === "purchased_on" ? r[k] ?? "—" : h(DueDate, { day: r[k], lifecycle: r.lifecycle, soon: k === "expires_on" ? EXPIRY_SOON_DAYS : undefined })),
     // 沒填的排最後
     sorter: (a: Device, b: Device) => (a[k] ?? "9999").localeCompare(b[k] ?? "9999"),
   }, (r: Device) => r[k] ?? "")),
@@ -384,7 +385,7 @@ const allCols = computed<DataTableColumns<Device>>(() => [
   },
 ]);
 
-const DUE_COLS = ["warranty_until", "support_until"];
+const DUE_COLS = ["warranty_until", "support_until", "expires_on"];
 const shownKeys = computed(() => new Set([
   ...visibleKeys.value, ...(dueFilter.value ? DUE_COLS : []),
 ]));

@@ -18,12 +18,12 @@ const card = computed(() => props.bay?.card ?? null);
 const target = ref<string | null>(null), map = ref<Record<number, string | null>>({}), serial = ref(""), notes = ref(""), deleteCables = ref(false);
 const plan = ref<CardPlan | null>(null), error = ref(""), planning = ref(false), saving = ref(false);
 /** 換得過去的槽：同一種、空的、放得下 */
-const targets = computed(() => props.bays.filter((b) => !b.missing && !b.card && b.kind === card.value?.card.kind && !(b.height === "lp" && card.value?.card.height === "fh"))
+const targets = computed(() => props.bays.filter((b) => !b.missing && !b.card && b.kind === card.value?.card.kind && !b.covered_by && !(b.height === "lp" && card.value?.card.height === "fh"))
   .map((b) => ({ label: b.label === b.name ? b.label : `${b.label} (${b.name})`, value: b.key })));
 const own = computed<ExistingPort[]>(() => (card.value?.ports ?? []).map((p) => ({ id: p.id, name: p.name, mac_address: p.mac_address, origin: p.origin, cabled: p.cables.length > 0 })));
 /** 卡自己的埠只有原本那些；現有的埠從預覽拿 */
 const existing = computed(() => [...own.value, ...(plan.value?.existing ?? []).filter((p) => !own.value.some((o) => o.id === p.id))]);
-const rows = computed(() => (plan.value?.ports ?? []).map((p) => ({ no: p.no, default_name: p.default_name ?? p.name, media: p.media })));
+const rows = computed(() => (plan.value?.ports ?? []).map((p) => ({ no: p.no, ...(props.bay?.kind === "mb" ? { label: p.default_name ?? p.name } : {}), default_name: p.default_name ?? p.name, media: p.media, type: p.type })));
 const picks = () => Object.entries(map.value).map(([no, port_id]) => ({ no: Number(no), port_id }));
 
 let seq = 0;

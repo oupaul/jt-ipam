@@ -48,7 +48,7 @@ function portRows(ports: Port[], max: number, stacked = true, room = 420, split 
 /** 直流供電：機房設備是端子台（型號帶 DC），其他是變壓器的圓孔 */
 const DC = /^dc-|molex/i;
 export const DC_NAME = /[- ]DC\b|-48V/i;
-const inlet = (media: string | null | undefined, name: string) => (/^usb/i.test(media ?? "") ? "usbc:in" : /c20$/i.test(media ?? "") ? "iecl:in" : !DC.test(media ?? "") ? "iec" : DC_NAME.test(name) || /rugged|sg1595r/i.test(name) ? "dct" : "dc");
+const inlet = (media: string | null | undefined, name: string) => (/^usb/i.test(media ?? "") ? "usbc:in" : /c20$/i.test(media ?? "") ? "iecl:in" : /c8$/i.test(media ?? "") ? "iece:in" : /c6$/i.test(media ?? "") ? "iecc:in" : !DC.test(media ?? "") ? "iec" : DC_NAME.test(name) || /rugged|sg1595r/i.test(name) ? "dct" : "dc");
 /** 規格裡的名稱寫明在哪一面（Front USB、Rear Outlet 3） */
 export const sideOf = (name: string): "front" | "rear" | null => /\bfront\b(?![- ]?end)/i.test(name) ? "front" : /\brear\b/i.test(name) ? "rear" : null;
 /** 每個插座在哪一面；只有一部分寫明時，其餘的在另一面。都沒寫就是空的 */
@@ -178,7 +178,7 @@ export function autoSpec(m: PlateModel, given?: string): Drawn {
     const sff = bayNames(c).filter((b) => /^2\.5/.test(b)).length, big = (bays.drive ?? 0) - sff, wide = big > 6 || sff > 6;
     const outer = [bays.slim ? `slim${bays.slim}` : "", bays.od ? (bays.od <= Math.min(4, u) ? `od${bays.od}` : `od${Math.ceil(bays.od / 2)} od${Math.floor(bays.od / 2)}`) : "", bays.fd ? `fd${bays.fd}` : ""], trays = [big ? grid(big, wide ? (u === 1 ? Math.ceil(big / 2) : 4) : [1, 2, 3, 4, 5, 6].find((n) => big % n === 0 && big / n <= Math.floor(u * 1.4)) ?? big) : "", sff > 6 ? (u === 1 ? grid(sff, Math.ceil(sff / 2)) : `v${sff}`) : sff ? `b${sff}x1` : ""].filter(Boolean);
     const right = [...outer.filter(Boolean), ...(wide ? [] : trays)].join(" / ");
-    const slots = bays.pcie ?? 0, flat = u === 1 || (u === 2 && slots < 5), side = slots < 9 || io.length ? ["vent", ...io, ...(io.length ? [] : ["_"])] : [];
+    const slots = bays.pcie ?? 0, flat = u === 1 || (u === 2 && slots < 5), side = slots < 9 || io.length ? ["vent", ...io, ...(io.length ? [] : [bays.mb && u > 1 ? "mb2:mb1" : "_"])] : [];
     const cage = !slots ? "" : flat ? (u === 1 ? "slot1" : `slot${slots}`) : `slotv${slots}`;
     return { size, look, front: `name / ${wide ? `${u * 44 > Math.ceil(big / 4) * 55 && big ? "vent / " : ""}${trays.join(" / ")}` : "vent"} / pwr led3 usb usb _${right ? ` | ${right}` : ""}`,
       rear: [side.join(" / ") || (cage ? "" : "vent"), cage, psus ? `psu${psus > 1 && u > 1 ? " / psu" : psus}` : ""].filter(Boolean).join(" | ") };

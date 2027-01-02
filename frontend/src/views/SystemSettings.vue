@@ -1174,8 +1174,8 @@ async function doPreviewAutolink() {
         <div class="ss-grid">
           <div class="fld">
             <label>{{ t("system_settings.backup_enc_status") }}</label>
-            <n-tag :type="backupEnc?.enabled ? 'success' : 'warning'" size="small" :bordered="false">
-              {{ backupEnc?.enabled ? t("system_settings.backup_enc_on", { at: fmtDate(backupEnc.set_at) })
+            <n-tag :type="backupEnc?.enabled ? 'success' : backupEnc?.unreadable ? 'error' : 'warning'" size="small" :bordered="false">
+              {{ backupEnc?.unreadable ? t("system_settings.backup_enc_unreadable") : backupEnc?.enabled ? t("system_settings.backup_enc_on", { at: fmtDate(backupEnc.set_at) })
                                     : t("system_settings.backup_enc_off") }}
             </n-tag>
             <div class="hint">{{ t("system_settings.backup_enc_hint") }}</div>
@@ -1618,10 +1618,10 @@ async function doPreviewAutolink() {
    ⚠️ 間距只能加在**直向容器**上，不可以用「相鄰兄弟就補上邊距」——
    欄位並排時（.ss-grid 的兩、三欄）那條規則會把右邊那欄整個往下推 14px，
    看起來就是左右沒對齊（使用者在「顯示與地圖」與 GeoIP 兩處都抓到）。 */
-.ss-group :deep(.n-card__content) > * + * { margin-top: 16px; }
+.ss-group :deep(.n-card-content) > * + * { margin-top: 16px; }
 /* 直向排列的容器用 gap，橫向排列的（.ss-grid）由它自己的 gap 負責 */
-.ss-group :deep(.n-card__content) { display: flex; flex-direction: column; }
-.ss-group :deep(.n-card__content) > .fld + .fld { margin-top: 14px; }
+.ss-group :deep(.n-card-content) { display: flex; flex-direction: column; }
+.ss-group :deep(.n-card-content) > .fld + .fld { margin-top: 14px; }
 /* 並排的欄位（主機＋埠、協定＋格式…）：跟上下的欄位一樣留 14px，標籤才不會貼著上一列的輸入框（使用者 2026-10-20） */
 /* （用 `* + .fld-grid` 這種選擇器時，scoped 編譯會把它弄壞，所以直接給上邊距） */
 .fld-grid { display: grid; gap: 12px; margin-top: 14px; }

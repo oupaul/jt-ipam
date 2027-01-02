@@ -6,6 +6,7 @@
  * 就比別人低個幾 px。差距很小，用看的只會覺得「地板高度好像不一樣」，要量。
  */
 import { test, expect } from "@playwright/test";
+import { pickSampleRoom } from "./helpers/rackRoom";
 
 const ADMIN_PASS = process.env.E2E_ADMIN_PASS || "";
 test.skip(!ADMIN_PASS, "需要 E2E_ADMIN_PASS");
@@ -18,8 +19,7 @@ async function openRoom(page: any) {
   await page.waitForURL((u: URL) => !u.pathname.includes("/login"));
   await page.goto("/racks");
   await page.waitForTimeout(600);
-  await page.locator(".n-base-selection").first().click();       // 選機房
-  await page.locator(".n-base-select-option").first().click();
+  await pickSampleRoom(page);
   await page.locator(".rack-row .rack-frame").first().waitFor({ timeout: 20_000 });
   await page.waitForTimeout(800);                                // 等 ResizeObserver 回報
 }
@@ -88,7 +88,8 @@ test("整排共用一條顯示大小拉桿：獨立卡片與合併卡片都有�
     const handle = page.locator(".merged-toolbar [role=slider]").first();
     await expect(handle, `${mode}：沒有縮放拉桿`).toBeVisible();
     await handle.focus();
-    for (let i = 0; i < 13; i++) await page.keyboard.press("ArrowRight");  // 先回到 100%
+    // 先回到 100%（拉桿是 20%～250%，每格 5%）
+    for (let i = 0; i < 60; i++) { const v = Number(await handle.getAttribute("aria-valuenow")); if (Math.abs(v - 1) < 0.01) break; await page.keyboard.press(v < 1 ? "ArrowRight" : "ArrowLeft"); }
     await expect.poll(async () => (await scales(page)).every((s) => s === 1)).toBe(true);
     for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowLeft");   // 每格 5% → 80%
     await expect.poll(() => scales(page), { message: `${mode}：整排要一起縮` })

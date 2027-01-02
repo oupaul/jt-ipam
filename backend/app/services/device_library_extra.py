@@ -11,6 +11,8 @@
   以及畫圖用的 `drives=12`、`sff=4`（2.5 吋抽取槽）、`od=3`（5.25 吋外接槽）、`fd=1`（3.5 吋外接槽）、`slim=1`（薄型光碟機）、`pcie=3`、`cards=8`、`fans=4`、`psus=2`、`blades=16`。
 - 開頭是 `#` 的是註解：每一段寫資料來源（原廠規格頁）。
 
+- 開頭是 `#+ ` 的是補充行（見 `parse`）：加上舊版不認得的埠種類，例如 Wi-Fi 4 的 `1xn`。
+
 規格一律照原廠公開的規格頁，查不到的不寫。上游日後有同一個型號時以上游為準。
 """
 from __future__ import annotations
@@ -39,8 +41,12 @@ CONSOLE = {"con": ("rj-45", "Console"), "de9": ("de-9", "Serial"), "usbc": ("usb
            "usbmini": ("usb-mini-b", "USB Console"), "usbmicro": ("usb-micro-b", "USB Console")}
 POWER = {"c14": "iec-60320-c14", "c20": "iec-60320-c20", "c6": "iec-60320-c6", "c8": "iec-60320-c8", "dc": "dc-terminal", "hard": "hardwired",
          "n515p": "nema-5-15p", "n520p": "nema-5-20p", "l520p": "nema-l5-20p", "l530p": "nema-l5-30p", "l620p": "nema-l6-20p", "l630p": "nema-l6-30p",
-         "cee16": "iec-60309-2p-e-6h", "cee32": "iec-60309-2p-e-6h"}
+         "cee16": "iec-60309-2p-e-6h", "cee32": "iec-60309-2p-e-6h", "pd": "usb-c", "n530p": "nema-5-30p", "n615p": "nema-6-15p", "n620p": "nema-6-20p",
+         "l1520p": "nema-l15-20p", "l1530p": "nema-l15-30p", "l2120p": "nema-l21-20p", "l2130p": "nema-l21-30p", "cs8365": "cs8365c",
+         "cee16n": "iec-60309-3p-n-e-6h", "cee32n": "iec-60309-3p-n-e-6h", "cee63n": "iec-60309-3p-n-e-6h"}
 OUTLET = {"c13": "iec-60320-c13", "c19": "iec-60320-c19", "n515r": "nema-5-15r", "n520r": "nema-5-20r", "l630r": "nema-l6-30r", "schuko": "ita-f"}
+#: 機殼上主機板背板的開口。代號固定是 mb1（設備圖的 `mb@…:mb1`）
+BOARD_BAY = "Motherboard 1"
 _BAYS = {"drives": "Drive Bay {}", "sff": "2.5\" Drive Bay {}", "od": "5.25\" Bay {}", "fd": "External 3.5\" Bay {}", "slim": "Slim Bay {}", "pcie": "PCIe Slot {}", "cards": "Slot {}", "fans": "Fan {}", "psus": "PSU {}"}
 
 
@@ -441,7 +447,6 @@ FIXES: dict[tuple[str, str], dict[str, Any]] = {
     ("lancom-ln-1700ue", "82c294e2b66732c140be3e2126a54ca261e79ead"): {"u_height": 0.0, "shape": "ap"},
     ("lancom-ln-1702", "b799db8292928b565f60ce9abba4869a28494d45"): {"u_height": 0.0, "shape": "ap"},
     ("lancom-ln-1702b", "279e4927bbe1c52ad6cda047f67790f654c581b8"): {"u_height": 0.0, "shape": "ap"},
-    ("lancom-oap-1700b", "ad5e3c4ede12750945aac65c15eb54a59bcf5179"): {"u_height": 0.0, "shape": "ap"},
     ("mikrotik-wap-r-ac", "78fcf98d6a7a068c565738329feba268d62d0ede"): {"u_height": 0.0, "shape": "ap"},
     # 口袋大小的路由器，上游寫成 1U：https://www.gl-inet.com/products/gl-ar150/
     ("gl-inet-gl-ar150", "4263c11af5334f3b6140e94948eef669e45ed4c0"): {"u_height": 0.0, "shape": "desk"},
@@ -483,7 +488,7 @@ FIXES: dict[tuple[str, str], dict[str, Any]] = {
 _TOKEN = re.compile(r"^(\d{1,3})x([a-z0-9]+)(?::(.+))?$")
 
 
-def _ports(col: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _ports(col: str, media_of: dict[str, tuple[str, str]] = MEDIA) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     net: list[dict[str, Any]] = []
     con: list[dict[str, Any]] = []
     used: dict[str, int] = {}
@@ -492,15 +497,15 @@ def _ports(col: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             continue
         m = _TOKEN.match(tok)
         kind = m.group(2) if m else ""
-        if not m or (kind not in MEDIA and kind not in CONSOLE):
+        if not m or (kind not in media_of and kind not in CONSOLE):
             raise ValueError(f"unknown port {tok!r}")
-        media, default = MEDIA.get(kind) or CONSOLE[kind]
+        media, default = media_of.get(kind) or CONSOLE[kind]
         name, n = (m.group(3) or default).replace("_", " "), int(m.group(1))
         if n > 1 and "{}" not in name:
             name += " {}"
         for _ in range(n):
             used[name] = used.get(name, 0) + 1
-            (net if kind in MEDIA else con).append({"name": name.replace("{}", str(used[name])), "type": media})
+            (net if kind in media_of else con).append({"name": name.replace("{}", str(used[name])), "type": media})
     names = [p["name"] for p in net + con]
     if len(set(names)) != len(names):
         raise ValueError("duplicate port names")
@@ -550,6 +555,8 @@ def parse_line(line: str) -> list[dict[str, Any]]:
             bays += [_BAYS[k].format(i + 1) for i in range(int(v))]
         else:
             raise ValueError(f"unknown option {opt!r}")
+    if not net and not con and "PCIe Slot 1" in bays:                # 只有外殼的機殼：連接埠在使用者自己裝的主機板上
+        bays.append(BOARD_BAY)
     if bays:
         doc["module-bays"] = [{"name": b} for b in bays]
     out = []
@@ -719,13 +726,26 @@ def stamp(raw: bytes, day: str) -> bytes:
     return _REVISION.sub(line + checksum(body).encode(), body, count=1)
 
 
+#: 1.0.38 以前不認得的埠種類，只能寫在 `#+` 行：那些版本讀到不認得的代碼會整份清單都不收，`#` 開頭則當註解略過
+LATER_MEDIA = {"n": ("ieee802.11n", "wlan{}")}
+
+
 def parse(raw: str) -> list[dict[str, Any]]:
+    """`#+ 廠牌 ; 型號[, 型號…] ; 連接埠` 是補充行：幫前面已經寫過的型號加上舊版不認得的埠。"""
     docs: list[dict[str, Any]] = []
     for i, line in enumerate(raw.splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
+        if not line.strip() or (line.startswith("#") and not line.startswith("#+ ")):
             continue
         try:
-            docs += parse_line(line)
+            if line.startswith("#+ "):
+                maker, models, ports = (c.strip() for c in line[3:].split(" ; "))
+                for model in (m.strip() for m in models.split(",")):
+                    doc = next((d for d in docs if (d["manufacturer"], d["model"]) == (maker, model)), None)
+                    if doc is None:
+                        raise ValueError(f"{maker} {model} is not listed above")
+                    doc["interfaces"] = [*doc["interfaces"], *_ports(ports, LATER_MEDIA)[0]]
+            else:
+                docs += parse_line(line)
         except ValueError as exc:
             raise ValueError(f"line {i}: {exc}") from exc
     return docs

@@ -556,7 +556,7 @@ IP 探索は、ホスト自身が返す文字列（SSH バナー、HTTP `Server`
 そこにない一般的な型番は [jt-ipam プロジェクト](https://github.com/jasoncheng7115/jt-ipam)が追加しています。データ元はどちらも GitHub にあり、毎週の確認でそれぞれ更新します。
 一方に接続できなくても、もう一方は更新されます。
 
-- リアルな図と線画は、すべて jt-ipam プロジェクトが独自に描いたものです。公開されている製品仕様をもとにしたイメージ図です。メーカーの画像ではなく、メーカーのロゴも含みません。製品名と商標は各所有者に帰属し、機種の識別のためだけに使用しています。
+- リアルな図と線画は、すべて jt-ipam プロジェクトが独自に描いたものです。公開されている製品仕様と製品写真を参考にしたイメージ図です。メーカーの画像ではなく、メーカーのロゴも含みません。製品名と商標は各所有者に帰属し、機種の識別のためだけに使用しています。
 - 更新は毎回自動でチェックされ、人による確認は不要です。高さ、ポート数、電源、コンセント、重量、電力が不自然になる場合や、jt-ipam が確認済みの仕様を変えてしまう場合は、元のデータを保持し、「型番」ページの上部に一覧を表示します。
 - jt-ipam が追加した型番と修正も CC0 で公開しており、自由に利用できます。
 - `jt-ipam.sh install` と `upgrade` は同梱の 1 部を取り込みます。インターネット接続は不要です。
@@ -644,7 +644,7 @@ sudo systemctl enable --now jt-ipam-backup.timer
 
 バックアップのディレクトリにはデータベースのダンプ**と** `backend.env`（ダンプ内の機密を復号する鍵）が入っています。**管理 → システム設定 → 日次バックアップの暗号化** でバックアップのパスフレーズ（12 文字以上）を設定すると、毎日のバックアップを 1 つのファイル `/var/backups/jt-ipam/jt-ipam-<日付>.jtbak` にまとめて暗号化し（scrypt で導出した鍵、1 MiB 単位の AES-256-GCM。切り詰め・入れ替え・改ざんがあると復号できません）、平文のディレクトリは削除します。`last-run` に `encrypted=1` が記録され、パスフレーズが未設定の間はシステム診断と `doctor` が警告します。
 
-パスフレーズはこのホスト以外（パスワードマネージャーなど）に保管してください。忘れるとバックアップを復号できません。変更後も、以前のバックアップには当時のパスフレーズが必要です。復号ツールは Python 3 と `cryptography`（`apt install python3-cryptography`）だけで動くため、jt-ipam を入れ直す前の新しいマシンでも使えます：
+パスフレーズはこのホスト以外（パスワードマネージャーなど）に保管してください。忘れるとバックアップを復号できません。変更後も、以前のバックアップには当時のパスフレーズが必要です。復号ツールは Python 3 と `cryptography`（`apt install python3-cryptography`）だけで動くため、jt-ipam を入れ直す前の新しいマシンでも使えます。jt-ipam がインストールされているホストには、このパッケージがすでに含まれているため、追加のインストールは不要です：
 
 ```bash
 python3 /opt/jt-ipam/backend/app/services/backup_crypt.py decrypt \
@@ -713,6 +713,11 @@ curl -X POST https://ipam.example.com/api/v1/audit/verify \
 sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade
 # すでに pull 済みで git pull を省く場合：  sudo bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade --no-pull
 ```
+
+> **通信が制限されているサイト**：アップグレードには `github.com`、`pypi.org`、`files.pythonhosted.org` への HTTPS が必要です。Web 画面のパッケージは
+> `registry.npmjs.org` から取得します。許可されていない場合は `release-assets.githubusercontent.com` にある同じ版のビルド済みファイルを使うか、
+> `--frontend-tarball` で手元のファイルを指定します。プロキシ経由の場合は
+> `sudo HTTPS_PROXY=http://<プロキシ>:<ポート> bash /opt/jt-ipam/scripts/jt-ipam.sh upgrade` を実行します。
 
 同等の手動手順（必要に応じて個別に実行します）：
 

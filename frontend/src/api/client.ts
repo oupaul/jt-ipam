@@ -53,6 +53,7 @@ function localizeDetail(error: AxiosError): void {
     // 代碼決定流程（例如 PVE 回 tfa_required 要跳出驗證碼欄位），代碼攤掉就等於那個
     // 分支永遠不會成立 —— 所以另外掛一份在 detail_code 上。
     data.detail_code = detail.code;
+    data.detail_raw = detail;                 // 有些錯誤附上選項（例如好幾個符合的子網路）
     return;
   }
   // 欄位檢查失敗（422）：原因在 errors 清單，翻成「欄位：原因」（以前只顯示「Invalid request」）
@@ -166,6 +167,8 @@ export async function tryRefreshToken(): Promise<string | null> {
   return refreshingPromise;
 }
 
+/** 429 之後第幾次重試等多久 */
+const BUSY_WAIT_MS = [1000, 2000, 4000];
 apiClient.interceptors.response.use(
   (resp) => resp,
   async (error: AxiosError) => {
@@ -189,6 +192,14 @@ apiClient.interceptors.response.use(
       // 吞掉這個錯誤(回傳永不 resolve 的 promise)，避免發動操作的元件又跳一次通用錯誤訊息；
       // 反正畫面正要被導向登入頁。
       return new Promise(() => {});
+    }
+    // 一次開太多請求被頻率限制擋下（429）：讀取的等一下自動再試，畫面才不會缺一塊。寫入不自動重送
+    const tries: number = config._busy ?? 0;
+    if (error.response?.status === 429 && (config.method ?? "get").toLowerCase() === "get" && !isAuthEndpoint
+        && tries < BUSY_WAIT_MS.length && !(Number(error.response.headers?.["retry-after"]) > 60) && !config.signal?.aborted) {
+      config._busy = tries + 1;
+      await new Promise((r) => setTimeout(r, BUSY_WAIT_MS[tries] * (1 + Math.random() / 2)));    // 錯開，別又一起送出
+      return apiClient.request(config);
     }
     await unwrapBlobError(error);
     localizeDetail(error);

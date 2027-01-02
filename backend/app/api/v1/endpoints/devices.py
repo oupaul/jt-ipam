@@ -152,10 +152,13 @@ async def get_device_integrations(
     wa = (await session.execute(
         select(WazuhAgent).where(WazuhAgent.jt_ipam_address_id.in_(ip_ids)).limit(1)  # bounded: IPs of one device
     )).scalar_one_or_none()
-    if wa is None and ip_strs:
-        wa = (await session.execute(
-            select(WazuhAgent).where(WazuhAgent.ip.in_(ip_strs)).limit(1)  # bounded: IPs of one device
-        )).scalar_one_or_none()
+    if wa is None:
+        from app.services.wazuh import agents_for_address
+        for _ipid in ip_ids:                  # bounded: IPs of one device
+            _ip = await session.get(IPAddress, _ipid)
+            if _ip is not None and (found := await agents_for_address(session, _ip, limit=5)):
+                wa = found[0]
+                break
     if wa is not None:
         # 位址換給另一台設備之後就沒再回報的 agent 說的是上一台，不放進這台裝置（2026-10-12）。
         # 只看換手：卡片顯示的是 agent 本身的狀態（含「離線」），「離線後位址又被看到活著」那條
@@ -348,7 +351,7 @@ async def list_devices(
 ) -> Paginated[DeviceRead]:
     """裝置清單。
 
-    `due`：保固或停止支援的日期。`soon`＝90 天內到期、`expired`＝已經過了、`missing`＝兩個日期都沒填；都不含已除役。
+    `due`：保固、停止支援（90 天內）與到期日（30 天內）。`soon`＝即將到期、`expired`＝已經過了、`missing`＝三個日期都沒填；都不含已除役。
 
     `q` 是**伺服器端**搜尋（名稱／FQDN／型號／序號／資產編號／說明，以及連到這台的 IP，不分大小寫）。
     IP 只比對看得到的位址，不然搜一個看不到的 IP 就能知道它掛在哪台裝置上。
@@ -442,7 +445,7 @@ async def list_devices(
         items.append(d)
     # 裝置群組（堆疊／HA／叢集）摘要：清單的「群組」欄
     from app.services.device_groups import summaries as _group_summaries
-    gs = await _group_summaries(session, list(rows))
+    gs = await _group_summaries(session, list(rows), visible=vis)
     for d, r in zip(items, rows, strict=False):
         d.group = gs.get(r.id)
     return Paginated[DeviceRead](
@@ -592,14 +595,18 @@ async def get_device(
     # 改過名的 VM 名稱比對不到，IP/MAC 仍然對得到
     from app.models.physical import DevicePort
     from app.services.fw_lookup import vm_match_for
+    from app.services.unmanaged import device_ip_is_enough
     macs = [str(m) for (m,) in (await session.execute(
         select(DevicePort.mac_address).where(DevicePort.device_id == obj.id,
                                              DevicePort.mac_address.is_not(None)).limit(10))).all()]
-    d.virt_vm = await vm_match_for(session, ip=d.ip, macs=macs or None)
+    d.virt_vm = await vm_match_for(session, ip=d.ip, ip_clear=await device_ip_is_enough(session, _user, obj.id, d.ip), macs=macs or None, user=_user,
+                                   customer_id=obj.customer_id)
     if d.virt_vm:
         d.is_virtual = True
     from app.services.device_groups import summaries as _group_summaries
-    d.group = (await _group_summaries(session, [obj])).get(obj.id)
+    from app.services.permission import visible_ids
+    d.group = (await _group_summaries(session, [obj], visible=await visible_ids(
+        session, user=_user, object_type="device") if obj.group_id else None)).get(obj.id)
     d.mgmt_links = await links_for(session, _user, obj)
     return d
 
@@ -694,8 +701,14 @@ async def update_device(
     if "type" in changes and changes["type"] != before["type"]:
         obj.type_source = "manual"
     # 放進機櫃時先防呆：U 位不可越界或與其他裝置（同安裝方向）重疊（與裝置匯入共用 services/device_write）
-    from app.services.device_write import PlacementError, check_placement, link_primary_ip
+    from app.services.device_write import (
+        PlacementError,
+        check_placement,
+        link_primary_ip,
+        settle_mount,
+    )
     try:
+        settle_mount(obj, changes)
         await check_placement(session, obj, exclude_device_id=obj.id)
     except PlacementError as exc:
         raise HTTPException(status_code=409, detail=detail_of(exc, "rack_placement_error")) from exc
@@ -843,7 +856,7 @@ async def bulk_lifecycle(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
-    """批次設定狀態與採購日、保固、停止支援日（同一批採購的設備一次填好）。逐台檢查寫入權。"""
+    """批次設定狀態與採購日、保固、停止支援日、到期日與更換週期（同一批採購的設備一次填好）。逐台檢查寫入權。"""
     changes = payload.model_dump(exclude_unset=True, exclude={"ids"})
     if changes.get("lifecycle", "") is None:
         del changes["lifecycle"]
