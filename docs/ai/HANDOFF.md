@@ -1,7 +1,7 @@
 # HANDOFF（目前狀態，每次覆寫成最新）
 
 ## 更新時間 / 使用工具
-2026-12-31 / Claude Code
+2027-01-02 / Claude Code
 
 ## 目前目標
 維持 fork（oupaul/jt-ipam）與上游（jasoncheng7115/jt-ipam）同步，並保留 fork 自有功能。
@@ -9,6 +9,7 @@
 ## 已完成
 - 2026-12-31 合併上游 v1.0.16 → v1.0.36（+74 commits），合併提交 `007b1fea`，已推送到 origin/main。
 - 衝突 26 檔已解決；細節與取捨見 `DECISIONS.md`。
+- 2027-01-02 再合併上游 v1.0.36 → v1.0.46（+19 commits），合併提交 `794ef898`。衝突 8 檔：金鑰顯示端點保留運維管理員閘門並加上上游的 `no_readonly_reveal`；`scripts/jt-ipam.sh` 取上游 `BACKEND_BIND_PORT`／`SVC_USER` 並保留 `local_front_url`；ja-JP、zh-TW 逐鍵三方合併（12,331 鍵）。遷移 head 為 `0288_rack_desk`。
 - 靜態檢查通過：app 匯入、ruff F 規則、vue-tsc、eslint、alembic 單一 head（`0280_floor_layout`）。
 - agent/ 目錄與上游完全一致（簽章可用，agent 為 v1.24.0）。
 
@@ -17,9 +18,10 @@
 
 ## 下一步（依優先順序）
 1. 在 CI 或有 pgvector 的環境跑後端測試（`JTIPAM_TEST_DATABASE_URL`，庫名須以 `_test` 結尾）。本機 6,819 個測試全被略過，合併後的後端尚未經測試驗證，尤其是權限與遷移。
-2. 部署主控端新版，確認 `agent.py.sig` 有提供，客戶端舊代理（1.8.0 只比對 sha256）才能自動升級。
-3. 在前端執行 `pnpm install` 更新 node_modules（上游升了 vue-i18n 11、jsdom 29、axios），再跑 vitest。
-4. 客戶端代理 401 問題：到主控台檢查該代理狀態或重設金鑰，再更新客戶端環境檔並重啟服務。結果尚未回報。
+2. 在 Linux 上驗證 `scripts/jt-ipam.sh` 語法（macOS bash 3.2 對上游原檔也報錯）。
+3. 部署主控端新版，確認 `agent.py.sig` 有提供，客戶端舊代理（1.8.0 只比對 sha256）才能自動升級。
+4. 在前端執行 `pnpm install` 更新 node_modules（上游升了 vue-i18n 11、jsdom 29、axios），再跑 vitest。
+5. 客戶端代理 401 問題：到主控台檢查該代理狀態或重設金鑰，再更新客戶端環境檔並重啟服務。結果尚未回報。
 
 ## 卡點與待確認問題
 - `backend/tests/test_rbac_gaps.py`（上游）要求防火牆異動端點掛 `require_admin`，fork 用 `require_ops_admin`，合併前就會失敗，刻意不改上游測試。
